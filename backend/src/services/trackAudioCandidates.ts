@@ -42,10 +42,13 @@ const cleanLabel =
 const fullLabel =
     /^(?:uncensored|explicit|без цензуры|нецензурная версия)(?: version)?$/u;
 const mediaLabel = /^(?:official )?(?:music video|video|audio)$/u;
-const trailingLabel =
-    /\s*(?:\(([^()]*)\)|\[([^\[\]]*)\]|[-–—|:]\s+([^()[\]–—|:-]+))\s*$/u;
-const plainFullLabel =
-    /\s+(uncensored(?: version)?|explicit version|без цензуры|нецензурная версия)$/iu;
+const plainFullLabels = new Set([
+    "uncensored",
+    "uncensored version",
+    "explicit version",
+    "без цензуры",
+    "нецензурная версия",
+]);
 const rank: Record<Hint, number> = {
     explicit: 2,
     uncensored_title: 1,
@@ -61,24 +64,58 @@ function normalize(value: string): string {
         .trim();
 }
 
+function trailingLabel(title: string) {
+    const end = title.at(-1);
+    const opener = end === ")" ? "(" : end === "]" ? "[" : null;
+    if (opener) {
+        const index = title.lastIndexOf(opener);
+        if (index !== -1) {
+            const label = title.slice(index + 1, -1);
+            const closing = end === ")" ? ")" : "]";
+            if (!label.includes(closing)) return { index, label };
+        }
+        return null;
+    }
+    const index = Math.max(
+        ...Array.from("-–—|:", (separator) => title.lastIndexOf(separator)),
+    );
+    return index !== -1 && /\s/u.test(title[index + 1] ?? "")
+        ? { index, label: title.slice(index + 1) }
+        : null;
+}
+
+function plainFullLabelStart(title: string): number | undefined {
+    const words = Array.from(title.matchAll(/\S+/gu));
+    for (const count of [2, 1]) {
+        if (words.length <= count) continue;
+        const suffix = words.slice(-count);
+        if (
+            plainFullLabels.has(
+                suffix.map(([word]) => word.toLowerCase()).join(" "),
+            )
+        )
+            return suffix[0].index;
+    }
+}
+
 function titleParts(value: string) {
     let title = value.trim();
     let full = false;
     let clean = false;
     for (
-        let match = trailingLabel.exec(title);
+        let match = trailingLabel(title);
         match;
-        match = trailingLabel.exec(title)
+        match = trailingLabel(title)
     ) {
-        const label = normalize(match[1] ?? match[2] ?? match[3]);
+        const label = normalize(match.label);
         if (fullLabel.test(label)) full = true;
         else if (cleanLabel.test(label)) clean = true;
         else if (!mediaLabel.test(label)) break;
         title = title.slice(0, match.index).trim();
     }
-    const plain = plainFullLabel.exec(title);
-    if (plain) {
-        title = title.slice(0, plain.index).trim();
+    const plain = plainFullLabelStart(title);
+    if (plain !== undefined) {
+        title = title.slice(0, plain).trim();
         full = true;
     }
     return { text: title, title: normalize(title), full, clean };
