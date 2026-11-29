@@ -82,6 +82,47 @@ test("a stored access token is mirrored into the media cookie when a browser ses
     client.clearToken();
 });
 
+test("YouTube draft import sends the selected recording to the existing track as an authenticated write", async (t) => {
+    const client = new MediaClient("https://api.soundspan.test");
+    client.setToken(ACCESS_TOKEN);
+    const result = {
+        draftId: "7ced2bb5-2299-43f9-b036-587cd5b50f27",
+        publishedId: null,
+    };
+    const wire = t.mock.method(globalThis, "fetch", async () =>
+        Response.json(result, { status: 201 }),
+    );
+    const selection = {
+        videoId: "a1B2c3D4efG",
+        duration: 225,
+        expectedDraftId: null,
+    };
+    assert.deepEqual(
+        await client.importYouTubeTrackAudio(
+            { source: "yandex", trackId: "123" },
+            selection,
+            new AbortController().signal,
+        ),
+        result,
+    );
+    assert.equal(wire.mock.callCount(), 1);
+    const [url, init] = wire.mock.calls[0]?.arguments ?? [];
+    assert.equal(
+        url,
+        "https://api.soundspan.test/api/track-audio/yandex/123/draft/youtube",
+    );
+    assert.equal(init?.method, "POST");
+    assert.equal(
+        new Headers(init?.headers).get("authorization"),
+        `Bearer ${ACCESS_TOKEN}`,
+    );
+    assert.equal(
+        new Headers(init?.headers).get("content-type"),
+        "application/json",
+    );
+    assert.deepEqual(JSON.parse(String(init?.body)), selection);
+});
+
 test("cross-tab storage reload replaces and revokes an in-memory credential", () => {
     const client = new MediaClient("https://api.soundspan.test");
     client.setToken(ACCESS_TOKEN, "refresh-secret");

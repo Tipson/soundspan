@@ -32,13 +32,19 @@ function candidateLink({
     return null;
 }
 
-/** Presents catalog matches for review without changing the administrator's draft. */
+/** Present matches and let the administrator choose which YouTube result to stage. */
 export function TrackAudioCandidateSearch({
     target,
     query,
+    saveDisabled,
+    hasDraft,
+    onSaveYouTube,
 }: {
     target: TrackAudioTarget;
     query: TrackAudioCandidateQuery;
+    saveDisabled: boolean;
+    hasDraft: boolean;
+    onSaveYouTube(videoId: string): void;
 }) {
     const titleId = useId();
     const [title, setTitle] = useState(query.title);
@@ -191,15 +197,35 @@ export function TrackAudioCandidateSearch({
                                                     {hints[candidate.hint]}
                                                 </p>
                                                 {href && (
-                                                    <a
-                                                        href={href}
-                                                        target="_blank"
-                                                        rel="noreferrer"
-                                                        aria-label={`Открыть в ${source}: ${candidate.title} (новая вкладка)`}
-                                                        className="inline-flex min-h-11 items-center rounded-md text-sm font-medium text-brand underline focus-visible:outline-2 focus-visible:outline-brand"
-                                                    >
-                                                        Открыть в {source}
-                                                    </a>
+                                                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                                                        {candidate.source ===
+                                                            "youtube" && (
+                                                            <Button
+                                                                type="button"
+                                                                disabled={
+                                                                    saveDisabled
+                                                                }
+                                                                onClick={() =>
+                                                                    onSaveYouTube(
+                                                                        candidate.trackId,
+                                                                    )
+                                                                }
+                                                            >
+                                                                {hasDraft
+                                                                    ? "Заменить черновик"
+                                                                    : "Сохранить как черновик"}
+                                                            </Button>
+                                                        )}
+                                                        <a
+                                                            href={href}
+                                                            target="_blank"
+                                                            rel="noreferrer"
+                                                            aria-label={`Открыть в ${source}: ${candidate.title} (новая вкладка)`}
+                                                            className="inline-flex min-h-11 items-center rounded-md text-sm font-medium text-brand underline focus-visible:outline-2 focus-visible:outline-brand"
+                                                        >
+                                                            Открыть в {source}
+                                                        </a>
+                                                    </div>
                                                 )}
                                             </li>
                                         );
