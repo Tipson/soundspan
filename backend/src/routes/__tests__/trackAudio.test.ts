@@ -264,14 +264,8 @@ test("returns full-length versions of the same recording, ranked by hints and kn
         .set("x-user", "admin")
         .expect(200);
     expect(response.body).toEqual({
-        unavailable: ["yandex"],
+        unavailable: [],
         candidates: [
-            expect.objectContaining({
-                source: "vk",
-                trackId: "1_2",
-                hint: "explicit",
-                uploadDate: null,
-            }),
             expect.objectContaining({
                 source: "youtube",
                 trackId: "older000001",
@@ -286,6 +280,7 @@ test("returns full-length versions of the same recording, ranked by hints and kn
             }),
         ],
     });
+    expect(musicSourceCatalog.search).not.toHaveBeenCalled();
     expect(ytMusicService.searchCanonical).toHaveBeenCalledWith(
         "admin",
         "Группа Пример без цензуры",
@@ -297,7 +292,7 @@ test("returns full-length versions of the same recording, ranked by hints and kn
     expect(maxSearches).toBeLessThanOrEqual(2);
 });
 
-test("a failed YouTube search leaves valid native results available", async () => {
+test("a failed YouTube search does not fall back to the original track's catalog", async () => {
     jest.mocked(getSystemSettings).mockResolvedValue({
         ytMusicEnabled: true,
     } as never);
@@ -308,7 +303,7 @@ test("a failed YouTube search leaves valid native results available", async () =
         tracks: [
             {
                 provider: "yandex",
-                id: "123",
+                id: "124",
                 title: "Пример",
                 artists: ["Группа"],
                 duration: 181,
@@ -319,24 +314,15 @@ test("a failed YouTube search leaves valid native results available", async () =
         unavailable: [],
     });
     const response = await request(app)
-        .get(`${base}/candidates`)
+        .get("/api/track-audio/yandex/123/candidates")
         .query(candidateSearch)
         .set("x-user", "admin")
         .expect(200);
     expect(response.body).toEqual({
         unavailable: ["youtube"],
-        candidates: [
-            {
-                source: "yandex",
-                trackId: "123",
-                title: "Пример",
-                artist: "Группа",
-                duration: 181,
-                hint: "unmarked",
-                uploadDate: null,
-            },
-        ],
+        candidates: [],
     });
+    expect(musicSourceCatalog.search).not.toHaveBeenCalled();
 });
 
 test("an older unmarked video is considered, and a confirmed clip is excluded", async () => {
@@ -408,7 +394,10 @@ test("an older unmarked video is considered, and a confirmed clip is excluded", 
     ]);
 });
 
-test("a corrected search title finds a reupload with the artist after the title", async () => {
+test.each([
+    ["vk", "1_2"],
+    ["yandex", "123"],
+])("a corrected search title for %s finds a YouTube reupload with the artist after the title", async (source, trackId) => {
     jest.mocked(getSystemSettings).mockResolvedValue({
         ytMusicEnabled: true,
     } as never);
@@ -433,7 +422,7 @@ test("a corrected search title finds a reupload with the artist after the title"
         uploadDate: "20260428",
     } as never);
     const response = await request(app)
-        .get("/api/track-audio/youtube/qBFusZDoApc/candidates")
+        .get(`/api/track-audio/${source}/${trackId}/candidates`)
         .query({
             title: "Опиум для никого",
             artist: "Агата Кристи",
@@ -443,10 +432,12 @@ test("a corrected search title finds a reupload with the artist after the title"
         .expect(200);
     expect(response.body.candidates).toEqual([
         expect.objectContaining({
+            source: "youtube",
             trackId: "9ZgbzS3NdP0",
             hint: "uncensored_title",
         }),
     ]);
+    expect(musicSourceCatalog.search).not.toHaveBeenCalled();
 });
 
 test("an admin stages, previews and publishes an immutable version for all users", async () => {

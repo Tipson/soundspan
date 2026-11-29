@@ -129,11 +129,11 @@ router.get(
  *     - { in: query, name: artist, required: true, schema: { type: string, maxLength: 300 } }
  *     - { in: query, name: duration, required: true, schema: { type: number, minimum: 0, exclusiveMinimum: true, maximum: 3600 } }
  *   get:
- *     summary: Find possible alternate recordings for administrator audition
+ *     summary: Find possible alternate recordings on YouTube for administrator audition
  *     tags: [Streaming]
  *     responses:
  *       200:
- *         description: Bounded ordered candidates and any unavailable search providers
+ *         description: Bounded ordered candidates and YouTube availability
  *         content:
  *           application/json:
  *             schema:
@@ -147,14 +147,14 @@ router.get(
  *                     type: object
  *                     required: [source, trackId, title, artist, duration, hint, uploadDate]
  *                     properties:
- *                       source: { type: string, enum: [youtube, vk, yandex] }
+ *                       source: { type: string, enum: [youtube] }
  *                       trackId: { type: string }
  *                       title: { type: string }
  *                       artist: { type: string }
  *                       duration: { type: number }
  *                       hint: { type: string, enum: [explicit, uncensored_title, unmarked] }
  *                       uploadDate: { type: string, format: date, nullable: true }
- *                 unavailable: { type: array, items: { type: string, enum: [youtube, vk, yandex] } }
+ *                 unavailable: { type: array, items: { type: string, enum: [youtube] } }
  *       400: { description: Invalid track identity or search metadata }
  *       401: { description: Authentication required }
  *       403: { description: Administrator required }
