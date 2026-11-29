@@ -94,6 +94,28 @@ export function WithMedia<TBase extends ApiClientConstructor>(Base: TBase) {
             return trackAudioCandidatesSchema.parse(response);
         }
 
+        /** Stage the selected YouTube recording for listening before publication. */
+        importYouTubeTrackAudio(
+            target: TrackAudioTarget,
+            selection: {
+                videoId: string;
+                duration: number;
+                expectedDraftId: string | null;
+            },
+            signal: AbortSignal,
+        ) {
+            return this.request<TrackAudioVersions>(
+                `${trackAudioEndpoint(target)}/draft/youtube`,
+                {
+                    method: "POST",
+                    body: JSON.stringify(selection),
+                    signal,
+                    timeoutMs: 95_000,
+                    retryOnTimeout: false,
+                },
+            );
+        }
+
         /** Stage one MP3 for listening before publication. */
         uploadTrackAudio(
             target: TrackAudioTarget,
