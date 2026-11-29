@@ -304,10 +304,13 @@ final class NativeOwnerServices implements AppOwnerScope {
       playback: playback,
       authority: authority,
       fence: fence,
-      save: (snapshot, captured) {
-        unawaited(devicePlaybackResume.offer(snapshot));
-        return queueStore.save(snapshot, captured);
-      },
+      save: queueStore.save,
+      onCheckpoint: (snapshot, eventKind) => unawaited(
+        devicePlaybackResume.offer(
+          snapshot,
+          explicitSeek: eventKind == PlaybackEventKind.seek,
+        ),
+      ),
     );
     _retire.add(checkpoint.close);
     final recommendations = RecommendationRepository(

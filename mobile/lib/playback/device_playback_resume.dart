@@ -37,14 +37,17 @@ final class DevicePlaybackResume {
   bool get _current => !_closed && authority.isCurrent(fence);
 
   /// Coalesces position updates independently of durable local checkpointing.
-  Future<void> offer(QueueSnapshot snapshot) {
+  Future<void> offer(QueueSnapshot snapshot, {bool explicitSeek = false}) {
     if (!_current || snapshot.fence != fence) return Future.value();
-    if (_lastOffered == null && !snapshot.playingIntent) return Future.value();
+    if (_lastOffered == null && !snapshot.playingIntent && !explicitSeek) {
+      return Future.value();
+    }
     final current = snapshot.currentEntry;
     if (current == null) return Future.value();
     final now = _clock.elapsed;
     final lastOffered = _lastOffered;
-    if (lastOffered != null &&
+    if (!explicitSeek &&
+        lastOffered != null &&
         _lastEntryId == current.entryId &&
         _lastPlaying == snapshot.playingIntent &&
         now - lastOffered < const Duration(seconds: 20)) {

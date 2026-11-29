@@ -15,6 +15,7 @@ final class QueueCheckpointObserver {
     required this.authority,
     required this.fence,
     required this.save,
+    this.onCheckpoint,
     this.interval = const Duration(seconds: 5),
   }) {
     if (interval <= Duration.zero) {
@@ -27,6 +28,7 @@ final class QueueCheckpointObserver {
   final SessionAuthority authority;
   final SessionFence fence;
   final Future<void> Function(QueueSnapshot, SessionFence) save;
+  final void Function(QueueSnapshot, PlaybackEventKind?)? onCheckpoint;
   final Duration interval;
   final failure = ValueNotifier<AppFailure?>(null);
   late final StreamSubscription<PlaybackEvent> _events;
@@ -45,12 +47,12 @@ final class QueueCheckpointObserver {
     _lastElapsed = event.elapsed;
     // _saveCurrent attaches an error observer; automatic saves never create an
     // unhandled future or interrupt the audible queue on a storage failure.
-    _saveCurrent();
+    _saveCurrent(event.kind);
   }
 
   Future<void> checkpoint() => _closed ? Future.value() : _saveCurrent();
 
-  Future<void> _saveCurrent() {
+  Future<void> _saveCurrent([PlaybackEventKind? eventKind]) {
     if (!authority.isCurrent(fence)) return Future.value();
     final snapshot = playback.snapshot;
     if (snapshot.fence != null && snapshot.fence != fence) {
@@ -59,6 +61,7 @@ final class QueueCheckpointObserver {
     // Future.sync invokes capture/encode now and also routes synchronous store
     // failures through the same observed error path as asynchronous failures.
     final operation = Future<void>.sync(() => save(snapshot, fence));
+    onCheckpoint?.call(snapshot, eventKind);
     _pending.add(operation);
     unawaited(
       operation.then<void>(

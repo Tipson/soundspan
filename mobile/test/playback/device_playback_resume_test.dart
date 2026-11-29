@@ -140,6 +140,36 @@ void main() {
     },
   );
 
+  test('an explicit seek bypasses same-track position throttling', () async {
+    final authority = CollectionAuthority();
+    addTearDown(authority.updates.close);
+    final transport = CollectionTransport((_, _) => const ApiResponse(200, {}));
+    QueueSnapshot at(int seconds) => QueueSnapshot(
+      entries: [_youtube],
+      effectiveOrder: [_youtube.entryId],
+      currentEntryId: _youtube.entryId,
+      fence: collectionFence,
+      position: Duration(seconds: seconds),
+      playingIntent: true,
+    );
+    final service = DevicePlaybackResume(
+      authority: authority,
+      fence: collectionFence,
+      playback: CollectionPlayback(at(1)),
+      transport: transport,
+      deviceId: _device,
+    );
+    addTearDown(service.close);
+    await service.offer(at(1));
+    await service.offer(at(2));
+    expect(transport.requests, hasLength(1));
+    await service.offer(at(60), explicitSeek: true);
+    expect(transport.requests.map((entry) => entry.body!['currentTime']), [
+      1,
+      60,
+    ]);
+  });
+
   test('unknown duration preserves the captured playback position', () async {
     final authority = CollectionAuthority();
     addTearDown(authority.updates.close);
