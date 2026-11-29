@@ -10,15 +10,24 @@ import {
 } from "@/lib/audio/trackAudioVersions";
 import { Button } from "./Button";
 import { Modal } from "./Modal";
+import { TrackAudioCandidateSearch } from "./TrackAudioCandidateSearch";
 
 interface Props {
     target: TrackAudioTarget;
     trackName: string;
+    trackArtist: string;
+    trackDuration: number;
     onClose(): void;
 }
 
 /** Manage one alternate recording without changing the selected catalog row. */
-export function TrackAudioVersionModal({ target, trackName, onClose }: Props) {
+export function TrackAudioVersionModal({
+    target,
+    trackName,
+    trackArtist,
+    trackDuration,
+    onClose,
+}: Props) {
     const signal = useRef<AbortController | null>(null);
     const fileInput = useRef<HTMLInputElement>(null);
     const fileId = useId();
@@ -136,6 +145,23 @@ export function TrackAudioVersionModal({ target, trackName, onClose }: Props) {
                             </Button>
                         )}
                     </form>
+                )}
+                {versions && (
+                    <TrackAudioCandidateSearch
+                        key={JSON.stringify([
+                            source,
+                            trackId,
+                            trackName,
+                            trackArtist,
+                            trackDuration,
+                        ])}
+                        target={target}
+                        query={{
+                            title: trackName,
+                            artist: trackArtist,
+                            duration: trackDuration,
+                        }}
+                    />
                 )}
                 {draft && versions?.draftId && (
                     <section className="space-y-2" aria-label="Черновик">

@@ -723,6 +723,8 @@ export function TrackOverflowMenu({
                     key={`${audioTarget.source}:${audioTarget.trackId}`}
                     target={audioTarget}
                     trackName={actionTrack.title}
+                    trackArtist={actionTrack.artist?.name ?? ""}
+                    trackDuration={actionTrack.duration}
                     onClose={() => setIsAudioModalOpen(false)}
                 />
             )}
