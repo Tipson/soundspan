@@ -1,16 +1,16 @@
 import { z } from "zod";
 import { getSystemSettings } from "../utils/systemSettings";
-import { musicSourceCatalog } from "./musicSources/runtime";
+import type { trackAudioTargetSchema } from "./trackAudioVersions";
 import { youtubeDownloadService } from "./youtubeDownload";
 import { ytMusicService } from "./youtubeMusic";
 
-type Source = "youtube" | "vk" | "yandex";
+type CandidateSource = "youtube";
 type Hint = "explicit" | "uncensored_title" | "unmarked";
 
 /** Selected catalog track metadata used only to narrow the read-only search. */
-export interface TrackAudioSearchTarget {
-    source: Source | "library";
-    trackId: string;
+export interface TrackAudioSearchTarget extends z.infer<
+    typeof trackAudioTargetSchema
+> {
     title: string;
     artist: string;
     duration: number;
@@ -18,7 +18,7 @@ export interface TrackAudioSearchTarget {
 
 /** Provider metadata for manual audition, without a signed stream URL. */
 interface Candidate {
-    source: Source;
+    source: CandidateSource;
     trackId: string;
     title: string;
     artist: string;
@@ -158,12 +158,12 @@ function compareHints(left: SearchEntry, right: SearchEntry, duration: number) {
     );
 }
 
-/** Discover matching recordings using enabled providers. No candidate modifies playback or publication. */
+/** Discover matching YouTube recordings for manual audition before publication. */
 export async function findTrackAudioCandidates(
     userId: string,
     target: TrackAudioSearchTarget,
     signal: AbortSignal,
-): Promise<{ candidates: Candidate[]; unavailable: Source[] }> {
+): Promise<{ candidates: Candidate[]; unavailable: CandidateSource[] }> {
     const expectedArtist = normalize(target.artist);
     const expected = titleParts(target.title);
     if (!expectedArtist || !expected.title)
@@ -199,22 +199,18 @@ export async function findTrackAudioCandidates(
         }
         return results;
     };
-    const [native, youtube] = await Promise.allSettled([
-        musicSourceCatalog.search(query, signal),
-        searchYoutube(),
-    ]);
+    const [youtube] = await Promise.allSettled([searchYoutube()]);
     signal.throwIfAborted();
-    const unavailable = new Set<Source>();
+    let youtubeUnavailable = youtube.status === "rejected";
     const matches = new Map<string, SearchEntry>();
     const reuploads = new Set<string>();
 
     const add = (
         row: Omit<SearchEntry, "hint" | "uploadDate">,
-        contentVersion: "explicit" | "clean" | "unknown",
-        isVideo = false,
+        isExplicit: boolean,
+        isVideo: boolean,
     ) => {
         if (
-            contentVersion === "clean" ||
             (row.duration === null
                 ? !isVideo
                 : !fitsDuration(target.duration, row.duration)) ||
@@ -230,13 +226,12 @@ export async function findTrackAudioCandidates(
         if (title.clean || (title.title !== expected.title && !bareExplicit))
             return;
 
-        const hint =
-            contentVersion === "explicit"
-                ? "explicit"
-                : title.full || bareExplicit
-                  ? "uncensored_title"
-                  : "unmarked";
-        const key = `${row.source}:${row.trackId}`;
+        const hint = isExplicit
+            ? "explicit"
+            : title.full || bareExplicit
+              ? "uncensored_title"
+              : "unmarked";
+        const key = row.trackId;
         const previous = matches.get(key);
         if (!previous || rank[hint] > rank[previous.hint]) {
             matches.set(key, {
@@ -251,32 +246,12 @@ export async function findTrackAudioCandidates(
         if (isVideo) reuploads.add(key);
     };
 
-    if (native.status === "fulfilled") {
-        for (const source of native.value.unavailable) unavailable.add(source);
-        for (const row of native.value.tracks) {
-            if (row.preview) continue;
-            add(
-                {
-                    source: row.provider,
-                    trackId: row.id,
-                    title: row.title,
-                    artist: row.artists.join(", "),
-                    duration: row.duration,
-                },
-                row.contentVersion,
-            );
-        }
-    } else {
-        unavailable.add("vk");
-        unavailable.add("yandex");
-    }
-    if (youtube.status === "rejected") unavailable.add("youtube");
     for (const [index, outcome] of (youtube.status === "fulfilled"
         ? youtube.value
         : []
     ).entries()) {
         if (outcome.status === "rejected") {
-            unavailable.add("youtube");
+            youtubeUnavailable = true;
             continue;
         }
         for (const row of (outcome.value.results ?? []).slice(0, 12)) {
@@ -292,7 +267,7 @@ export async function findTrackAudioCandidates(
                     artist: artistName,
                     duration: durationSec,
                 },
-                raw?.isExplicit === true ? "explicit" : "unknown",
+                raw?.isExplicit === true,
                 index > 0,
             );
         }
@@ -300,7 +275,7 @@ export async function findTrackAudioCandidates(
 
     const ageSignal = AbortSignal.any([signal, AbortSignal.timeout(4_000)]);
     const ageCandidates = [...matches.values()]
-        .filter(({ trackId, source }) => reuploads.has(`${source}:${trackId}`))
+        .filter(({ trackId }) => reuploads.has(trackId))
         .sort((a, b) => compareHints(a, b, target.duration))
         .slice(0, 3);
     await Promise.allSettled(
@@ -312,7 +287,7 @@ export async function findTrackAudioCandidates(
             if (info.videoId !== candidate.trackId) return;
             if (info.duration > 0) {
                 if (!fitsDuration(target.duration, info.duration)) {
-                    matches.delete(`youtube:${candidate.trackId}`);
+                    matches.delete(candidate.trackId);
                     return;
                 }
                 candidate.duration = info.duration;
@@ -334,6 +309,6 @@ export async function findTrackAudioCandidates(
             )
             .sort((a, b) => compareHints(a, b, target.duration))
             .slice(0, 8),
-        unavailable: [...unavailable],
+        unavailable: youtubeUnavailable ? ["youtube"] : [],
     };
 }
