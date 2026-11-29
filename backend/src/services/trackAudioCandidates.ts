@@ -8,8 +8,9 @@ type CandidateSource = "youtube";
 type Hint = "explicit" | "uncensored_title" | "unmarked";
 
 /** Selected catalog track metadata used only to narrow the read-only search. */
-export interface TrackAudioSearchTarget
-    extends z.infer<typeof trackAudioTargetSchema> {
+export interface TrackAudioSearchTarget extends z.infer<
+    typeof trackAudioTargetSchema
+> {
     title: string;
     artist: string;
     duration: number;
@@ -225,12 +226,11 @@ export async function findTrackAudioCandidates(
         if (title.clean || (title.title !== expected.title && !bareExplicit))
             return;
 
-        const hint =
-            isExplicit
-                ? "explicit"
-                : title.full || bareExplicit
-                  ? "uncensored_title"
-                  : "unmarked";
+        const hint = isExplicit
+            ? "explicit"
+            : title.full || bareExplicit
+              ? "uncensored_title"
+              : "unmarked";
         const key = row.trackId;
         const previous = matches.get(key);
         if (!previous || rank[hint] > rank[previous.hint]) {
