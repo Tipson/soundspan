@@ -21,7 +21,7 @@
 
 ## Unreleased
 
-- Find possible original recordings in the web full-version editor using configured sources, with duration matching, version hints, and available upload dates.
+- Find possible original recordings in the web full-version editor using configured sources, with duration matching, whitespace-tolerant version labels, and available upload dates.
 - Open the full-version audio dialog above the web player so upload and close remain accessible.
 
 - Keep the current track version when a new audio draft is missing from storage. In the web dialog, stage or clear a newly selected file before publishing an older draft. Offer replacement only on exact catalog results and preload the Android administrator role.

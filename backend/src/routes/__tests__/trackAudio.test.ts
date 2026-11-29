@@ -357,7 +357,7 @@ test("an older unmarked video is considered, and a confirmed clip is excluded", 
                               ? [
                                     {
                                         providerTrackId: "taggd000001",
-                                        title: "Группа - Пример БЕЗ ЦЕНЗУРЫ",
+                                        title: "Группа - Пример БЕЗ   ЦЕНЗУРЫ",
                                     },
                                     {
                                         providerTrackId: "short000001",
