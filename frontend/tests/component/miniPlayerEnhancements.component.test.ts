@@ -9,7 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
  * Tests verify:
  * - MiniPlayer keeps both preferences and play/pause in compact chrome
  * - MiniPlayer does not expose stream diagnostics in the listening surface
- * - MiniPlayer does not render when no media is playing
+ * - The empty MiniPlayer offers one-shot continuation on mobile
  */
 
 // Shared mutable state
@@ -71,6 +71,7 @@ mock.module("lucide-react", {
         Pause: Icon,
         Music: Icon,
         Loader2: Icon,
+        MonitorSmartphone: Icon,
         RefreshCw: Icon,
         SkipForward: Icon,
         X: Icon,
@@ -115,6 +116,14 @@ mock.module("@/lib/audio-context", {
             resume: () => undefined,
             next: () => undefined,
             setPlayerMode: () => undefined,
+        }),
+    },
+});
+
+mock.module("@/lib/audio-controls-context", {
+    namedExports: {
+        useAudioControls: () => ({
+            continueFromAnotherDevice: async () => "unavailable",
         }),
     },
 });
@@ -302,7 +311,7 @@ test("MiniPlayer retains the pause action while restoring a playing track", asyn
     assert.doesNotMatch(html, /aria-label="Пауза"[^>]*disabled/);
 });
 
-test("MiniPlayer does not render Next/thumbs when no media playing", async () => {
+test("empty mobile MiniPlayer offers continue without unrelated playback controls", async () => {
     state.currentTrack = null;
     state.playbackType = null;
 
@@ -310,9 +319,8 @@ test("MiniPlayer does not render Next/thumbs when no media playing", async () =>
 
     const html = renderToStaticMarkup(React.createElement(MiniPlayer));
 
-    // MiniPlayer returns null when not on mobile or no media
-    // Since hasMedia is false, it should return null (empty string from SSR)
-    assert.equal(html, "", "Should not render when no media");
+    assert.match(html, /Продолжить с другого устройства/);
+    assert.doesNotMatch(html, /track-pref-buttons|Управление воспроизведением/);
 });
 
 test("MiniPlayer does not render thumbs for audiobook playback", async () => {

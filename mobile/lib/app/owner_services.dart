@@ -9,6 +9,7 @@ import '../artwork/artwork_repository.dart';
 import '../core/model/app_failure.dart';
 import '../core/model/owner_key.dart';
 import '../core/model/track.dart';
+import '../core/network/api_transport.dart' show newPlaybackTraceId;
 import '../core/network/dart_api_transport.dart';
 import '../core/network/stored_network_policy.dart';
 import '../core/session/session_authority.dart';
@@ -27,6 +28,7 @@ import '../downloads/download_worker_bridge.dart';
 import '../downloads/private_media_paths.dart';
 import '../downloads/protected_media_fetcher.dart';
 import '../features/recommendations/recommendation_repository.dart';
+import '../playback/device_playback_resume.dart';
 import '../playback/feedback_outbox.dart';
 import '../playback/finite_queue_admission_api.dart';
 import '../playback/finite_queue_admission_coordinator.dart';
@@ -94,6 +96,7 @@ final class NativeOwnerServices implements AppOwnerScope {
   late final PlayCreateJournal playCreates;
   late final QueueSnapshotStore queueStore;
   late final QueueCheckpointObserver checkpoint;
+  late final DevicePlaybackResume devicePlaybackResume;
   late final ServerCapabilitiesRepository capabilities;
   NotificationArtworkBridge? _notification;
   final quality = ValueNotifier<String>('original');
@@ -277,11 +280,34 @@ final class NativeOwnerServices implements AppOwnerScope {
         );
       }
     }
+    final playbackDeviceId = await store.transaction(fence, (tx) async {
+      const key = 'playback-device-id';
+      final existing = (await tx.read('settings', key))?['id'];
+      if (existing is String &&
+          RegExp(r'^android-[A-Za-z0-9_-]{32}$').hasMatch(existing)) {
+        return existing;
+      }
+      final id = 'android-${newPlaybackTraceId()}';
+      await tx.write('settings', key, {'id': id});
+      return id;
+    });
+    await _guard();
+    devicePlaybackResume = DevicePlaybackResume(
+      transport: transport,
+      authority: authority,
+      playback: playback,
+      fence: fence,
+      deviceId: playbackDeviceId,
+    );
+    _retire.add(devicePlaybackResume.close);
     checkpoint = QueueCheckpointObserver(
       playback: playback,
       authority: authority,
       fence: fence,
-      save: queueStore.save,
+      save: (snapshot, captured) {
+        unawaited(devicePlaybackResume.offer(snapshot));
+        return queueStore.save(snapshot, captured);
+      },
     );
     _retire.add(checkpoint.close);
     final recommendations = RecommendationRepository(

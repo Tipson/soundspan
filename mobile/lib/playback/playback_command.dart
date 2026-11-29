@@ -90,18 +90,20 @@ final class EditSmartShuffle extends PlaybackCommand {
   final bool Function()? admissionCurrent;
 }
 
-/// Hydrates durable metadata only. Audio starts only after an explicit Resume.
+/// Hydrates durable metadata. Explicit handoffs may also request playback.
 /// The lineage captured before loading prevents boot from undoing user intent.
 final class RestoreQueue extends PlaybackCommand {
   const RestoreQueue(
     this.snapshot, {
     required this.fence,
     required this.expectedLineage,
+    this.resume = false,
   });
 
   final QueueSnapshot snapshot;
   final SessionFence fence;
   final int expectedLineage;
+  final bool resume;
 }
 
 final class PlayEntry extends PlaybackCommand {

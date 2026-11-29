@@ -499,6 +499,10 @@ const audioState = {
     queue: [] as Track[],
     currentIndex: 0,
     localTrackPlaybackOccurrence: 0,
+    localTrackStartPosition: null as {
+        trackId: string;
+        seconds: number;
+    } | null,
     isShuffle: false,
     shuffleIndices: [] as number[],
     vibeMode: false,
@@ -742,6 +746,7 @@ const resetHarnessState = (): void => {
     audioState.queue = [audioState.currentTrack, makeTrack("track-2")];
     audioState.currentIndex = 0;
     audioState.localTrackPlaybackOccurrence = 0;
+    audioState.localTrackStartPosition = null;
     audioState.isShuffle = false;
     audioState.shuffleIndices = [0, 1];
     audioState.vibeMode = false;
@@ -957,6 +962,7 @@ mock.module("@/lib/audio-state-context", {
             currentIndex: audioState.currentIndex,
             localTrackPlaybackOccurrence:
                 audioState.localTrackPlaybackOccurrence,
+            localTrackStartPosition: audioState.localTrackStartPosition,
             isShuffle: audioState.isShuffle,
             shuffleIndices: audioState.shuffleIndices,
             vibeMode: audioState.vibeMode,
@@ -5493,6 +5499,28 @@ test("play during a listen-together follower load cannot arm local autoplay", as
 
     assert.equal(engine.playCalls, 0);
     assert.equal(playbackState.isPlaying, false);
+});
+
+test("a continued solo occurrence seeks to the saved fractional position before autoplay", async () => {
+    playbackState.isPlaying = true;
+    renderOrchestrator();
+    await flushAsync();
+    const continued = makeTrack("continued-track");
+    writePlaybackReplacementIntent(audioState.currentTrack?.id ?? null);
+    audioState.currentTrack = continued;
+    audioState.queue = [continued];
+    audioState.localTrackPlaybackOccurrence = 1;
+    audioState.localTrackStartPosition = {
+        trackId: continued.id,
+        seconds: 49.125,
+    };
+    rerenderOrchestrator();
+    await flushAsync();
+    assert.equal(engine.loadCalls.at(-1)?.args[1], false);
+    engine.emit("load", { durationSec: 210 });
+    await flushAsync();
+    assert.ok(engine.seekCalls.includes(49.125));
+    assert.ok(engine.playCalls >= 1);
 });
 
 test("deferred autoplay seeks then reasserts play intent", async () => {

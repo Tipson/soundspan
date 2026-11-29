@@ -39,6 +39,7 @@
 - Label the upcoming-track preview in the mobile player. Remove the filled storage panel from Downloads and fix an error when scrolling back to it.
 
 - Add Android launcher shortcuts to start My Wave, resume the saved queue, and open Downloads.
+- Continue a recent music queue from another device in the same account at the saved track position on web and Android.
 
 - Start an exact-recording fallback lookup after six seconds of a pending initial YouTube load, retaining the original request when no usable alternative exists and cancelling only the losing startup path.
 - Route public YouTube Music radio, search and catalog requests through the opt-in verified HTTP/3 transport, retaining bounded responses and the existing private-account transport.
