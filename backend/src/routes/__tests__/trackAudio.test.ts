@@ -397,48 +397,51 @@ test("an older unmarked video is considered, and a confirmed clip is excluded", 
 test.each([
     ["vk", "1_2"],
     ["yandex", "123"],
-])("a corrected search title for %s finds a YouTube reupload with the artist after the title", async (source, trackId) => {
-    jest.mocked(getSystemSettings).mockResolvedValue({
-        ytMusicEnabled: true,
-    } as never);
-    jest.mocked(musicSourceCatalog.search).mockResolvedValue({
-        tracks: [],
-        unavailable: [],
-    });
-    jest.mocked(ytMusicService.searchCanonical).mockResolvedValue({
-        results: [
-            {
-                providerTrackId: "9ZgbzS3NdP0",
-                title: "Опиум для никого-Агата Кристи (без цензуры)",
-                artistName: "Hehehe",
-                durationSec: null,
-                raw: {},
-            },
-        ],
-    } as never);
-    jest.mocked(youtubeDownloadService.getVideoInfo).mockResolvedValue({
-        videoId: "9ZgbzS3NdP0",
-        duration: 237,
-        uploadDate: "20260428",
-    } as never);
-    const response = await request(app)
-        .get(`/api/track-audio/${source}/${trackId}/candidates`)
-        .query({
-            title: "Опиум для никого",
-            artist: "Агата Кристи",
-            duration: 236,
-        })
-        .set("x-user", "admin")
-        .expect(200);
-    expect(response.body.candidates).toEqual([
-        expect.objectContaining({
-            source: "youtube",
-            trackId: "9ZgbzS3NdP0",
-            hint: "uncensored_title",
-        }),
-    ]);
-    expect(musicSourceCatalog.search).not.toHaveBeenCalled();
-});
+])(
+    "a corrected search title for %s finds a YouTube reupload with the artist after the title",
+    async (source, trackId) => {
+        jest.mocked(getSystemSettings).mockResolvedValue({
+            ytMusicEnabled: true,
+        } as never);
+        jest.mocked(musicSourceCatalog.search).mockResolvedValue({
+            tracks: [],
+            unavailable: [],
+        });
+        jest.mocked(ytMusicService.searchCanonical).mockResolvedValue({
+            results: [
+                {
+                    providerTrackId: "9ZgbzS3NdP0",
+                    title: "Опиум для никого-Агата Кристи (без цензуры)",
+                    artistName: "Hehehe",
+                    durationSec: null,
+                    raw: {},
+                },
+            ],
+        } as never);
+        jest.mocked(youtubeDownloadService.getVideoInfo).mockResolvedValue({
+            videoId: "9ZgbzS3NdP0",
+            duration: 237,
+            uploadDate: "20260428",
+        } as never);
+        const response = await request(app)
+            .get(`/api/track-audio/${source}/${trackId}/candidates`)
+            .query({
+                title: "Опиум для никого",
+                artist: "Агата Кристи",
+                duration: 236,
+            })
+            .set("x-user", "admin")
+            .expect(200);
+        expect(response.body.candidates).toEqual([
+            expect.objectContaining({
+                source: "youtube",
+                trackId: "9ZgbzS3NdP0",
+                hint: "uncensored_title",
+            }),
+        ]);
+        expect(musicSourceCatalog.search).not.toHaveBeenCalled();
+    },
+);
 
 test("an admin stages, previews and publishes an immutable version for all users", async () => {
     await draft().expect(401);
