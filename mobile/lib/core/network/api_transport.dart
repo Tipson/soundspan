@@ -54,6 +54,7 @@ final class ApiRequest {
     this.authenticated = true,
     this.cancellation,
     String? playbackRunId,
+    this.playbackDeviceId,
   }) : origin = normalizeServerOrigin(origin),
        query = Map.unmodifiable(query),
        body = body == null ? null : _freezeBody(body),
@@ -83,6 +84,15 @@ final class ApiRequest {
             !_trackAudioDraftPath.hasMatch(path))) {
       throw invalidTarget;
     }
+    if (playbackDeviceId != null &&
+        (!authenticated ||
+            !RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
+                .hasMatch(playbackDeviceId!) ||
+            !((method == ApiMethod.get &&
+                    path == '/api/playback-state/continue') ||
+                (method == ApiMethod.post && path == '/api/playback-state')))) {
+      throw invalidTarget;
+    }
     if (!authenticated &&
         path == '/api/auth/register' &&
         method != ApiMethod.post) {
@@ -110,6 +120,7 @@ final class ApiRequest {
 
   /// Optional playback correlation; never authorizes or deduplicates a write.
   final String? playbackRunId;
+  final String? playbackDeviceId;
   Uri get uri => origin
       .resolve(path)
       .replace(queryParameters: query.isEmpty ? null : query);

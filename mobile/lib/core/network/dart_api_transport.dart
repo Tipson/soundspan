@@ -203,6 +203,9 @@ final class DartJsonHttpClient implements JsonHttpClient {
     request.followRedirects = false;
     request.maxRedirects = 0;
     request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+    if (input.playbackDeviceId case final deviceId?) {
+      request.headers.set('X-Playback-Device-Id', deviceId);
+    }
     if (input.authenticated &&
         input.playbackRunId != null &&
         ((input.method == ApiMethod.post &&

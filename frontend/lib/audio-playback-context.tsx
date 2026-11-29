@@ -29,6 +29,7 @@ import {
     resolveMachinePlaybackIntent,
 } from "@/lib/playback-intent";
 import { clampNonNegativePlaybackTime } from "@/lib/audio-playback-normalization";
+import { getPlaybackIntentGeneration } from "@/lib/audio-engine/playbackAdvanceOrigin";
 import { frontendLogger as sharedFrontendLogger } from "@/lib/logger";
 import {
     isPlaybackSelectionMatch,
@@ -438,11 +439,13 @@ export function AudioPlaybackProvider({ children }: { children: ReactNode }) {
         }
 
         let cancelled = false;
+        const hydrationIntent = getPlaybackIntentGeneration();
         void api
             .getPlaybackState()
             .then((serverState) => {
                 if (
                     cancelled ||
+                    getPlaybackIntentGeneration() !== hydrationIntent ||
                     !isUserPlaybackStorageGenerationCurrent(
                         playbackStorageGeneration,
                     )
@@ -788,6 +791,21 @@ export function AudioPlaybackProvider({ children }: { children: ReactNode }) {
             window.removeEventListener("pagehide", handlePageHide);
         };
     }, [isHydrated, savePlaybackProgressToServer]);
+
+    // Capture a fresh position when the user leaves this device's browser.
+    useEffect(() => {
+        if (!isHydrated || state.playbackType !== "track") return;
+        const handleVisibilityChange = () => {
+            if (document.visibilityState === "hidden")
+                void savePlaybackProgressToServer(true);
+        };
+        document.addEventListener("visibilitychange", handleVisibilityChange);
+        return () =>
+            document.removeEventListener(
+                "visibilitychange",
+                handleVisibilityChange,
+            );
+    }, [isHydrated, state.playbackType, savePlaybackProgressToServer]);
 
     const progressValue = useMemo(() => ({ currentTime }), [currentTime]);
 
