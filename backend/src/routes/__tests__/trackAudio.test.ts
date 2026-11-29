@@ -6,6 +6,10 @@ import request from "supertest";
 import { config } from "../../config";
 import { parseFile } from "music-metadata";
 import { prisma } from "../../utils/db";
+import { getSystemSettings } from "../../utils/systemSettings";
+import { musicSourceCatalog } from "../../services/musicSources/runtime";
+import { youtubeDownloadService } from "../../services/youtubeDownload";
+import { ytMusicService } from "../../services/youtubeMusic";
 import router from "../trackAudio";
 
 jest.mock("../../middleware/auth", () => ({
@@ -37,6 +41,7 @@ jest.mock("../../middleware/rateLimiter", () => ({
     apiLimiter: allow,
     adminSurfaceLimiter: allow,
     streamingLimiter: allow,
+    ytMusicSearchLimiter: allow,
 }));
 function allow(
     _req: express.Request,
@@ -49,7 +54,16 @@ jest.mock("../../services/musicSources/connections", () => ({
     loadMusicSourceAdapters: jest.fn(),
 }));
 jest.mock("../../services/youtubeDownload", () => ({
-    youtubeDownloadService: {},
+    youtubeDownloadService: { getVideoInfo: jest.fn() },
+}));
+jest.mock("../../services/youtubeMusic", () => ({
+    ytMusicService: { searchCanonical: jest.fn() },
+}));
+jest.mock("../../services/musicSources/runtime", () => ({
+    musicSourceCatalog: { search: jest.fn() },
+}));
+jest.mock("../../utils/systemSettings", () => ({
+    getSystemSettings: jest.fn(),
 }));
 jest.mock("music-metadata", () => ({ parseFile: jest.fn() }), {
     virtual: true,
@@ -71,6 +85,7 @@ const app = express();
 app.use(express.json());
 app.use("/api/track-audio", router);
 const base = "/api/track-audio/library/track-1";
+const candidateSearch = { artist: "Группа", title: "Пример", duration: 180 };
 const file = Buffer.from("synthetic-audio-data");
 let root: string;
 let record: { draftId: string | null; publishedId: string | null } | null;
@@ -141,6 +156,297 @@ beforeEach(async () => {
 
 afterEach(async () => {
     await rm(root, { recursive: true, force: true });
+});
+
+test("only an authenticated admin can search for the selected recording", async () => {
+    const lookup = () =>
+        request(app).get(`${base}/candidates`).query(candidateSearch);
+    await lookup().expect(401);
+    await lookup().set("x-user", "listener").expect(403);
+    await request(app)
+        .get(`${base}/candidates`)
+        .query({ ...candidateSearch, duration: 0 })
+        .set("x-user", "admin")
+        .expect(400);
+    expect(ytMusicService.searchCanonical).not.toHaveBeenCalled();
+    expect(musicSourceCatalog.search).not.toHaveBeenCalled();
+});
+
+test("returns full-length versions of the same recording, ranked by hints and known upload dates", async () => {
+    jest.mocked(getSystemSettings).mockResolvedValue({
+        ytMusicEnabled: true,
+    } as never);
+    const video = (
+        providerTrackId: string,
+        title: string,
+        artistName: string,
+        durationSec = 180,
+    ) => ({ providerTrackId, title, artistName, durationSec, raw: {} });
+    let activeSearches = 0;
+    let maxSearches = 0;
+    jest.mocked(ytMusicService.searchCanonical).mockImplementation(
+        async (_userId, _query, filter) => {
+            maxSearches = Math.max(maxSearches, ++activeSearches);
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            activeSearches -= 1;
+            return {
+                results:
+                    filter === "videos"
+                        ? [
+                              video(
+                                  "newer000001",
+                                  "Группа – Пример (без цензуры)",
+                                  "Перезалив",
+                              ),
+                              video(
+                                  "older000001",
+                                  "Группа – Пример (uncensored)",
+                                  "Архив",
+                              ),
+                              video(
+                                  "cover000001",
+                                  "Группа – Пример (cover)",
+                                  "Архив",
+                              ),
+                              video(
+                                  "clips000001",
+                                  "Группа – Пример (без цензуры)",
+                                  "Архив",
+                                  30,
+                              ),
+                              video(
+                                  "wrong000001",
+                                  "Другая группа – Пример (без цензуры)",
+                                  "Архив",
+                              ),
+                          ]
+                        : [video("sameid00001", "Пример", "Группа")],
+            } as never;
+        },
+    );
+    jest.mocked(musicSourceCatalog.search).mockResolvedValue({
+        tracks: [
+            {
+                provider: "vk",
+                id: "1_2",
+                title: "Пример",
+                artists: ["Группа"],
+                duration: 180,
+                contentVersion: "explicit",
+                preview: false,
+            },
+            {
+                provider: "vk",
+                id: "1_3",
+                title: "Пример (Clean)",
+                artists: ["Группа"],
+                duration: 180,
+                contentVersion: "explicit",
+                preview: false,
+            },
+        ],
+        unavailable: ["yandex"],
+    });
+    jest.mocked(youtubeDownloadService.getVideoInfo).mockImplementation(
+        async (url) => {
+            const videoId = new URL(url).searchParams.get("v");
+            return {
+                videoId,
+                duration: 180,
+                uploadDate: videoId === "older000001" ? "20240102" : "20261010",
+            } as never;
+        },
+    );
+
+    const response = await request(app)
+        .get("/api/track-audio/youtube/sameid00001/candidates")
+        .query({ ...candidateSearch, title: "Пример (Clean)" })
+        .set("x-user", "admin")
+        .expect(200);
+    expect(response.body).toEqual({
+        unavailable: ["yandex"],
+        candidates: [
+            expect.objectContaining({
+                source: "vk",
+                trackId: "1_2",
+                hint: "explicit",
+                uploadDate: null,
+            }),
+            expect.objectContaining({
+                source: "youtube",
+                trackId: "older000001",
+                hint: "uncensored_title",
+                uploadDate: "2024-01-02",
+            }),
+            expect.objectContaining({
+                source: "youtube",
+                trackId: "newer000001",
+                hint: "uncensored_title",
+                uploadDate: "2026-10-10",
+            }),
+        ],
+    });
+    expect(ytMusicService.searchCanonical).toHaveBeenCalledWith(
+        "admin",
+        "Группа Пример без цензуры",
+        "videos",
+        12,
+        expect.objectContaining({ maxRetries: 0 }),
+    );
+    expect(youtubeDownloadService.getVideoInfo).toHaveBeenCalledTimes(2);
+    expect(maxSearches).toBeLessThanOrEqual(2);
+});
+
+test("a failed YouTube search leaves valid native results available", async () => {
+    jest.mocked(getSystemSettings).mockResolvedValue({
+        ytMusicEnabled: true,
+    } as never);
+    jest.mocked(ytMusicService.searchCanonical).mockRejectedValue(
+        new Error("source offline"),
+    );
+    jest.mocked(musicSourceCatalog.search).mockResolvedValue({
+        tracks: [
+            {
+                provider: "yandex",
+                id: "123",
+                title: "Пример",
+                artists: ["Группа"],
+                duration: 181,
+                contentVersion: "unknown",
+                preview: false,
+            },
+        ],
+        unavailable: [],
+    });
+    const response = await request(app)
+        .get(`${base}/candidates`)
+        .query(candidateSearch)
+        .set("x-user", "admin")
+        .expect(200);
+    expect(response.body).toEqual({
+        unavailable: ["youtube"],
+        candidates: [
+            {
+                source: "yandex",
+                trackId: "123",
+                title: "Пример",
+                artist: "Группа",
+                duration: 181,
+                hint: "unmarked",
+                uploadDate: null,
+            },
+        ],
+    });
+});
+
+test("an older unmarked video is considered, and a confirmed clip is excluded", async () => {
+    jest.mocked(getSystemSettings).mockResolvedValue({
+        ytMusicEnabled: true,
+    } as never);
+    jest.mocked(musicSourceCatalog.search).mockResolvedValue({
+        tracks: [],
+        unavailable: [],
+    });
+    jest.mocked(ytMusicService.searchCanonical).mockImplementation(
+        async (_userId, query, filter) =>
+            ({
+                results:
+                    filter === "songs"
+                        ? []
+                        : (query.endsWith("без цензуры")
+                              ? [
+                                    {
+                                        providerTrackId: "taggd000001",
+                                        title: "Группа - Пример БЕЗ   ЦЕНЗУРЫ",
+                                    },
+                                    {
+                                        providerTrackId: "short000001",
+                                        title: "Группа - Пример (explicit)",
+                                    },
+                                ]
+                              : [
+                                    {
+                                        providerTrackId: "plain000001",
+                                        title: "Группа - Пример",
+                                    },
+                                ]
+                          ).map((row) => ({
+                              ...row,
+                              artistName: "Архив",
+                              durationSec: 180,
+                              raw: {},
+                          })),
+            }) as never,
+    );
+    jest.mocked(youtubeDownloadService.getVideoInfo).mockImplementation(
+        async (url) => {
+            const videoId = new URL(url).searchParams.get("v");
+            return {
+                videoId,
+                duration: videoId === "short000001" ? 30 : 180,
+                uploadDate: videoId === "plain000001" ? "20200229" : "20261129",
+            } as never;
+        },
+    );
+
+    const response = await request(app)
+        .get(`${base}/candidates`)
+        .query(candidateSearch)
+        .set("x-user", "admin")
+        .expect(200);
+    expect(response.body.candidates).toEqual([
+        expect.objectContaining({
+            trackId: "taggd000001",
+            hint: "uncensored_title",
+            uploadDate: "2026-11-29",
+        }),
+        expect.objectContaining({
+            trackId: "plain000001",
+            hint: "unmarked",
+            uploadDate: "2020-02-29",
+        }),
+    ]);
+});
+
+test("a corrected search title finds a reupload with the artist after the title", async () => {
+    jest.mocked(getSystemSettings).mockResolvedValue({
+        ytMusicEnabled: true,
+    } as never);
+    jest.mocked(musicSourceCatalog.search).mockResolvedValue({
+        tracks: [],
+        unavailable: [],
+    });
+    jest.mocked(ytMusicService.searchCanonical).mockResolvedValue({
+        results: [
+            {
+                providerTrackId: "9ZgbzS3NdP0",
+                title: "Опиум для никого-Агата Кристи (без цензуры)",
+                artistName: "Hehehe",
+                durationSec: null,
+                raw: {},
+            },
+        ],
+    } as never);
+    jest.mocked(youtubeDownloadService.getVideoInfo).mockResolvedValue({
+        videoId: "9ZgbzS3NdP0",
+        duration: 237,
+        uploadDate: "20260428",
+    } as never);
+    const response = await request(app)
+        .get("/api/track-audio/youtube/qBFusZDoApc/candidates")
+        .query({
+            title: "Опиум для никого",
+            artist: "Агата Кристи",
+            duration: 236,
+        })
+        .set("x-user", "admin")
+        .expect(200);
+    expect(response.body.candidates).toEqual([
+        expect.objectContaining({
+            trackId: "9ZgbzS3NdP0",
+            hint: "uncensored_title",
+        }),
+    ]);
 });
 
 test("an admin stages, previews and publishes an immutable version for all users", async () => {

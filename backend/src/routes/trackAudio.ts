@@ -10,6 +10,7 @@ import {
     adminSurfaceLimiter,
     apiLimiter,
     streamingLimiter,
+    ytMusicSearchLimiter,
 } from "../middleware/rateLimiter";
 import {
     audioVersionIdSchema,
@@ -22,10 +23,22 @@ import {
     TrackAudioError,
     trackAudioTargetSchema,
 } from "../services/trackAudioVersions";
+import { findTrackAudioCandidates } from "../services/trackAudioCandidates";
 import { sendRouteError } from "../utils/routeErrorResponse";
 import { createStreamProxyRequestAbort } from "./streamProxyRequestAbort";
 
 const router = Router();
+const candidateQuery = z
+    .object({
+        title: z.string().trim().min(1).max(300),
+        artist: z.string().trim().min(1).max(300),
+        duration: z
+            .string()
+            .regex(/^\d+(?:\.\d+)?$/)
+            .transform(Number)
+            .pipe(z.number().positive().max(3_600)),
+    })
+    .strict();
 const parseMp3 = raw({ type: "audio/mpeg", limit: "16mb" });
 const readMp3: RequestHandler = (req, res, next) => {
     if (!req.is("audio/mpeg"))
@@ -103,6 +116,74 @@ router.get(
         if (!target.success)
             return sendRouteError(res, 400, "Invalid track identity");
         return res.json(await readTrackAudioVersions(target.data));
+    }),
+);
+
+/**
+ * @openapi
+ * /api/track-audio/{source}/{trackId}/candidates:
+ *   parameters:
+ *     - { in: path, name: source, required: true, schema: { type: string, enum: [library, youtube, vk, yandex] } }
+ *     - { in: path, name: trackId, required: true, schema: { type: string } }
+ *     - { in: query, name: title, required: true, schema: { type: string, maxLength: 300 } }
+ *     - { in: query, name: artist, required: true, schema: { type: string, maxLength: 300 } }
+ *     - { in: query, name: duration, required: true, schema: { type: number, minimum: 0, exclusiveMinimum: true, maximum: 3600 } }
+ *   get:
+ *     summary: Find possible alternate recordings for administrator audition
+ *     tags: [Streaming]
+ *     responses:
+ *       200:
+ *         description: Bounded ordered candidates and any unavailable search providers
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               required: [candidates, unavailable]
+ *               properties:
+ *                 candidates:
+ *                   type: array
+ *                   maxItems: 8
+ *                   items:
+ *                     type: object
+ *                     required: [source, trackId, title, artist, duration, hint, uploadDate]
+ *                     properties:
+ *                       source: { type: string, enum: [youtube, vk, yandex] }
+ *                       trackId: { type: string }
+ *                       title: { type: string }
+ *                       artist: { type: string }
+ *                       duration: { type: number }
+ *                       hint: { type: string, enum: [explicit, uncensored_title, unmarked] }
+ *                       uploadDate: { type: string, format: date, nullable: true }
+ *                 unavailable: { type: array, items: { type: string, enum: [youtube, vk, yandex] } }
+ *       400: { description: Invalid track identity or search metadata }
+ *       401: { description: Authentication required }
+ *       403: { description: Administrator required }
+ *       429: { description: Administrator request limit reached }
+ */
+router.get(
+    "/:source/:trackId/candidates",
+    adminSurfaceLimiter,
+    requireAuth,
+    requireAdmin,
+    ytMusicSearchLimiter,
+    asyncHandler(async (req, res) => {
+        const target = trackAudioTargetSchema.safeParse(req.params);
+        const search = candidateQuery.safeParse(req.query);
+        if (!target.success || !search.success)
+            return sendRouteError(res, 400, "Invalid track search");
+        const lifetime = createStreamProxyRequestAbort(req, res);
+        try {
+            const result = await findTrackAudioCandidates(
+                req.user!.id,
+                { ...target.data, ...search.data },
+                lifetime.signal,
+            );
+            if (!lifetime.wasClientAborted()) return res.json(result);
+        } catch (error) {
+            if (!lifetime.wasClientAborted()) throw error;
+        } finally {
+            lifetime.dispose();
+        }
     }),
 );
 
