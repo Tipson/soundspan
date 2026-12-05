@@ -40,7 +40,7 @@ export function toAudiusPlaybackTrack(value: unknown): Track {
     };
 }
 
-/** A resolved public URL must not carry Soundspan credentials or change recordings. */
+/** Accept the exact same-origin relay or an approved external URL for this track. */
 export function validateAudiusPlaybackUrl(id: string, value: unknown): string {
     if (!/^[A-Za-z0-9]{3,32}$/.test(id))
         throw new Error("Некорректный трек Audius");
@@ -51,7 +51,10 @@ export function validateAudiusPlaybackUrl(id: string, value: unknown): string {
             streamUrl: z.string(),
         })
         .parse(value);
-    if (!isAllowedAudiusStreamUrl(parsed.streamUrl))
+    if (
+        parsed.streamUrl !== `/api/audius/tracks/${id}/stream` &&
+        !isAllowedAudiusStreamUrl(parsed.streamUrl)
+    )
         throw new Error("Audius вернул недопустимый адрес воспроизведения");
     return parsed.streamUrl;
 }

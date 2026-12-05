@@ -3,6 +3,7 @@ import { z } from "zod";
 import { isAllowedAudiusStreamUrl } from "@soundspan/media-metadata-contract";
 import {
     AudiusStreamUnavailableError,
+    audiusHttpsAgent,
     awaitAudiusDeadline,
     resolveAudiusStreamRedirect,
 } from "./audiusStream";
@@ -108,6 +109,7 @@ const client = axios.create({
     maxContentLength: 1_048_576,
     maxBodyLength: 0,
     proxy: false,
+    httpsAgent: audiusHttpsAgent,
     responseType: "json",
     headers: { Accept: "application/json" },
 });
@@ -230,17 +232,13 @@ export class AudiusService {
             .slice(0, limit);
     }
 
-    /** Recheck full access on every playback request and construct a fixed-origin stream URL. */
-    async resolveStream(id: string, signal?: AbortSignal): Promise<string> {
+    /** Recheck that the exact public track has full streaming access. */
+    async assertStreamable(id: string, signal?: AbortSignal): Promise<void> {
         if (!TRACK_ID.test(id))
             throw new AudiusError("Invalid Audius track id", 400);
-        const deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-        const sharedSignal = signal
-            ? AbortSignal.any([signal, deadline])
-            : deadline;
         const entry = await this.load(
             `/tracks/${id}?app_name=Soundspan`,
-            sharedSignal,
+            signal,
         );
         const track = normalizeAudiusTrack(entry);
         if (!track || track.id !== id) {
@@ -249,6 +247,15 @@ export class AudiusService {
                 422,
             );
         }
+    }
+
+    /** Recheck full access and resolve an approved stream under one deadline. */
+    async resolveStream(id: string, signal?: AbortSignal): Promise<string> {
+        const deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+        const sharedSignal = signal
+            ? AbortSignal.any([signal, deadline])
+            : deadline;
+        await this.assertStreamable(id, sharedSignal);
         const location = await this.load(
             `/tracks/${id}/stream?app_name=Soundspan`,
             sharedSignal,
