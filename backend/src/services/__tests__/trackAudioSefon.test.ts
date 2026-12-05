@@ -1,10 +1,12 @@
+import { EventEmitter } from "node:events";
+import type { ClientRequest, IncomingMessage } from "node:http";
+import { get, type RequestOptions } from "node:https";
 import { Readable } from "node:stream";
-import axios from "axios";
 import { loadSefonDraftMp3, sefonTrackPageSchema } from "../trackAudioSefon";
 
-jest.mock("axios", () => ({
-    __esModule: true,
-    default: { request: jest.fn() },
+jest.mock("node:https", () => ({
+    ...jest.requireActual("node:https"),
+    get: jest.fn(),
 }));
 jest.mock("../outboundUrlSafety", () => ({
     retainOutboundLookupGuard: () => () => undefined,
@@ -26,6 +28,12 @@ const file = "/api/mp3_download/direct/12345/sample-key/";
 const cdn =
     "https://cdn2.sefon.pro/download/sample-signature/1796546631/639/sample.mp3";
 const signal = new AbortController().signal;
+const request = jest.mocked(
+    get as (
+        options: RequestOptions,
+        listener: (response: IncomingMessage) => void,
+    ) => ClientRequest,
+);
 
 function upstream(
     status: number,
@@ -34,10 +42,19 @@ function upstream(
     length?: number,
     location?: string,
 ) {
-    jest.mocked(axios.request).mockResolvedValueOnce({
-        status,
-        headers: { "content-type": type, "content-length": length, location },
-        data: Readable.from([Buffer.from(value)]),
+    request.mockImplementationOnce((_options, listener) => {
+        if (typeof listener !== "function")
+            throw new Error("Missing HTTPS response listener");
+        const response = Object.assign(Readable.from([Buffer.from(value)]), {
+            statusCode: status,
+            headers: {
+                "content-type": type,
+                "content-length": length,
+                location,
+            },
+        });
+        queueMicrotask(() => listener(response as unknown as IncomingMessage));
+        return new EventEmitter() as ClientRequest;
     });
 }
 
@@ -57,14 +74,15 @@ test("reads the browser's download link and follows the exact provider CDN once"
     await expect(loadSefonDraftMp3(page, signal)).resolves.toEqual(
         Buffer.from("sample-mp3"),
     );
-    expect(axios.request).toHaveBeenNthCalledWith(
+    expect(get).toHaveBeenNthCalledWith(
         3,
         expect.objectContaining({
-            url: cdn,
-            maxRedirects: 0,
-            proxy: false,
-            httpsAgent: expect.anything(),
+            hostname: "cdn2.sefon.pro",
+            path: new URL(cdn).pathname,
+            port: 443,
+            agent: expect.anything(),
         }),
+        expect.any(Function),
     );
 });
 
@@ -80,7 +98,7 @@ test("rejects a redirect outside the provider CDN", async () => {
     await expect(loadSefonDraftMp3(page, signal)).rejects.toMatchObject({
         kind: "sefon_unavailable",
     });
-    expect(axios.request).toHaveBeenCalledTimes(2);
+    expect(get).toHaveBeenCalledTimes(2);
 });
 
 test.each([file, `https://sefon.pro${file}`])(
@@ -95,17 +113,25 @@ test.each([file, `https://sefon.pro${file}`])(
         await expect(
             loadSefonDraftMp3(`${page}?utm_source=test`, signal),
         ).resolves.toEqual(Buffer.from("sample-mp3"));
-        expect(axios.request).toHaveBeenNthCalledWith(
+        expect(get).toHaveBeenNthCalledWith(
             1,
-            expect.objectContaining({ url: page, maxRedirects: 0, signal }),
-        );
-        expect(axios.request).toHaveBeenNthCalledWith(
-            2,
             expect.objectContaining({
-                url: `https://sefon.pro${file}`,
-                maxRedirects: 0,
+                hostname: "sefon.pro",
+                path: new URL(page).pathname,
+                port: 443,
                 signal,
             }),
+            expect.any(Function),
+        );
+        expect(get).toHaveBeenNthCalledWith(
+            2,
+            expect.objectContaining({
+                hostname: "sefon.pro",
+                path: file,
+                port: 443,
+                signal,
+            }),
+            expect.any(Function),
         );
     },
 );
@@ -117,7 +143,7 @@ test.each([
     `https://sefon.pro${file}`,
 ])("rejects an unsupported page URL %s", (url) => {
     expect(sefonTrackPageSchema.safeParse(url).success).toBe(false);
-    expect(axios.request).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
 });
 
 test.each([
@@ -129,7 +155,7 @@ test.each([
     await expect(loadSefonDraftMp3(page, signal)).rejects.toMatchObject({
         kind: "sefon_unavailable",
     });
-    expect(axios.request).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledTimes(1);
 });
 
 test("fails safely when Sefon redirects the download", async () => {
@@ -138,7 +164,7 @@ test("fails safely when Sefon redirects the download", async () => {
     await expect(loadSefonDraftMp3(page, signal)).rejects.toMatchObject({
         kind: "sefon_unavailable",
     });
-    expect(axios.request).toHaveBeenCalledTimes(2);
+    expect(get).toHaveBeenCalledTimes(2);
 });
 
 test("rejects an oversized download before staging", async () => {
