@@ -99,7 +99,7 @@ export async function resolveAudiusStreamRedirect(
         const next: unknown = terminal.headers.location;
         if (
             attempt !== 0 ||
-            terminal.status !== 302 ||
+            (terminal.status !== 302 && terminal.status !== 307) ||
             !isAllowedAudiusCdnUrl(next) ||
             new URL(next).pathname.split("/").at(-1) !==
                 new URL(target).pathname.split("/").at(-1)
