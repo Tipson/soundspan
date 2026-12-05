@@ -1418,6 +1418,101 @@ describe("search route runtime behavior", () => {
         expect(res.body.results).toEqual([]);
     });
 
+    function lastFmApiError(code: number): Error {
+        return Object.assign(new Error(`Last.fm API error ${code}`), {
+            name: "LastFmRequestError",
+            response: { data: { error: code } },
+        });
+    }
+
+    it.each([true, false])(
+        "treats a completed YouTube Music search as complete when Last.fm requires Pro (match=%s)",
+        async (hasMatch) => {
+            mockSearchArtists.mockRejectedValueOnce(lastFmApiError(33));
+            mockSearchTracks.mockRejectedValueOnce(lastFmApiError(33));
+            const track = {
+                source: "youtube",
+                provider: "ytmusic",
+                providerTrackId: "tfest-video",
+                title: "Тестовый трек",
+                artistName: "T-Fest",
+                albumTitle: null,
+                durationSec: 180,
+                thumbnailUrl: null,
+                raw: {},
+            };
+            mockYtMusicDiscoverySearch.mockResolvedValueOnce({
+                tracks: hasMatch ? [track] : [],
+                artists: [],
+                albums: [],
+                failedFilters: [],
+            });
+            const req = {
+                query: { q: "T-Fest", type: "music", limit: "5" },
+            } as any;
+            const res = createRes();
+
+            await discoverHandler(req, res);
+
+            expect(res.statusCode).toBe(200);
+            expect(res.body).not.toHaveProperty("partialFailure");
+            expect(res.body.results).toEqual(
+                hasMatch
+                    ? [
+                          expect.objectContaining({
+                              youtubeVideoId: "tfest-video",
+                          }),
+                      ]
+                    : [],
+            );
+            expect(mockRedisSetEx).toHaveBeenCalledWith(
+                expect.any(String),
+                900,
+                JSON.stringify(res.body),
+            );
+        },
+    );
+
+    it.each(["disabled", "failed", "partial", "other Last.fm error"])(
+        "reports an incomplete discovery response after a Last.fm Pro refusal (%s)",
+        async (failure) => {
+            mockSearchArtists.mockRejectedValueOnce(lastFmApiError(33));
+            mockSearchTracks.mockRejectedValueOnce(
+                lastFmApiError(failure === "other Last.fm error" ? 16 : 33),
+            );
+            if (failure === "disabled") {
+                mockGetSystemSettings.mockResolvedValueOnce({
+                    ytMusicEnabled: false,
+                });
+            } else if (failure === "failed") {
+                mockYtMusicDiscoverySearch.mockRejectedValueOnce(
+                    new Error("YouTube Music unavailable"),
+                );
+            } else {
+                mockYtMusicDiscoverySearch.mockResolvedValueOnce({
+                    tracks: [],
+                    artists: [],
+                    albums: [],
+                    failedFilters: failure === "partial" ? ["albums"] : [],
+                });
+            }
+            const req = {
+                query: { q: "T-Fest", type: "music", limit: "5" },
+            } as any;
+            const res = createRes();
+
+            await discoverHandler(req, res);
+
+            expect(res.statusCode).toBe(200);
+            expect(res.body).toEqual({
+                results: [],
+                aliasInfo: null,
+                partialFailure: true,
+            });
+            expect(mockRedisSetEx).not.toHaveBeenCalled();
+        },
+    );
+
     it("preserves Last.fm results when the YouTube Music settings check fails", async () => {
         mockGetSystemSettings.mockRejectedValueOnce(
             new Error("settings unavailable"),
