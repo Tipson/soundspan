@@ -28,6 +28,8 @@ _LIBRARY_PLAYLIST_ERROR_DETAIL = "YouTube Music library playlists are temporaril
 _LIBRARY_PLAYLIST_TIMEOUT_DETAIL = "YouTube Music library playlists request timed out"
 _LIBRARY_PLAYLIST_PROVIDER_TIMEOUT_GRACE_SECONDS = 1.0
 _LIBRARY_PLAYLIST_PROVIDER_DRAIN_SECONDS = 20.0
+_ALBUM_AUDIO_PLAYLIST_TIMEOUT_SECONDS = 2.0
+_ALBUM_AUDIO_PLAYLIST_MAX_TRACKS = 100
 _LibraryPlaylistKey = tuple[str, int, bool]
 _LibraryPlaylistTask = asyncio.Task[JsonObject]
 _LibraryPlaylistFlight = tuple[_LibraryPlaylistTask, int]
@@ -443,6 +445,75 @@ def _get_album_with_resolved_browse_id(yt: YTMusic, browse_id: str) -> tuple[str
     return resolved_browse_id, album
 
 
+def _is_matching_album_audio(track: JsonObject, audio: JsonObject, browse_id: str) -> bool:
+    """Require the metadata of the same recording and edition at the same album slot."""
+    release = audio.get("album")
+    duration = track.get("duration_seconds")
+    return (
+        track.get("videoType") == "MUSIC_VIDEO_TYPE_OMV"
+        and audio.get("videoType") == "MUSIC_VIDEO_TYPE_ATV"
+        and audio.get("isAvailable") is True
+        and isinstance(release, dict)
+        and release.get("id") == browse_id
+        and bool(track.get("title"))
+        and audio.get("title") == track["title"]
+        and bool(track.get("artists"))
+        and audio.get("artists") == track["artists"]
+        and isinstance(duration, int)
+        and duration > 0
+        and audio.get("duration_seconds") == duration
+        and isinstance(track.get("isExplicit"), bool)
+        and audio.get("isExplicit") is track["isExplicit"]
+    )
+
+
+async def _prefer_album_audio(browse_id: str, album: JsonObject) -> JsonObject:
+    """Use verified audio IDs from the release's own playlist when browse supplies clips."""
+    playlist_id = album.get("audioPlaylistId")
+    tracks = album.get("tracks", [])
+    if (
+        not isinstance(playlist_id, str)
+        or not playlist_id
+        or not 1 <= len(tracks) <= _ALBUM_AUDIO_PLAYLIST_MAX_TRACKS
+        or not any(track.get("videoType") == "MUSIC_VIDEO_TYPE_OMV" for track in tracks)
+    ):
+        return album
+
+    try:
+        playlist = await asyncio.wait_for(
+            asyncio.to_thread(
+                _run_public_ytmusic,
+                "native",
+                lambda yt: yt.get_playlist(playlist_id, limit=len(tracks)),
+                request_timeout_seconds=_ALBUM_AUDIO_PLAYLIST_TIMEOUT_SECONDS,
+            ),
+            timeout=_ALBUM_AUDIO_PLAYLIST_TIMEOUT_SECONDS,
+        )
+    except Exception as error:
+        log.debug("Optional album audio playlist lookup failed: %s", type(error).__name__)
+        return album
+
+    if not isinstance(playlist, dict) or playlist.get("id") != playlist_id:
+        return album
+    audio_tracks = playlist.get("tracks")
+    if not isinstance(audio_tracks, list) or len(audio_tracks) != len(tracks):
+        return album
+
+    resolved_tracks = list(tracks)
+    for index, (track, audio) in enumerate(zip(tracks, audio_tracks, strict=True)):
+        if not isinstance(audio, dict) or not _is_matching_album_audio(track, audio, browse_id):
+            continue
+        audio_id = audio.get("videoId")
+        if not isinstance(audio_id, str):
+            continue
+        try:
+            _validate_video_id(audio_id)
+        except HTTPException:
+            continue
+        resolved_tracks[index] = {**track, "videoId": audio_id}
+    return {**album, "tracks": resolved_tracks}
+
+
 async def get_public_album_metadata(browse_id: str) -> JsonObject:
     """Fetch and normalize an album through the public browse client."""
     resolved_browse_id, album = await _browse_public_bounded(
@@ -450,6 +521,7 @@ async def get_public_album_metadata(browse_id: str) -> JsonObject:
         "native",
         lambda yt: _get_album_with_resolved_browse_id(yt, browse_id),
     )
+    album = await _prefer_album_audio(resolved_browse_id, album)
     return _format_album_response(resolved_browse_id, album)
 
 
@@ -512,6 +584,7 @@ async def get_album(browse_id: str, user_id: str = Query(...)) -> JsonObject:
             operation=f"get_album({browse_id})",
             func=lambda yt: _get_album_with_resolved_browse_id(yt, browse_id),
         )
+        album = await _prefer_album_audio(resolved_browse_id, album)
         return _format_album_response(resolved_browse_id, album)
     except HTTPException:
         raise
