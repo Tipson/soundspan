@@ -13,6 +13,8 @@ const LRCLIB_BASE_URL = "https://lrclib.net/api";
 const LRCLIB_USER_AGENT = BRAND_USER_AGENT;
 const EMBEDDED_LOOKUP_TIMEOUT_MS = 5000;
 const LRCLIB_LOOKUP_TIMEOUT_MS = 12000;
+// LRCLIB accepts ±2 seconds and we also try request offsets up to ±2.
+const LRCLIB_MAX_DURATION_DIFFERENCE_SECONDS = 4;
 // Lyrics are effectively immutable for our usage; cache aggressively.
 const EXTERNAL_LYRICS_CACHE_TTL_SECONDS = 365 * 24 * 60 * 60;
 const EXTERNAL_LYRICS_MISS_CACHE_TTL_SECONDS = 30 * 24 * 60 * 60;
@@ -111,33 +113,40 @@ async function cacheLyrics(
 }
 
 function normalizeLyricsCachePart(value: string): string {
-    return value
-        .normalize("NFC")
-        .toLowerCase()
-        .replace(/\s+/g, " ")
-        .trim();
+    return value.normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+function normalizeLyricsMatchPart(value: string): string {
+    const normalized = normalizeLyricsCachePart(value);
+    const hasNonLatinLetter = [...normalized].some(
+        (character) =>
+            /\p{L}/u.test(character) && !/\p{Script=Latin}/u.test(character),
+    );
+    // Keep distinct letters such as Cyrillic й and и in recording identities.
+    return hasNonLatinLetter ? normalized : normalizeForFuzzyMatch(normalized);
+}
+
+function hasLyricsDuration(duration: unknown): duration is number {
+    return (
+        typeof duration === "number" &&
+        Number.isFinite(duration) &&
+        duration > 0
+    );
 }
 
 function buildExternalLyricsCacheKey(context: LyricsLookupContext): string {
     const artist = normalizeLyricsCachePart(context.artistName || "");
     const track = normalizeLyricsCachePart(context.trackName || "");
     const album = normalizeLyricsCachePart(context.albumName || "");
-    const roundedDuration =
-        typeof context.duration === "number" && context.duration > 0
-            ? Math.round(context.duration)
-            : 0;
+    const duration = hasLyricsDuration(context.duration) ? context.duration : 0;
 
     // The old key discarded non-Latin characters and could share hits or
     // misses across unrelated tracks. Keep its values out of the new cache.
-    return `lyrics:external:v2:${JSON.stringify([artist, track, album, roundedDuration])}`;
+    return `lyrics:external:v2:${JSON.stringify([artist, track, album, duration])}`;
 }
 
 function buildLrclibDurationCandidates(duration?: number): number[] {
-    if (
-        typeof duration !== "number" ||
-        !Number.isFinite(duration) ||
-        duration <= 0
-    ) {
+    if (!hasLyricsDuration(duration)) {
         return [];
     }
 
@@ -159,6 +168,7 @@ function matchesLrclibRecording(
     candidate: LrclibResponse | null | undefined,
     artistName: string,
     trackName: string,
+    duration?: number,
 ): boolean {
     if (
         typeof candidate?.artistName !== "string" ||
@@ -166,13 +176,21 @@ function matchesLrclibRecording(
     ) {
         return false;
     }
-    const targetArtist = normalizeForFuzzyMatch(artistName);
-    const targetTrack = normalizeForFuzzyMatch(trackName);
+    if (
+        hasLyricsDuration(duration) &&
+        hasLyricsDuration(candidate.duration) &&
+        Math.abs(candidate.duration - duration) >
+            LRCLIB_MAX_DURATION_DIFFERENCE_SECONDS
+    ) {
+        return false;
+    }
+    const targetArtist = normalizeLyricsMatchPart(artistName);
+    const targetTrack = normalizeLyricsMatchPart(trackName);
     return (
         targetArtist !== "" &&
         targetTrack !== "" &&
-        normalizeForFuzzyMatch(candidate.artistName) === targetArtist &&
-        normalizeForFuzzyMatch(candidate.trackName) === targetTrack
+        normalizeLyricsMatchPart(candidate.artistName) === targetArtist &&
+        normalizeLyricsMatchPart(candidate.trackName) === targetTrack
     );
 }
 
@@ -414,6 +432,7 @@ async function resolveFromLrclib(
                 artistName,
                 trackName,
                 candidateDuration,
+                duration,
             );
 
             if (result && (result.syncedLyrics || result.plainLyrics)) {
@@ -426,7 +445,12 @@ async function resolveFromLrclib(
         );
     }
 
-    const search = await searchFromLrclib(artistName, trackName, albumName);
+    const search = await searchFromLrclib(
+        artistName,
+        trackName,
+        albumName,
+        duration,
+    );
     if (search && (search.syncedLyrics || search.plainLyrics)) {
         return search;
     }
@@ -497,6 +521,7 @@ async function searchFromLrclib(
     artistName: string,
     trackName: string,
     albumName?: string,
+    duration?: number,
 ): Promise<LyricsPayload | null> {
     const requestLabel = `search "${trackName}" by "${artistName}"`;
     try {
@@ -526,7 +551,12 @@ async function searchFromLrclib(
         const withLyrics = candidates.filter(
             (candidate) =>
                 (candidate?.syncedLyrics || candidate?.plainLyrics) &&
-                matchesLrclibRecording(candidate, artistName, trackName),
+                matchesLrclibRecording(
+                    candidate,
+                    artistName,
+                    trackName,
+                    duration,
+                ),
         );
         if (withLyrics.length === 0) {
             return null;
@@ -571,16 +601,17 @@ async function searchFromLrclib(
 async function fetchFromLrclib(
     artistName: string,
     trackName: string,
-    duration: number,
+    queryDuration: number,
+    trackDuration?: number,
 ): Promise<{ syncedLyrics: string | null; plainLyrics: string | null } | null> {
-    const requestLabel = `get "${trackName}" by "${artistName}" (${duration}s)`;
+    const requestLabel = `get "${trackName}" by "${artistName}" (${queryDuration}s)`;
     try {
         const response = await runLrclibRequest(requestLabel, () =>
             axios.get<LrclibResponse>(`${LRCLIB_BASE_URL}/get`, {
                 params: {
                     artist_name: artistName,
                     track_name: trackName,
-                    duration: duration,
+                    duration: queryDuration,
                 },
                 headers: {
                     "User-Agent": LRCLIB_USER_AGENT,
@@ -590,7 +621,14 @@ async function fetchFromLrclib(
         );
         if (!response) return null;
 
-        if (matchesLrclibRecording(response.data, artistName, trackName)) {
+        if (
+            matchesLrclibRecording(
+                response.data,
+                artistName,
+                trackName,
+                trackDuration,
+            )
+        ) {
             return {
                 syncedLyrics: response.data.syncedLyrics || null,
                 plainLyrics: response.data.plainLyrics || null,

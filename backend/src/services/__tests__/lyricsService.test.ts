@@ -120,7 +120,7 @@ describe("lyrics service", () => {
             synced: false,
         });
         expect(mockRedisClient.get).toHaveBeenCalledWith(
-            'lyrics:external:v2:["artist! name","song (live)","album #1",123]',
+            'lyrics:external:v2:["artist! name","song (live)","album #1",123.2]',
         );
         expect(mockPrisma.trackLyrics.upsert).not.toHaveBeenCalled();
         expect(mockRedisClient.setEx).not.toHaveBeenCalled();
@@ -152,15 +152,6 @@ describe("lyrics service", () => {
                     return "OK";
                 },
             );
-            mockAxiosGet.mockImplementation(async (_url, config) => ({
-                data: {
-                    artistName: config?.params.artist_name,
-                    trackName: config?.params.track_name,
-                    duration: 197,
-                    plainLyrics: `Text for ${config?.params.track_name}`,
-                },
-            }));
-
             const first = {
                 artistName: "Пошлая Молли",
                 trackName: "Буду твоим пёсиком",
@@ -173,13 +164,23 @@ describe("lyrics service", () => {
                 albumName: "Трудных времён песни",
                 duration: 197,
             };
+            for (const track of [first, second]) {
+                mockAxiosGet.mockResolvedValueOnce({
+                    data: {
+                        ...track,
+                        plainLyrics: `Text for ${track.trackName}`,
+                    },
+                });
+            }
 
             await expect(getLyrics("yt:first", first)).resolves.toMatchObject({
                 plainLyrics: `Text for ${first.trackName}`,
             });
-            await expect(getLyrics("yt:second", second)).resolves.toMatchObject({
-                plainLyrics: `Text for ${second.trackName}`,
-            });
+            await expect(getLyrics("yt:second", second)).resolves.toMatchObject(
+                {
+                    plainLyrics: `Text for ${second.trackName}`,
+                },
+            );
             await expect(getLyrics("yt:first", first)).resolves.toMatchObject({
                 plainLyrics: `Text for ${first.trackName}`,
             });
@@ -187,7 +188,7 @@ describe("lyrics service", () => {
         },
     );
 
-    it("discards a mismatched exact lookup and accepts an exact title with ё or е from search", async () => {
+    it("discards a mismatched exact lookup and accepts the matching Cyrillic title from search", async () => {
         const context = {
             artistName: "Пошлая Молли",
             trackName: "Буду твоим пёсиком",
@@ -204,6 +205,11 @@ describe("lyrics service", () => {
                       {
                           artistName: context.artistName,
                           trackName: "Буду твоим песиком",
+                          plainLyrics: "Wrong spelling",
+                      },
+                      {
+                          artistName: context.artistName,
+                          trackName: context.trackName,
                           plainLyrics: "Correct lyric",
                       },
                   ],
@@ -212,6 +218,54 @@ describe("lyrics service", () => {
         await expect(getLyrics("yt:exact", context)).resolves.toMatchObject({
             source: "lrclib",
             plainLyrics: "Correct lyric",
+        });
+    });
+
+    it.each([
+        ["Мой", "Мои"],
+        ["Всё", "Все"],
+    ])("distinguishes Cyrillic titles %s and %s", async (title, otherTitle) => {
+        const artistName = "Исполнитель";
+        mockAxiosGet.mockResolvedValue({
+            data: [
+                {
+                    artistName,
+                    trackName: otherTitle,
+                    plainLyrics: "Different song",
+                },
+            ],
+        });
+
+        await expect(
+            getLyrics("yt:cyrillic", { artistName, trackName: title }),
+        ).resolves.toMatchObject({ source: "none", plainLyrics: null });
+    });
+
+    it("rejects incompatible durations from both LRCLIB endpoints", async () => {
+        const context = {
+            artistName: "Artist",
+            trackName: "Song",
+            duration: 197,
+        };
+        const wrongVersion = {
+            ...context,
+            duration: 202,
+            plainLyrics: "Different recording",
+        };
+        const correctVersion = {
+            ...context,
+            duration: 193,
+            plainLyrics: "Matching recording",
+        };
+        mockAxiosGet.mockImplementation(async (url: string) => ({
+            data: url.endsWith("/get")
+                ? wrongVersion
+                : [wrongVersion, correctVersion],
+        }));
+
+        await expect(getLyrics("yt:duration", context)).resolves.toMatchObject({
+            source: "lrclib",
+            plainLyrics: "Matching recording",
         });
     });
 
@@ -501,7 +555,7 @@ describe("lyrics service", () => {
             duration: 200.4,
         };
         const missCacheKey =
-            'lyrics:external:v2:["missing artist","missing track","missing album",200]';
+            'lyrics:external:v2:["missing artist","missing track","missing album",200.4]';
         const missPayload = JSON.stringify({
             syncedLyrics: null,
             plainLyrics: null,
