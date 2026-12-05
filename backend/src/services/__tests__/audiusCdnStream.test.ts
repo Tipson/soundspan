@@ -28,8 +28,8 @@ const cdn =
     });
 const path = "/tracks/7AlA9/stream?app_name=Soundspan";
 const destroy = jest.fn();
-const redirect = (location: string) => ({
-    status: 302,
+const redirect = (location: string, status = 302) => ({
+    status,
     headers: { location },
     data: { destroy },
 });
@@ -72,9 +72,9 @@ it("qualifies direct content audio with Range GET, one signal, no credentials an
         Range: "bytes=0-0",
     });
 });
-it("admits exact signed R2 only after an approved content node, keeping CID identity and three-call budget", async () => {
+it.each([302, 307])("admits a %i redirect to exact signed R2 only after an approved content node, keeping CID identity and three-call budget", async (status) => {
     jest.mocked(axios.get)
-        .mockResolvedValueOnce(redirect(cdn))
+        .mockResolvedValueOnce(redirect(cdn, status))
         .mockResolvedValueOnce(audio());
     const signal = AbortSignal.timeout(8000);
     await expect(resolveAudiusStreamRedirect(path, signal)).resolves.toBe(cdn);
@@ -100,14 +100,15 @@ it("admits exact signed R2 only after an approved content node, keeping CID iden
     }
 });
 it.each([
-    "https://unknown.storage.test/asset?token=private",
-    cdn + "&token=private",
-    cdn.replace(cid, "Qm" + "a".repeat(44)),
-    url,
+    [302, "https://unknown.storage.test/asset?token=private"],
+    [307, cdn.replace(".r2.cloudflarestorage.com", ".unknown.storage.test")],
+    [307, cdn + "&token=private"],
+    [307, cdn.replace(cid, "Qm" + "a".repeat(44))],
+    [302, url],
 ])(
-    "rejects unsupported secondary destinations before DNS/I/O (%#)",
-    async (location) => {
-        jest.mocked(axios.get).mockResolvedValueOnce(redirect(location));
+    "rejects unsupported secondary %i destinations before DNS/I/O (%#)",
+    async (status, location) => {
+        jest.mocked(axios.get).mockResolvedValueOnce(redirect(location, status));
         await expect(
             resolveAudiusStreamRedirect(path, AbortSignal.timeout(8000)),
         ).rejects.toMatchObject({ status: 422 });
