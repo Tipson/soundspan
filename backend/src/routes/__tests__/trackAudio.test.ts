@@ -546,6 +546,16 @@ test("an administrator imports selected YouTube audio as a private draft before 
         .expect(200);
 });
 
+test("an import without binary audio cannot create a draft", async () => {
+    jest.mocked(loadYouTubeDraftMp3).mockResolvedValueOnce(
+        "not binary" as never,
+    );
+    await youtubeDraft()
+        .set("x-user", "admin")
+        .expect(422, { error: "invalid_audio" });
+    expect(await readdir(root)).toEqual([]);
+});
+
 test("a clipped import leaves a previous publication and draft intact", async () => {
     const published = (await draft().set("x-user", "admin").expect(201)).body
         .draftId;
