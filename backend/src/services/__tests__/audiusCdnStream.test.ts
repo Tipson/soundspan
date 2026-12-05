@@ -15,6 +15,7 @@ jest.mock("../outboundUrlSafety", () => ({
     resolveSafeOutboundRedirectTarget: jest.fn(),
 }));
 const cid = "QmQqUCXvUESsp6j5Dp36n3i679q71UG9UNBMjT376cWRbb";
+const otherCid = cid.slice(0, -4) + "suwb";
 const url = `https://creatornode.audius.co/tracks/cidstream/${cid}?signature=provider-only&skip_play_count=true`;
 const cdn =
     `https://validator.eeba4a6ca56a0d87af802270217c2a51.r2.cloudflarestorage.com/WRb/${cid}?` +
@@ -110,7 +111,7 @@ it.each([
     [302, "https://unknown.storage.test/asset?token=private"],
     [307, cdn.replace(".r2.cloudflarestorage.com", ".unknown.storage.test")],
     [307, cdn + "&token=private"],
-    [307, cdn.replace(cid, "Qm" + "a".repeat(44))],
+    [307, cdn.replace(`/WRb/${cid}`, `/suw/${otherCid}`)],
     [302, url],
 ])(
     "rejects unsupported secondary %i destinations before DNS/I/O (%#)",

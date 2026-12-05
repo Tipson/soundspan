@@ -45,12 +45,13 @@ export function isAllowedAudiusContentNodeUrl(value: unknown): value is string {
 /** Exact observed Audius R2 GET signature shape; no general storage credentials/hosts. */
 export function isAllowedAudiusCdnUrl(value: unknown): value is string {
     const url = parseStreamUrl(value);
-    if (
-        !url ||
-        url.origin !== AUDIUS_MEDIA_ORIGINS[3] ||
-        !/^\/WRb\/Qm[1-9A-HJ-NP-Za-km-z]{44}$/.test(url.pathname)
-    )
-        return false;
+    if (!url || url.origin !== AUDIUS_MEDIA_ORIGINS[3]) return false;
+    const path =
+        /^\/([1-9A-HJ-NP-Za-km-z]{3})\/(Qm[1-9A-HJ-NP-Za-km-z]{44})$/.exec(
+            url.pathname,
+        );
+    // R2 shards these objects by the three CID characters before the last one.
+    if (!path || path[1] !== path[2].slice(-4, -1)) return false;
     const params = url.searchParams;
     const date = params.get("X-Amz-Date") ?? "";
     if (!/^\d{8}T\d{6}Z$/.test(date)) return false;
