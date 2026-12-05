@@ -13,9 +13,12 @@ const LRCLIB_BASE_URL = "https://lrclib.net/api";
 const LRCLIB_USER_AGENT = BRAND_USER_AGENT;
 const EMBEDDED_LOOKUP_TIMEOUT_MS = 5000;
 const LRCLIB_LOOKUP_TIMEOUT_MS = 12000;
+// LRCLIB accepts ±2 seconds and we also try request offsets up to ±2.
+const LRCLIB_MAX_DURATION_DIFFERENCE_SECONDS = 4;
 // Lyrics are effectively immutable for our usage; cache aggressively.
 const EXTERNAL_LYRICS_CACHE_TTL_SECONDS = 365 * 24 * 60 * 60;
 const EXTERNAL_LYRICS_MISS_CACHE_TTL_SECONDS = 30 * 24 * 60 * 60;
+const VERIFIED_LRCLIB_CACHE_SOURCE = "lrclib:v2";
 const LRCLIB_MAX_CONCURRENCY = 2;
 const LRCLIB_MIN_REQUEST_INTERVAL_MS = 250;
 const LRCLIB_BACKOFF_KEY = "lyrics:lrclib:backoff_until";
@@ -90,7 +93,7 @@ function withTimeout<T>(
 
 async function cacheLyrics(
     trackId: string,
-    source: "lrclib" | "embedded" | "none",
+    source: typeof VERIFIED_LRCLIB_CACHE_SOURCE | "embedded" | "none",
     payload: LyricsPayload,
 ): Promise<void> {
     await prisma.trackLyrics.upsert({
@@ -110,31 +113,40 @@ async function cacheLyrics(
 }
 
 function normalizeLyricsCachePart(value: string): string {
-    return value
-        .toLowerCase()
-        .replace(/[^a-z0-9\s]/g, " ")
-        .replace(/\s+/g, " ")
-        .trim();
+    return value.normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+function normalizeLyricsMatchPart(value: string): string {
+    const normalized = normalizeLyricsCachePart(value);
+    const hasNonLatinLetter = [...normalized].some(
+        (character) =>
+            /\p{L}/u.test(character) && !/\p{Script=Latin}/u.test(character),
+    );
+    // Keep distinct letters such as Cyrillic й and и in recording identities.
+    return hasNonLatinLetter ? normalized : normalizeForFuzzyMatch(normalized);
+}
+
+function hasLyricsDuration(duration: unknown): duration is number {
+    return (
+        typeof duration === "number" &&
+        Number.isFinite(duration) &&
+        duration > 0
+    );
 }
 
 function buildExternalLyricsCacheKey(context: LyricsLookupContext): string {
     const artist = normalizeLyricsCachePart(context.artistName || "");
     const track = normalizeLyricsCachePart(context.trackName || "");
     const album = normalizeLyricsCachePart(context.albumName || "");
-    const roundedDuration =
-        typeof context.duration === "number" && context.duration > 0
-            ? Math.round(context.duration)
-            : 0;
+    const duration = hasLyricsDuration(context.duration) ? context.duration : 0;
 
-    return `lyrics:external:${artist}:${track}:${album}:${roundedDuration}`;
+    // The old key discarded non-Latin characters and could share hits or
+    // misses across unrelated tracks. Keep its values out of the new cache.
+    return `lyrics:external:v2:${JSON.stringify([artist, track, album, duration])}`;
 }
 
 function buildLrclibDurationCandidates(duration?: number): number[] {
-    if (
-        typeof duration !== "number" ||
-        !Number.isFinite(duration) ||
-        duration <= 0
-    ) {
+    if (!hasLyricsDuration(duration)) {
         return [];
     }
 
@@ -152,34 +164,44 @@ function buildLrclibDurationCandidates(duration?: number): number[] {
     );
 }
 
-function scoreLrclibCandidate(
-    candidate: LrclibResponse,
+function matchesLrclibRecording(
+    candidate: LrclibResponse | null | undefined,
     artistName: string,
     trackName: string,
+    duration?: number,
+): boolean {
+    if (
+        typeof candidate?.artistName !== "string" ||
+        typeof candidate.trackName !== "string"
+    ) {
+        return false;
+    }
+    if (
+        hasLyricsDuration(duration) &&
+        hasLyricsDuration(candidate.duration) &&
+        Math.abs(candidate.duration - duration) >
+            LRCLIB_MAX_DURATION_DIFFERENCE_SECONDS
+    ) {
+        return false;
+    }
+    const targetArtist = normalizeLyricsMatchPart(artistName);
+    const targetTrack = normalizeLyricsMatchPart(trackName);
+    return (
+        targetArtist !== "" &&
+        targetTrack !== "" &&
+        normalizeLyricsMatchPart(candidate.artistName) === targetArtist &&
+        normalizeLyricsMatchPart(candidate.trackName) === targetTrack
+    );
+}
+
+function scoreLrclibCandidate(
+    candidate: LrclibResponse,
     albumName?: string,
 ): number {
-    const candidateArtist = normalizeForFuzzyMatch(candidate.artistName || "");
-    const candidateTrack = normalizeForFuzzyMatch(candidate.trackName || "");
     const candidateAlbum = normalizeForFuzzyMatch(candidate.albumName || "");
-    const targetArtist = normalizeForFuzzyMatch(artistName);
-    const targetTrack = normalizeForFuzzyMatch(trackName);
     const targetAlbum = normalizeForFuzzyMatch(albumName || "");
 
     let score = 0;
-
-    if (candidateTrack === targetTrack) score += 6;
-    else if (
-        candidateTrack.includes(targetTrack) ||
-        targetTrack.includes(candidateTrack)
-    )
-        score += 2;
-
-    if (candidateArtist === targetArtist) score += 5;
-    else if (
-        candidateArtist.includes(targetArtist) ||
-        targetArtist.includes(candidateArtist)
-    )
-        score += 2;
 
     if (targetAlbum) {
         if (candidateAlbum === targetAlbum) score += 3;
@@ -410,6 +432,7 @@ async function resolveFromLrclib(
                 artistName,
                 trackName,
                 candidateDuration,
+                duration,
             );
 
             if (result && (result.syncedLyrics || result.plainLyrics)) {
@@ -422,7 +445,12 @@ async function resolveFromLrclib(
         );
     }
 
-    const search = await searchFromLrclib(artistName, trackName, albumName);
+    const search = await searchFromLrclib(
+        artistName,
+        trackName,
+        albumName,
+        duration,
+    );
     if (search && (search.syncedLyrics || search.plainLyrics)) {
         return search;
     }
@@ -493,6 +521,7 @@ async function searchFromLrclib(
     artistName: string,
     trackName: string,
     albumName?: string,
+    duration?: number,
 ): Promise<LyricsPayload | null> {
     const requestLabel = `search "${trackName}" by "${artistName}"`;
     try {
@@ -520,7 +549,14 @@ async function searchFromLrclib(
         }
 
         const withLyrics = candidates.filter(
-            (candidate) => candidate?.syncedLyrics || candidate?.plainLyrics,
+            (candidate) =>
+                (candidate?.syncedLyrics || candidate?.plainLyrics) &&
+                matchesLrclibRecording(
+                    candidate,
+                    artistName,
+                    trackName,
+                    duration,
+                ),
         );
         if (withLyrics.length === 0) {
             return null;
@@ -529,12 +565,7 @@ async function searchFromLrclib(
         const best = withLyrics
             .map((candidate) => ({
                 candidate,
-                score: scoreLrclibCandidate(
-                    candidate,
-                    artistName,
-                    trackName,
-                    albumName,
-                ),
+                score: scoreLrclibCandidate(candidate, albumName),
             }))
             .sort((a, b) => b.score - a.score)[0]?.candidate;
 
@@ -570,16 +601,17 @@ async function searchFromLrclib(
 async function fetchFromLrclib(
     artistName: string,
     trackName: string,
-    duration: number,
+    queryDuration: number,
+    trackDuration?: number,
 ): Promise<{ syncedLyrics: string | null; plainLyrics: string | null } | null> {
-    const requestLabel = `get "${trackName}" by "${artistName}" (${duration}s)`;
+    const requestLabel = `get "${trackName}" by "${artistName}" (${queryDuration}s)`;
     try {
         const response = await runLrclibRequest(requestLabel, () =>
             axios.get<LrclibResponse>(`${LRCLIB_BASE_URL}/get`, {
                 params: {
                     artist_name: artistName,
                     track_name: trackName,
-                    duration: duration,
+                    duration: queryDuration,
                 },
                 headers: {
                     "User-Agent": LRCLIB_USER_AGENT,
@@ -589,7 +621,14 @@ async function fetchFromLrclib(
         );
         if (!response) return null;
 
-        if (response.data) {
+        if (
+            matchesLrclibRecording(
+                response.data,
+                artistName,
+                trackName,
+                trackDuration,
+            )
+        ) {
             return {
                 syncedLyrics: response.data.syncedLyrics || null,
                 plainLyrics: response.data.plainLyrics || null,
@@ -700,14 +739,18 @@ export async function getLyrics(
         where: { trackId },
     });
 
-    if (cached) {
+    // Legacy LRCLIB rows were written without verifying artist and title.
+    if (cached && cached.source !== "lrclib") {
         logger.debug(
             `[Lyrics] Cache hit for track "${trackId}" (${Date.now() - startedAt}ms)`,
         );
         return {
             syncedLyrics: cached.syncedLyrics,
             plainLyrics: cached.plainLyrics,
-            source: cached.source,
+            source:
+                cached.source === VERIFIED_LRCLIB_CACHE_SOURCE
+                    ? "lrclib"
+                    : cached.source,
             synced: !!cached.syncedLyrics,
         };
     }
@@ -792,7 +835,7 @@ export async function getLyrics(
     );
     if (lrclib && (lrclib.syncedLyrics || lrclib.plainLyrics)) {
         // Cache it
-        await cacheLyrics(trackId, "lrclib", lrclib);
+        await cacheLyrics(trackId, VERIFIED_LRCLIB_CACHE_SOURCE, lrclib);
 
         logger.debug(
             `[Lyrics] Resolved from LRCLIB for track "${trackId}" (${Date.now() - startedAt}ms)`,
@@ -806,11 +849,13 @@ export async function getLyrics(
         };
     }
 
-    // 5. No lyrics found — cache the miss to avoid repeated lookups
-    await cacheLyrics(trackId, "none", {
-        syncedLyrics: null,
-        plainLyrics: null,
-    });
+    // A transient failure during legacy revalidation must remain retryable.
+    if (!cached) {
+        await cacheLyrics(trackId, "none", {
+            syncedLyrics: null,
+            plainLyrics: null,
+        });
+    }
 
     logger.debug(
         `[Lyrics] No lyrics found for track "${trackId}" (${Date.now() - startedAt}ms)`,
