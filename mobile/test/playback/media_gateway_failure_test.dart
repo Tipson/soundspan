@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:soundspan/core/model/app_failure.dart';
 import 'package:soundspan/core/model/owner_key.dart';
 import 'package:soundspan/core/model/track.dart';
+import 'package:soundspan/core/model/track_ref.dart';
 import 'package:soundspan/core/network/api_transport.dart';
 import 'package:soundspan/core/session/session_authority.dart';
 import 'package:soundspan/core/session/credential_vault.dart';
@@ -140,6 +141,43 @@ _rig(
 }
 
 void main() {
+  test(
+    'a missing YouTube recording explains the failure and is not retried',
+    () async {
+      final requests = <String>[];
+      final server = await FakeTlsServer.start((request) async {
+        requests.add(request.uri.path);
+        request.response.statusCode = HttpStatus.notFound;
+        await request.response.close();
+      });
+      addTearDown(server.close);
+      final authority = await mediaAuthority(server.origin);
+      final rig = await _rig(server, authority);
+      await rig.queue.dispatch(
+        ReplaceQueue([
+          const QueueEntry(
+            entryId: 'missing-youtube',
+            track: Track(
+              ref: YoutubeTrackRef('abcdefghijk'),
+              title: 'Synthetic recording',
+              artist: 'Fixture',
+            ),
+            context: PlayContext(surface: PlaySurface.search),
+          ),
+          _entry('next'),
+        ], fence: authority.requireFence()),
+      );
+      expect(
+        rig.queue.snapshot.failure?.message,
+        'Эта запись недоступна у источника.',
+      );
+      expect(rig.queue.snapshot.failure?.statusCode, HttpStatus.notFound);
+      expect(rig.queue.snapshot.failure?.retryable, isFalse);
+      expect(rig.queue.snapshot.currentEntryId, 'missing-youtube');
+      expect(requests, ['/api/ytmusic/stream/abcdefghijk']);
+    },
+  );
+
   for (final duringLoad in [true, false]) {
     test(
       'gateway typed503 survives ${duringLoad ? 'load throw' : 'engine event'} and retains queue',

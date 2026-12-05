@@ -39,6 +39,7 @@
 - Explain known download delays and failures on Android and let listeners retry eligible visible downloads together. Preserve network rules and server retry delays.
 - Skip repeated checks for alternate audio on Android when the server lacks the endpoint. Cancel a pending native start when playback is paused and expose timing stages in debug logs.
 - Explain source restrictions (HTTP 451) in Android playback and downloads. Start the next track when listeners explicitly skip a playback failure, while preserving a manual pause on ordinary skips.
+- Explain that the selected audio recording is unavailable when Android playback receives HTTP 404.
 
 - Let administrators upload, preview, publish, and withdraw an MP3 alternative for a catalog track. Prefer the published audio in web and Android playback, with a standard-version option in the Android player.
 
