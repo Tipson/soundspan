@@ -22,6 +22,7 @@
 ## Unreleased
 
 - Find possible original recordings on YouTube in the web full-version editor, with duration matching, whitespace-tolerant version labels, and available upload dates.
+- Show a private annual listening recap in web history with top tracks, artists, source totals, and measured listening time.
 - Open the full-version audio dialog above the web player so upload and close remain accessible.
 
 - Keep the current track version when a new audio draft is missing from storage. In the web dialog, stage or clear a newly selected file before publishing an older draft. Offer replacement only on exact catalog results and preload the Android administrator role.
