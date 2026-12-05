@@ -49,6 +49,8 @@ Android показывает известные причины ожидания 
 
 ## Подтверждённый выпуск
 
+[Проверка MusicBrainz и Audius](../release-notes/2026-12-05-musicbrainz-audius-production.md) фиксирует выпуск API и worker, проверку сопоставления «Ламбады» и состояние Audius. Audius в production выключен. Прямой запрос от API получает HTTP 403 от Cloudflare до выдачи адреса потока.
+
 [Проверка восстановления воспроизведения](../release-notes/2026-12-05-verified-playback-recovery.md) фиксирует выпуск веба, API и YouTube Music sidecar и приёмку «Ламбады», «Мацая» и экрана текста на Pixel 7a.
 
 [Запись проверки полной версии](../release-notes/2026-11-27-track-audio-production.md) фиксирует выпуск веба, API и миграции для управления аудио. [Запись проверки источников и прокси](../release-notes/source-recovery-verification.md) содержит отдельную проверку выпуска серверных изменений для источников.
