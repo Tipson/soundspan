@@ -1,6 +1,5 @@
-import type { Readable } from "node:stream";
-import { Agent } from "node:https";
-import axios from "axios";
+import type { IncomingMessage } from "node:http";
+import { Agent, get } from "node:https";
 import { z } from "zod";
 import { config } from "../config";
 import { retainOutboundLookupGuard } from "./outboundUrlSafety";
@@ -15,18 +14,20 @@ const trackPage =
 const maxPageBytes = 512 * 1024;
 const maxConcurrentImports = 2;
 let activeImports = 0;
-const proxyAgent = config.sefonHttpsProxy
-    ? new Agent({ proxyEnv: { HTTPS_PROXY: config.sefonHttpsProxy } })
-    : undefined;
-const cdnHosts = new Set(["cdn1.sefon.pro", "cdn2.sefon.pro"]);
+const proxyAgent = new Agent({
+    proxyEnv: config.sefonHttpsProxy
+        ? { HTTPS_PROXY: config.sefonHttpsProxy }
+        : {},
+});
+type SefonHost = "sefon.pro" | "cdn1.sefon.pro" | "cdn2.sefon.pro";
+type Destination = { hostname: SefonHost; path: string };
 
 /** Accept a Sefon track page URL, excluding artist pages and media links. */
 export const sefonTrackPageSchema = z.string().trim().max(512).regex(trackPage);
 
 function readDownloadPath(html: string, trackId: string): string {
-    const allowedPath = new RegExp(
-        `^/api/mp3_download/direct/${trackId}/[A-Za-z0-9_-]{1,512}/$`,
-    );
+    const allowedPath =
+        /^\/api\/mp3_download\/direct\/([1-9]\d{0,14})\/[A-Za-z0-9_-]{1,512}\/$/;
     const matches = new Set<string>();
     for (const [anchor] of html.matchAll(/<a\s[^<>]*>/gi)) {
         const attrs = new Map(
@@ -56,14 +57,14 @@ function readDownloadPath(html: string, trackId: string): string {
             href = Buffer.from(encoded, "base64").toString("utf8");
         }
         if (href.startsWith(`${origin}/`)) href = href.slice(origin.length);
-        if (allowedPath.test(href)) matches.add(href);
+        if (allowedPath.exec(href)?.[1] === trackId) matches.add(href);
     }
     if (matches.size !== 1) throw new TrackAudioError("sefon_unavailable");
     const [download] = matches;
     return download;
 }
 
-function readCdnUrl(location: unknown): string {
+function readCdnDestination(location: unknown): Destination {
     if (
         typeof location !== "string" ||
         location.length > 1500 ||
@@ -77,9 +78,15 @@ function readCdnUrl(location: unknown): string {
             ? utf8
             : location,
     );
+    const hostname =
+        cdn.hostname === "cdn1.sefon.pro"
+            ? "cdn1.sefon.pro"
+            : cdn.hostname === "cdn2.sefon.pro"
+              ? "cdn2.sefon.pro"
+              : undefined;
     if (
         cdn.protocol !== "https:" ||
-        !cdnHosts.has(cdn.hostname) ||
+        !hostname ||
         cdn.username ||
         cdn.password ||
         cdn.port ||
@@ -91,33 +98,40 @@ function readCdnUrl(location: unknown): string {
         /%(?:2f|5c|00)/i.test(cdn.pathname)
     )
         throw new TrackAudioError("sefon_unavailable");
-    return cdn.href;
+    return { hostname, path: cdn.pathname };
 }
 
 async function readSefonResponse(
-    url: string,
+    { hostname, path }: Destination,
     signal: AbortSignal,
     kind: "page" | "download" | "cdn",
     pageUrl?: string,
 ): Promise<Buffer> {
-    const releaseGuard = retainOutboundLookupGuard(url);
+    const releaseGuard = retainOutboundLookupGuard(`https://${hostname}`);
     try {
-        const response = await axios.request<Readable>({
-            url,
-            headers: pageUrl ? { Referer: pageUrl } : undefined,
-            signal,
-            proxy: false,
-            httpsAgent: proxyAgent,
-            maxRedirects: 0,
-            responseType: "stream",
-            validateStatus: () => true,
-        });
-        const input = response.data;
+        const response = await new Promise<IncomingMessage>(
+            (resolve, reject) => {
+                get(
+                    {
+                        hostname,
+                        port: 443,
+                        path,
+                        headers: {
+                            "Accept-Encoding": "identity",
+                            ...(pageUrl ? { Referer: pageUrl } : {}),
+                        },
+                        signal,
+                        agent: proxyAgent,
+                    },
+                    resolve,
+                ).once("error", reject);
+            },
+        );
         try {
-            if (kind === "download" && response.status === 302) {
-                const cdnUrl = readCdnUrl(response.headers.location);
-                input.destroy();
-                return await readSefonResponse(cdnUrl, signal, "cdn");
+            if (kind === "download" && response.statusCode === 302) {
+                const cdn = readCdnDestination(response.headers.location);
+                response.destroy();
+                return await readSefonResponse(cdn, signal, "cdn");
             }
             const type = String(response.headers["content-type"] ?? "")
                 .split(";")[0]
@@ -126,7 +140,7 @@ async function readSefonResponse(
             const allowedTypes = audio
                 ? ["audio/mpeg", "audio/mp3", "application/octet-stream"]
                 : ["text/html"];
-            if (response.status !== 200 || !allowedTypes.includes(type))
+            if (response.statusCode !== 200 || !allowedTypes.includes(type))
                 throw new TrackAudioError("sefon_unavailable");
             const limit = audio ? MAX_TRACK_AUDIO_DRAFT_BYTES : maxPageBytes;
             const tooLarge = () =>
@@ -137,7 +151,7 @@ async function readSefonResponse(
                 throw tooLarge();
             const chunks: Buffer[] = [];
             let size = 0;
-            for await (const chunk of input) {
+            for await (const chunk of response) {
                 signal.throwIfAborted();
                 const bytes = Buffer.isBuffer(chunk)
                     ? chunk
@@ -148,7 +162,7 @@ async function readSefonResponse(
             }
             return Buffer.concat(chunks, size);
         } finally {
-            input.destroy();
+            response.destroy();
         }
     } finally {
         releaseGuard();
@@ -168,16 +182,20 @@ export async function loadSefonDraftMp3(
     activeImports++;
     try {
         const [, path, trackId] = match;
-        const pageUrl = `${origin}${path.endsWith("/") ? path : `${path}/`}`;
+        const pagePath = path.endsWith("/") ? path : `${path}/`;
         const html = (
-            await readSefonResponse(pageUrl, signal, "page")
+            await readSefonResponse(
+                { hostname: "sefon.pro", path: pagePath },
+                signal,
+                "page",
+            )
         ).toString("utf8");
         const download = readDownloadPath(html, trackId);
         return await readSefonResponse(
-            `${origin}${download}`,
+            { hostname: "sefon.pro", path: download },
             signal,
             "download",
-            pageUrl,
+            `${origin}${pagePath}`,
         );
     } catch (error) {
         signal.throwIfAborted();
