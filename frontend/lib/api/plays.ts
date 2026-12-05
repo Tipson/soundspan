@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { PlayTrackRef } from "../playTrackRef";
 import {
     admitPlayCreateGrant,
@@ -20,6 +21,35 @@ import {
     type ApiClientConstructor,
     type ApiData,
 } from "./core";
+
+const countSchema = z.number().int().nonnegative();
+const playRankingSchema = z.object({ plays: countSchema });
+const yearListeningRecapSchema = z.object({
+    year: z.number().int(),
+    playCount: countSchema,
+    measuredPlayCount: countSchema,
+    listenedSeconds: z.number().nonnegative(),
+    topArtists: z.array(playRankingSchema.extend({ name: z.string() })),
+    topTracks: z.array(
+        playRankingSchema.extend({ title: z.string(), artist: z.string() }),
+    ),
+    sources: z.array(
+        playRankingSchema.extend({
+            source: z.enum([
+                "library",
+                "federated",
+                "tidal",
+                "youtube",
+                "vk",
+                "yandex",
+            ]),
+            listenedSeconds: z.number().nonnegative(),
+        }),
+    ),
+});
+
+/** Private calendar-year playback totals and rankings. */
+export type YearListeningRecap = z.infer<typeof yearListeningRecapSchema>;
 
 /** Product surface that started a tracked play. */
 export type PlayContext =
@@ -298,6 +328,15 @@ export function WithPlays<TBase extends ApiClientConstructor>(Base: TBase) {
 
         async getRecentPlays(limit = 50) {
             return this.request<ApiData[]>(`/plays?limit=${limit}`);
+        }
+
+        /** Read the signed-in user's private recap for one UTC calendar year. */
+        async getYearListeningRecap(year: number, signal: AbortSignal) {
+            const response = await this.request<unknown>(
+                `/plays/year-recap?${new URLSearchParams({ year: String(year) })}`,
+                { signal, cache: "no-store", retryOnTimeout: false },
+            );
+            return yearListeningRecapSchema.parse(response);
         }
 
         async getPlayHistorySummary() {
