@@ -72,33 +72,38 @@ it("qualifies direct content audio with Range GET, one signal, no credentials an
         Range: "bytes=0-0",
     });
 });
-it.each([302, 307])("admits a %i redirect to exact signed R2 only after an approved content node, keeping CID identity and three-call budget", async (status) => {
-    jest.mocked(axios.get)
-        .mockResolvedValueOnce(redirect(cdn, status))
-        .mockResolvedValueOnce(audio());
-    const signal = AbortSignal.timeout(8000);
-    await expect(resolveAudiusStreamRedirect(path, signal)).resolves.toBe(cdn);
-    expect(destroy).toHaveBeenCalledTimes(3);
-    expect(resolveSafeOutboundRedirectTarget).toHaveBeenNthCalledWith(
-        1,
-        url,
-        "https://api.audius.co/v1" + path,
-    );
-    expect(resolveSafeOutboundRedirectTarget).toHaveBeenNthCalledWith(
-        2,
-        cdn,
-        url,
-    );
-    for (const [, options] of jest.mocked(axios.get).mock.calls) {
-        expect(options?.signal).toBe(signal);
-        expect(options?.maxRedirects).toBe(0);
-        expect(
-            Object.keys(options?.headers ?? {}).every((key) =>
-                ["Accept", "Range"].includes(key),
-            ),
-        ).toBe(true);
-    }
-});
+it.each([302, 307])(
+    "admits a %i redirect to exact signed R2 only after an approved content node, keeping CID identity and three-call budget",
+    async (status) => {
+        jest.mocked(axios.get)
+            .mockResolvedValueOnce(redirect(cdn, status))
+            .mockResolvedValueOnce(audio());
+        const signal = AbortSignal.timeout(8000);
+        await expect(resolveAudiusStreamRedirect(path, signal)).resolves.toBe(
+            cdn,
+        );
+        expect(destroy).toHaveBeenCalledTimes(3);
+        expect(resolveSafeOutboundRedirectTarget).toHaveBeenNthCalledWith(
+            1,
+            url,
+            "https://api.audius.co/v1" + path,
+        );
+        expect(resolveSafeOutboundRedirectTarget).toHaveBeenNthCalledWith(
+            2,
+            cdn,
+            url,
+        );
+        for (const [, options] of jest.mocked(axios.get).mock.calls) {
+            expect(options?.signal).toBe(signal);
+            expect(options?.maxRedirects).toBe(0);
+            expect(
+                Object.keys(options?.headers ?? {}).every((key) =>
+                    ["Accept", "Range"].includes(key),
+                ),
+            ).toBe(true);
+        }
+    },
+);
 it.each([
     [302, "https://unknown.storage.test/asset?token=private"],
     [307, cdn.replace(".r2.cloudflarestorage.com", ".unknown.storage.test")],
@@ -108,7 +113,9 @@ it.each([
 ])(
     "rejects unsupported secondary %i destinations before DNS/I/O (%#)",
     async (status, location) => {
-        jest.mocked(axios.get).mockResolvedValueOnce(redirect(location, status));
+        jest.mocked(axios.get).mockResolvedValueOnce(
+            redirect(location, status),
+        );
         await expect(
             resolveAudiusStreamRedirect(path, AbortSignal.timeout(8000)),
         ).rejects.toMatchObject({ status: 422 });
