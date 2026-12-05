@@ -14,7 +14,12 @@ jest.mock("../../middleware/auth", () => ({
 }));
 jest.mock("../../utils/db", () => ({ prisma: {} }));
 jest.mock("../../utils/logger", () => ({
-    logger: { debug: jest.fn(), warn: jest.fn(), error: jest.fn() },
+    logger: {
+        debug: jest.fn(),
+        warn: jest.fn(),
+        error: jest.fn(),
+        child: jest.fn(() => ({ debug: jest.fn(), warn: jest.fn() })),
+    },
 }));
 jest.mock("../../utils/redis", () => ({ redisClient: {} }));
 jest.mock("../../services/lastfm", () => ({ lastFmService: {} }));
