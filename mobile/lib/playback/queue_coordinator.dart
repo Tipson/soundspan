@@ -515,12 +515,14 @@ final class QueueCoordinator implements PlaybackController {
           );
         }
       case RestoreQueue():
+        final handoffRevision = _advanceRevision;
         try {
           await authority.assertCurrent(command.fence);
         } catch (_) {
           return;
         }
         if (_replacementIntent != replacementIntent ||
+            (command.resume && _advanceRevision != handoffRevision) ||
             !_matchesLineage(command.fence, command.expectedLineage)) {
           return;
         }
@@ -585,7 +587,15 @@ final class QueueCoordinator implements PlaybackController {
         );
         _pruneExcludedFuture();
         _publish(PlaybackEventKind.transition, oldEntry);
+        final restoredGeneration = _generation;
+        final restoredRevision = _advanceRevision;
         await _stopAndRevoke(oldResource);
+        if (command.resume &&
+            _replacementIntent == replacementIntent &&
+            _advanceRevision == restoredRevision &&
+            _valid(restoredGeneration, command.fence)) {
+          await dispatch(const Resume());
+        }
       case ReplaceQueue():
         final fence = command.fence;
         try {

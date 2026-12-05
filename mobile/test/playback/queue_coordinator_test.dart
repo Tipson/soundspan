@@ -187,6 +187,29 @@ void main() {
     expect(engine.loaded.length, 1);
   });
 
+  test('explicit restored handoff starts its selected occurrence at the captured position', () async {
+    final fence = authority.requireFence();
+    final entries = [entry('duplicate-a'), entry('duplicate-b')];
+    await queue.dispatch(
+      RestoreQueue(
+        QueueSnapshot(
+          entries: entries,
+          effectiveOrder: ['duplicate-a', 'duplicate-b'],
+          currentEntryId: 'duplicate-b',
+          fence: fence,
+          position: const Duration(milliseconds: 37500),
+        ),
+        fence: fence,
+        expectedLineage: queue.snapshot.lineage,
+        resume: true,
+      ),
+    );
+    expect(queue.snapshot.currentEntryId, 'duplicate-b');
+    expect(engine.position, const Duration(milliseconds: 37500));
+    expect(resolved, ['duplicate-b']);
+    expect(engine.plays, 1);
+  });
+
   test('Next after a failed source starts the next entry; a manual pause stays paused', () async {
     await queue.dispose();
     final logs = <String>[];

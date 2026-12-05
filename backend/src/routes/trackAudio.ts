@@ -15,6 +15,7 @@ import {
 import {
     audioVersionIdSchema,
     canStreamTrackAudio,
+    MAX_TRACK_AUDIO_DRAFT_BYTES,
     readPublishedTrackAudio,
     readTrackAudioVersions,
     setTrackAudioPublication,
@@ -24,6 +25,7 @@ import {
     trackAudioTargetSchema,
 } from "../services/trackAudioVersions";
 import { findTrackAudioCandidates } from "../services/trackAudioCandidates";
+import { loadYouTubeDraftMp3 } from "../services/trackAudioYoutube";
 import { sendRouteError } from "../utils/routeErrorResponse";
 import { createStreamProxyRequestAbort } from "./streamProxyRequestAbort";
 
@@ -39,7 +41,17 @@ const candidateQuery = z
             .pipe(z.number().positive().max(3_600)),
     })
     .strict();
-const parseMp3 = raw({ type: "audio/mpeg", limit: "16mb" });
+const youtubeDraftInput = z
+    .object({
+        videoId: z.string().regex(/^[A-Za-z0-9_-]{11}$/),
+        duration: z.number().positive().max(3_600),
+        expectedDraftId: audioVersionIdSchema.nullable(),
+    })
+    .strict();
+const parseMp3 = raw({
+    type: "audio/mpeg",
+    limit: MAX_TRACK_AUDIO_DRAFT_BYTES,
+});
 const readMp3: RequestHandler = (req, res, next) => {
     if (!req.is("audio/mpeg"))
         return sendRouteError(res, 415, "Expected audio/mpeg");
@@ -55,8 +67,12 @@ function reportVersionError(res: Response, error: unknown) {
     const status = {
         track_not_found: 404,
         invalid_audio: 422,
+        audio_too_large: 422,
+        duration_mismatch: 422,
+        import_busy: 429,
         version_changed: 409,
         version_file_missing: 409,
+        youtube_unavailable: 502,
     }[error.kind];
     return sendRouteError(res, status, error.kind);
 }
@@ -233,6 +249,76 @@ router.put(
         } catch (error) {
             if (!lifetime.wasClientAborted())
                 return reportVersionError(res, error);
+        } finally {
+            lifetime.dispose();
+        }
+    }),
+);
+
+/**
+ * @openapi
+ * /api/track-audio/{source}/{trackId}/draft/youtube:
+ *   parameters:
+ *     - { in: path, name: source, required: true, schema: { type: string, enum: [library, youtube, vk, yandex] } }
+ *     - { in: path, name: trackId, required: true, schema: { type: string } }
+ *   post:
+ *     summary: Stage a YouTube recording as a private MP3 draft
+ *     tags: [Streaming]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [videoId, duration, expectedDraftId]
+ *             properties:
+ *               videoId: { type: string, minLength: 11, maxLength: 11 }
+ *               duration: { type: number, minimum: 0, exclusiveMinimum: true, maximum: 3600 }
+ *               expectedDraftId: { type: string, format: uuid, nullable: true }
+ *     responses:
+ *       201: { description: Private draft staged for preview }
+ *       400: { description: Invalid target or candidate }
+ *       401: { description: Authentication required }
+ *       403: { description: Administrator required }
+ *       404: { description: Track not found }
+ *       409: { description: Draft changed during import }
+ *       422: { description: Audio format, size or duration could not be accepted }
+ *       429: { description: Import capacity reached }
+ *       502: { description: YouTube audio was unavailable }
+ *       504: { description: Import deadline elapsed }
+ */
+router.post(
+    "/:source/:trackId/draft/youtube",
+    adminSurfaceLimiter,
+    requireAuth,
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+        const target = trackAudioTargetSchema.safeParse(req.params);
+        const input = youtubeDraftInput.safeParse(req.body);
+        if (!target.success || !input.success)
+            return sendRouteError(
+                res,
+                400,
+                "Invalid target or YouTube candidate",
+            );
+        const { videoId, duration, expectedDraftId } = input.data;
+        const lifetime = createStreamProxyRequestAbort(req, res);
+        const deadline = AbortSignal.timeout(80_000);
+        const signal = AbortSignal.any([lifetime.signal, deadline]);
+        try {
+            const versions = await stageTrackAudio(
+                target.data,
+                () => loadYouTubeDraftMp3(videoId, signal),
+                signal,
+                { duration, draftId: expectedDraftId },
+            );
+            if (!lifetime.wasClientAborted())
+                return res.status(201).json(versions);
+        } catch (error) {
+            if (lifetime.wasClientAborted()) return;
+            if (deadline.aborted)
+                return sendRouteError(res, 504, "youtube_import_timeout");
+            return reportVersionError(res, error);
         } finally {
             lifetime.dispose();
         }

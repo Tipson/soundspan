@@ -132,6 +132,7 @@ export const AudioPlaybackOrchestrator = memo(
             setQueue,
             currentIndex,
             localTrackPlaybackOccurrence,
+            localTrackStartPosition,
             isShuffle,
             shuffleIndices,
             vibeMode,
@@ -223,6 +224,7 @@ export const AudioPlaybackOrchestrator = memo(
         const playbackSourceLeaseController =
             H.usePlaybackSourceLeaseController();
         const publishedAudioFallbackLoadIdRef = useRef<number | null>(null);
+        const usedStartPositionOccurrence = useRef<number | null>(null);
         const {
             lastTrackIdRef,
             hasSeenTrackLoadRef,
@@ -1386,7 +1388,19 @@ export const AudioPlaybackOrchestrator = memo(
                         listenTogetherActiveOrPending:
                             isListenTogetherActiveOrPending(),
                     });
-                if (allowPersistedResume && typeof window !== "undefined") {
+                if (
+                    !isListenTogetherActiveOrPending() &&
+                    localTrackStartPosition?.trackId === currentTrack.id &&
+                    usedStartPositionOccurrence.current !==
+                        localTrackPlaybackOccurrence
+                ) {
+                    usedStartPositionOccurrence.current =
+                        localTrackPlaybackOccurrence;
+                    startTime = localTrackStartPosition.seconds;
+                } else if (
+                    allowPersistedResume &&
+                    typeof window !== "undefined"
+                ) {
                     let resumeTrackId: string | null = null;
                     let persistedCurrentTime = 0;
                     try {
@@ -1926,6 +1940,7 @@ export const AudioPlaybackOrchestrator = memo(
         }, [
             currentTrack,
             localTrackPlaybackOccurrence,
+            localTrackStartPosition,
             currentAudiobook,
             currentPodcast,
             playbackType,

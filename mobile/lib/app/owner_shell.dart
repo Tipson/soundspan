@@ -1275,6 +1275,8 @@ class _OwnerShellState extends State<OwnerShell>
                 onOpenTastes: () =>
                     _open(const AppDestination(AppRouteKind.taste)),
                 onOpenDownloads: () => s.router.selectTab(AppTab.downloads),
+                onContinueElsewhere:
+                    s.owner.devicePlaybackResume.resumeFromOtherDevice,
               ),
               AppTab.wave: (_) => WaveScreen(
                 controller: s.wave,

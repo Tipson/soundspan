@@ -10,6 +10,7 @@ import { getSystemSettings } from "../../utils/systemSettings";
 import { musicSourceCatalog } from "../../services/musicSources/runtime";
 import { youtubeDownloadService } from "../../services/youtubeDownload";
 import { ytMusicService } from "../../services/youtubeMusic";
+import { loadYouTubeDraftMp3 } from "../../services/trackAudioYoutube";
 import router from "../trackAudio";
 
 jest.mock("../../middleware/auth", () => ({
@@ -59,6 +60,13 @@ jest.mock("../../services/youtubeDownload", () => ({
 jest.mock("../../services/youtubeMusic", () => ({
     ytMusicService: { searchCanonical: jest.fn() },
 }));
+jest.mock(
+    "../../services/trackAudioYoutube",
+    () => ({
+        loadYouTubeDraftMp3: jest.fn(),
+    }),
+    { virtual: true },
+);
 jest.mock("../../services/musicSources/runtime", () => ({
     musicSourceCatalog: { search: jest.fn() },
 }));
@@ -95,6 +103,15 @@ const draft = () =>
         .put(`${base}/draft`)
         .set("Content-Type", "audio/mpeg")
         .send(file);
+const youtubeDraft = (body: Record<string, unknown> = {}) =>
+    request(app)
+        .post(`${base}/draft/youtube`)
+        .send({
+            videoId: "9ZgbzS3NdP0",
+            duration: 13,
+            expectedDraftId: null,
+            ...body,
+        });
 
 beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), "soundspan-track-audio-"));
@@ -492,6 +509,116 @@ test("an admin stages, previews and publishes an immutable version for all users
         .get(base)
         .set("x-user", "listener")
         .expect(200, { publishedId: null });
+});
+
+test("an administrator imports selected YouTube audio as a private draft before publishing it", async () => {
+    jest.mocked(loadYouTubeDraftMp3).mockResolvedValueOnce(file);
+    await youtubeDraft().expect(401);
+    await youtubeDraft().set("x-user", "listener").expect(403);
+    await youtubeDraft({ videoId: "https://example.com/audio" })
+        .set("x-user", "admin")
+        .expect(400);
+    jest.mocked(prisma.track.findUnique).mockResolvedValueOnce(null);
+    await youtubeDraft().set("x-user", "admin").expect(404);
+    expect(loadYouTubeDraftMp3).not.toHaveBeenCalled();
+    const { body } = await youtubeDraft().set("x-user", "admin").expect(201);
+    expect(body).toEqual({ draftId: expect.any(String), publishedId: null });
+    expect(loadYouTubeDraftMp3).toHaveBeenCalledWith(
+        "9ZgbzS3NdP0",
+        expect.any(AbortSignal),
+    );
+    await request(app)
+        .get(stream(body.draftId))
+        .set("x-user", "listener")
+        .expect(404);
+    await request(app)
+        .get(stream(body.draftId))
+        .set("x-user", "admin")
+        .expect(200);
+    await request(app)
+        .post(`${base}/publish`)
+        .set("x-user", "admin")
+        .send({ versionId: body.draftId })
+        .expect(200, { draftId: null, publishedId: body.draftId });
+    await request(app)
+        .head(stream(body.draftId))
+        .set("x-user", "listener")
+        .expect(200);
+});
+
+test("an import without binary audio cannot create a draft", async () => {
+    jest.mocked(loadYouTubeDraftMp3).mockResolvedValueOnce(
+        "not binary" as never,
+    );
+    await youtubeDraft()
+        .set("x-user", "admin")
+        .expect(422, { error: "invalid_audio" });
+    expect(await readdir(root)).toEqual([]);
+});
+
+test("a clipped import leaves a previous publication and draft intact", async () => {
+    const published = (await draft().set("x-user", "admin").expect(201)).body
+        .draftId;
+    await request(app)
+        .post(`${base}/publish`)
+        .set("x-user", "admin")
+        .send({ versionId: published })
+        .expect(200);
+    const previous = (await draft().set("x-user", "admin").expect(201)).body
+        .draftId;
+    jest.mocked(loadYouTubeDraftMp3).mockResolvedValueOnce(file);
+    await youtubeDraft({ duration: 30, expectedDraftId: previous })
+        .set("x-user", "admin")
+        .expect(422, { error: "duration_mismatch" });
+    await request(app)
+        .get(`${base}/manage`)
+        .set("x-user", "admin")
+        .expect(200, { draftId: previous, publishedId: published });
+    expect((await readdir(join(root, ".track-audio"))).sort()).toEqual(
+        [`${previous}.mp3`, `${published}.mp3`].sort(),
+    );
+});
+
+test("an import in progress cannot replace another administrator's newer draft", async () => {
+    let complete!: (value: Buffer) => void;
+    let started!: () => void;
+    const importing = new Promise<void>((resolve) => {
+        started = resolve;
+    });
+    jest.mocked(loadYouTubeDraftMp3).mockImplementationOnce(
+        () =>
+            new Promise<Buffer>((resolve) => {
+                complete = resolve;
+                started();
+            }),
+    );
+    const pending = youtubeDraft()
+        .set("x-user", "admin")
+        .then((result) => result);
+    await Promise.race([
+        importing,
+        pending.then(() => {
+            throw new Error("Import returned before downloading");
+        }),
+    ]);
+    try {
+        const current = (await draft().set("x-user", "admin").expect(201)).body
+            .draftId;
+        complete(file);
+        const result = await pending;
+        expect(result.status).toBe(409);
+        expect(result.body).toEqual({ error: "version_changed" });
+        await request(app)
+            .get(`${base}/manage`)
+            .set("x-user", "admin")
+            .expect(200, { draftId: current, publishedId: null });
+        expect(await readdir(join(root, ".track-audio"))).toEqual([
+            `${current}.mp3`,
+        ]);
+    } finally {
+        complete(file);
+        await pending;
+    }
 });
 
 test("replacing a draft rejects stale approval and never replaces the published bytes", async () => {
