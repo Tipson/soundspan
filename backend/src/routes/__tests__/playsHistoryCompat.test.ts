@@ -125,6 +125,7 @@ function createRes() {
     const res: any = {
         statusCode: 200,
         body: undefined as unknown,
+        set: jest.fn(),
         status: jest.fn(function (code: number) {
             res.statusCode = code;
             return res;
@@ -173,6 +174,46 @@ describe("plays history compatibility", () => {
         mockPlayFindMany.mockResolvedValue([]);
     });
 
+    it("serves only the requested owner calendar year with private cache headers", async () => {
+        const handle = getGetHandler("/year-recap");
+        const response = createRes();
+        await handle(
+            { user: { id: "owner-private" }, query: { year: "2020" } },
+            response,
+        );
+
+        expect(response.set).toHaveBeenCalledWith(
+            "Cache-Control",
+            "private, no-store",
+        );
+        expect(response.body).toEqual({
+            year: 2020,
+            playCount: 0,
+            measuredPlayCount: 0,
+            listenedSeconds: 0,
+            topArtists: [],
+            topTracks: [],
+            sources: [],
+        });
+        expect(mockPlayFindMany).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: expect.objectContaining({ userId: "owner-private" }),
+            }),
+        );
+    });
+
+    it.each(["20", "9999", ["2020", "2021"], undefined])(
+        "rejects an invalid recap year %p before reading history",
+        async (year) => {
+            const response = createRes();
+            await getGetHandler("/year-recap")(
+                { user: { id: "owner-private" }, query: { year } },
+                response,
+            );
+            expect(response.statusCode).toBe(400);
+            expect(mockPlayFindMany).not.toHaveBeenCalled();
+        },
+    );
     it("returns grouped history counts for summary", async () => {
         mockPlayCount
             .mockResolvedValueOnce(111) // allTime

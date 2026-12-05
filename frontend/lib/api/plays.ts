@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { PlayTrackRef } from "../playTrackRef";
 import {
     admitPlayCreateGrant,
@@ -21,6 +22,35 @@ import {
     type ApiData,
 } from "./core";
 
+const countSchema = z.number().int().nonnegative();
+const playRankingSchema = z.object({ plays: countSchema });
+const yearListeningRecapSchema = z.object({
+    year: z.number().int(),
+    playCount: countSchema,
+    measuredPlayCount: countSchema,
+    listenedSeconds: z.number().nonnegative(),
+    topArtists: z.array(playRankingSchema.extend({ name: z.string() })),
+    topTracks: z.array(
+        playRankingSchema.extend({ title: z.string(), artist: z.string() }),
+    ),
+    sources: z.array(
+        playRankingSchema.extend({
+            source: z.enum([
+                "library",
+                "federated",
+                "tidal",
+                "youtube",
+                "vk",
+                "yandex",
+            ]),
+            listenedSeconds: z.number().nonnegative(),
+        }),
+    ),
+});
+
+/** Private calendar-year playback totals and rankings. */
+export type YearListeningRecap = z.infer<typeof yearListeningRecapSchema>;
+
 /** Product surface that started a tracked play. */
 export type PlayContext =
     | "wave"
@@ -33,6 +63,20 @@ export type PlayContext =
 
 /** Direction selected for the personal Wave feed. */
 export type PlayWaveMode = "for-you" | "new" | "familiar";
+
+/** A portable music playback snapshot offered by another signed-in device. */
+export interface ContinuePlaybackSnapshot {
+    state: {
+        playbackType: "track";
+        trackId: string;
+        queue: unknown[];
+        currentIndex: number;
+        currentTime: number;
+        isShuffle: boolean;
+        isPlaying: false;
+    };
+    updatedAt: string;
+}
 
 /** Optional recommendation metadata attached when a play is created. */
 export interface PlayRecommendationContext {
@@ -286,6 +330,15 @@ export function WithPlays<TBase extends ApiClientConstructor>(Base: TBase) {
             return this.request<ApiData[]>(`/plays?limit=${limit}`);
         }
 
+        /** Read the signed-in user's private recap for one UTC calendar year. */
+        async getYearListeningRecap(year: number, signal: AbortSignal) {
+            const response = await this.request<unknown>(
+                `/plays/year-recap?${new URLSearchParams({ year: String(year) })}`,
+                { signal, cache: "no-store", retryOnTimeout: false },
+            );
+            return yearListeningRecapSchema.parse(response);
+        }
+
         async getPlayHistorySummary() {
             return this.request<{
                 allTime: number;
@@ -318,6 +371,22 @@ export function WithPlays<TBase extends ApiClientConstructor>(Base: TBase) {
                     "X-Playback-Device-Id": this.getPlaybackDeviceId(),
                 },
             });
+        }
+
+        /** Read the most recent resumable music snapshot from another device. */
+        getContinuePlaybackState(signal: AbortSignal) {
+            return this.request<ContinuePlaybackSnapshot | null>(
+                "/playback-state/continue",
+                {
+                    signal,
+                    cache: "no-store",
+                    timeoutMs: 10_000,
+                    retryOnTimeout: false,
+                    headers: {
+                        "X-Playback-Device-Id": this.getPlaybackDeviceId(),
+                    },
+                },
+            );
         }
 
         async savePlaybackState(state: {

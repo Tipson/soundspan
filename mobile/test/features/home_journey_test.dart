@@ -835,6 +835,52 @@ void main() {
       controller.dispose();
     },
   );
+  testWidgets('Home continues another device only after an explicit tap', (
+    tester,
+  ) async {
+    final authority = CollectionAuthority();
+    addTearDown(authority.updates.close);
+    final controller = HomeController(
+      repository: repo(
+        authority,
+        CollectionTransport((r, _) => homeResponse(r)),
+      ),
+      request: request(),
+    );
+    var handoffs = 0;
+    final result = Completer<bool>();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: SoundspanTheme.dark(),
+        home: HomeScreen(
+          controller: controller,
+          autoLoad: false,
+          onOpenWave: () {},
+          onOpenMix: (_) {},
+          onPlay: (_) {},
+          onContinueElsewhere: () {
+            handoffs++;
+            return result.future;
+          },
+        ),
+      ),
+    );
+    expect(handoffs, 0);
+    await tester.tap(find.text('Продолжить с другого устройства'));
+    await tester.pump();
+    expect(handoffs, 1);
+    expect(find.text('Проверяем другие устройства…'), findsOneWidget);
+    result.complete(false);
+    await tester.pumpAndSettle();
+    expect(handoffs, 1);
+    expect(
+      find.text('На других устройствах нет недавнего прослушивания.'),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox());
+    controller.dispose();
+  });
+
   test('native daily and weekly keep exact recording; legacy has separate library mapping', () async {
     final native = <String, Object?>{
       'id': 'yandex:42',

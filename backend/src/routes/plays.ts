@@ -17,7 +17,11 @@ import {
     forwardScrobbleIsolated,
     forwardTrackReferenceIsolated,
 } from "../services/scrobbleForwarder";
-import { sendInternalRouteError } from "../utils/routeErrorResponse";
+import { getYearListeningRecap } from "../services/yearListeningRecap";
+import {
+    sendInternalRouteError,
+    sendRouteError,
+} from "../utils/routeErrorResponse";
 import { recommendationExposureStore } from "../services/recommendations/exposureStore";
 import {
     musicSourcePlayRecordingSchema,
@@ -34,6 +38,8 @@ import {
     playEngagementSchema,
     monotonicEngagementFilter,
 } from "../services/playAccountingProtocol";
+
+import { createStreamProxyRequestAbort } from "./streamProxyRequestAbort";
 
 const router = Router();
 
@@ -192,6 +198,96 @@ router.get("/summary", async (req, res) => {
     } catch (error) {
         logger.error("Get play summary error:", error);
         res.status(500).json({ error: "Failed to get play history summary" });
+    }
+});
+
+/**
+ * @openapi
+ * /api/plays/year-recap:
+ *   get:
+ *     summary: Get the authenticated user's listening recap for a UTC calendar year
+ *     tags: [Plays]
+ *     security:
+ *       - apiKeyAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: year
+ *         required: true
+ *         schema: { type: integer, minimum: 2000 }
+ *         description: A calendar year up to and including the current UTC year.
+ *     responses:
+ *       200:
+ *         description: Private play counts, measured listening time, and rankings
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               required: [year, playCount, measuredPlayCount, listenedSeconds, topArtists, topTracks, sources]
+ *               properties:
+ *                 year: { type: integer }
+ *                 playCount: { type: integer, minimum: 0 }
+ *                 measuredPlayCount: { type: integer, minimum: 0 }
+ *                 listenedSeconds: { type: number, minimum: 0 }
+ *                 topArtists:
+ *                   type: array
+ *                   items:
+ *                     type: object
+ *                     required: [name, plays]
+ *                     properties:
+ *                       name: { type: string }
+ *                       plays: { type: integer, minimum: 1 }
+ *                 topTracks:
+ *                   type: array
+ *                   items:
+ *                     type: object
+ *                     required: [title, artist, plays]
+ *                     properties:
+ *                       title: { type: string }
+ *                       artist: { type: string }
+ *                       plays: { type: integer, minimum: 1 }
+ *                 sources:
+ *                   type: array
+ *                   items:
+ *                     type: object
+ *                     required: [source, plays, listenedSeconds]
+ *                     properties:
+ *                       source: { type: string, enum: [library, federated, tidal, youtube, vk, yandex] }
+ *                       plays: { type: integer, minimum: 1 }
+ *                       listenedSeconds: { type: number, minimum: 0 }
+ *       400: { description: Invalid calendar year }
+ *       401: { description: Authentication required }
+ *       500: { description: Recap could not be calculated }
+ */
+router.get("/year-recap", async (req, res) => {
+    res.set("Cache-Control", "private, no-store");
+    const year = z
+        .string()
+        .regex(/^\d{4}$/)
+        .transform(Number)
+        .safeParse(req.query.year);
+    if (
+        !year.success ||
+        year.data < 2000 ||
+        year.data > new Date().getUTCFullYear()
+    ) {
+        return sendRouteError(res, 400, "Invalid recap year");
+    }
+    const request = createStreamProxyRequestAbort(req, res);
+    try {
+        const report = await getYearListeningRecap(
+            req.user!.id,
+            year.data,
+            request.signal,
+        );
+        if (!request.wasClientAborted()) return res.json(report);
+    } catch (error) {
+        if (request.wasClientAborted()) return;
+        logger
+            .child("YearListeningRecap")
+            .error("Could not calculate listening recap", { error });
+        return sendInternalRouteError(res, "Failed to get listening recap");
+    } finally {
+        request.dispose();
     }
 });
 

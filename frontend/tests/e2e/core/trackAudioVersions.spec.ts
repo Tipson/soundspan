@@ -9,6 +9,9 @@ import { expectPlaying, login, readAudio, test, TRACKS } from "./fixture";
 const VERSION_ID = "7ced2bb5-2299-43f9-b036-587cd5b50f27";
 const TARGET_PATH = `/api/track-audio/library/${TRACKS[0].id}`;
 const VERSION_PATH = `/api/track-audio/versions/${VERSION_ID}/stream`;
+const CANDIDATE_URL = "https://www.youtube.com/watch?v=a1B2c3D4efG";
+const CANDIDATE_TITLE =
+    "Длинное название концертной записи на русском языке с уточнением исходной версии";
 const at = (path: string) => (url: URL) =>
     url.origin === CORE_ORIGIN && url.pathname === path;
 
@@ -27,6 +30,42 @@ async function disableDownloads(page: Page) {
             },
         }),
     );
+}
+
+async function modelCandidateSearch(page: Page, title = TRACKS[0].title) {
+    let requests = 0;
+    await page.route(at(`${TARGET_PATH}/candidates`), async (route) => {
+        requests += 1;
+        const request = route.request();
+        expect(request.method()).toBe("GET");
+        expect(request.headers().authorization).toBe(
+            "Bearer core-regression-token",
+        );
+        expect(Object.fromEntries(new URL(request.url()).searchParams)).toEqual(
+            {
+                title,
+                artist: TRACKS[0].artist.name,
+                duration: String(TRACKS[0].duration),
+            },
+        );
+        await route.fulfill({
+            json: {
+                candidates: [
+                    {
+                        source: "youtube",
+                        trackId: "a1B2c3D4efG",
+                        title: CANDIDATE_TITLE,
+                        artist: TRACKS[0].artist.name,
+                        duration: TRACKS[0].duration,
+                        hint: "uncensored_title",
+                        uploadDate: "2023-11-26",
+                    },
+                ],
+                unavailable: ["vk"],
+            },
+        });
+    });
+    return () => requests;
 }
 
 test("published track audio plays by default and an ordinary account cannot manage it", async ({
@@ -152,9 +191,19 @@ test("an administrator can stage and publish audio from the track menu", async (
     page,
     app,
 }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
     app.role = "admin";
     const upload = Buffer.from("core-fixture-track-audio");
+    const originalTitle = "Опиум Для Никого";
+    let writes = 0;
     await disableDownloads(page);
+    const candidateRequests = await modelCandidateSearch(page, originalTitle);
+    await page.context().route(CANDIDATE_URL, (route) =>
+        route.fulfill({
+            contentType: "text/html",
+            body: "<title>Источник для проверки</title>",
+        }),
+    );
     await page.route(at(`${TARGET_PATH}/manage`), async (route) => {
         expect(route.request().method()).toBe("GET");
         expect(route.request().headers().authorization).toBe(
@@ -163,6 +212,7 @@ test("an administrator can stage and publish audio from the track menu", async (
         await route.fulfill({ json: { draftId: null, publishedId: null } });
     });
     await page.route(at(`${TARGET_PATH}/draft`), async (route) => {
+        writes += 1;
         expect(route.request().method()).toBe("PUT");
         expect(route.request().headers()["content-type"]).toBe("audio/mpeg");
         expect(route.request().postDataBuffer()).toEqual(upload);
@@ -172,6 +222,7 @@ test("an administrator can stage and publish audio from the track menu", async (
         });
     });
     await page.route(at(`${TARGET_PATH}/publish`), async (route) => {
+        writes += 1;
         expect(route.request().method()).toBe("POST");
         expect(route.request().postDataJSON()).toEqual({
             versionId: VERSION_ID,
@@ -188,7 +239,7 @@ test("an administrator can stage and publish audio from the track menu", async (
     await expectPlaying(page, TRACKS[0].id);
     await page
         .getByRole("button", { name: "Открыть плеер", exact: true })
-        .click();
+        .tap({ position: { x: 24, y: 32 } });
     await page
         .getByRole("button", { name: "Действия с треком", exact: true })
         .last()
@@ -200,6 +251,31 @@ test("an administrator can stage and publish audio from the track menu", async (
     await expect(
         dialog.getByText(TRACKS[0].title, { exact: true }),
     ).toBeVisible();
+    expect(candidateRequests()).toBe(0);
+    const titleForSearch = dialog.getByLabel("Название для поиска");
+    await expect(titleForSearch).toHaveValue(TRACKS[0].title);
+    await titleForSearch.fill(originalTitle);
+    expect(candidateRequests()).toBe(0);
+    await dialog.getByRole("button", { name: "Найти оригинал" }).click();
+    await expect(
+        dialog.getByText(CANDIDATE_TITLE, { exact: true }),
+    ).toBeVisible();
+    await expect(dialog.getByText("Сейчас недоступны: VK.")).toBeVisible();
+    const candidate = dialog.getByRole("link", { name: /^Открыть в YouTube/ });
+    await expect(candidate).toHaveAttribute("href", CANDIDATE_URL);
+    expect(
+        await dialog.evaluate(
+            (element) => element.scrollWidth <= element.clientWidth + 1,
+        ),
+    ).toBe(true);
+    const opened = page.waitForEvent("popup");
+    await candidate.click();
+    const provider = await opened;
+    await expect(provider).toHaveURL(CANDIDATE_URL);
+    await provider.close();
+    expect(candidateRequests()).toBe(1);
+    expect(writes).toBe(0);
+    await expect(dialog.getByLabel("Прослушать черновик")).toHaveCount(0);
     await dialog.getByLabel("Аудиофайл MP3 до 16 МиБ").setInputFiles({
         name: "full-version.mp3",
         mimeType: "audio/mpeg",
@@ -215,6 +291,7 @@ test("an administrator can stage and publish audio from the track menu", async (
     await expect(
         dialog.getByLabel("Прослушать опубликованную версию"),
     ).toHaveAttribute("src", VERSION_PATH);
+    expect(writes).toBe(2);
     await dialog
         .getByRole("button", { name: "Закрыть", exact: true })
         .press("Space");
@@ -234,6 +311,7 @@ test.describe("desktop player", () => {
     }) => {
         app.role = "admin";
         await disableDownloads(page);
+        const candidateRequests = await modelCandidateSearch(page);
         await page.route(at("/api/social/profile-picture/core-user"), (route) =>
             route.fulfill({ status: 404 }),
         );
@@ -254,6 +332,20 @@ test.describe("desktop player", () => {
         await page.route(at(`${TARGET_PATH}/manage`), (route) =>
             route.fulfill({ json: { draftId: null, publishedId: null } }),
         );
+        let imports = 0;
+        await page.route(at(`${TARGET_PATH}/draft/youtube`), async (route) => {
+            imports += 1;
+            expect(route.request().method()).toBe("POST");
+            expect(route.request().postDataJSON()).toEqual({
+                videoId: new URL(CANDIDATE_URL).searchParams.get("v"),
+                duration: TRACKS[0].duration,
+                expectedDraftId: null,
+            });
+            await route.fulfill({
+                status: 201,
+                json: { draftId: VERSION_ID, publishedId: null },
+            });
+        });
         await login(page);
         await page
             .locator('[data-home-made-card="core-mix-a"]')
@@ -288,6 +380,31 @@ test.describe("desktop player", () => {
         await expect(
             dialog.getByLabel("Аудиофайл MP3 до 16 МиБ"),
         ).toBeVisible();
+        expect(candidateRequests()).toBe(0);
+        const search = dialog.getByRole("button", { name: "Найти оригинал" });
+        await search.press("Enter");
+        const result = dialog.getByRole("link", { name: /^Открыть в YouTube/ });
+        const save = dialog.getByRole("button", {
+            name: "Сохранить как черновик",
+        });
+        await expect(result).toBeVisible();
+        await expect(search).toBeFocused();
+        await page.keyboard.press("Tab");
+        await expect(save).toBeFocused();
+        await page.keyboard.press("Tab");
+        await expect(result).toBeFocused();
+        expect(candidateRequests()).toBe(1);
+        expect(imports).toBe(0);
+        await page.keyboard.press("Shift+Tab");
+        await expect(save).toBeFocused();
+        await page.keyboard.press("Enter");
+        const preview = dialog.getByLabel("Прослушать черновик");
+        await expect(preview).toHaveAttribute("src", VERSION_PATH);
+        await expect(preview).toBeFocused();
+        await expect(
+            dialog.getByLabel("Прослушать опубликованную версию"),
+        ).toHaveCount(0);
+        expect(imports).toBe(1);
         await dialog
             .getByRole("button", { name: "Закрыть", exact: true })
             .click();

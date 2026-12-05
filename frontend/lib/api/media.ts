@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { PlaybackClientMetricInput } from "../api";
 import type { ApiClientConstructor } from "./core";
 import {
@@ -10,6 +11,32 @@ export interface TrackAudioVersions {
     draftId: string | null;
     publishedId: string | null;
 }
+
+/** Display metadata for the existing recording used as the candidate query. */
+export interface TrackAudioCandidateQuery {
+    title: string;
+    artist: string;
+    duration: number;
+}
+
+const trackAudioCandidateSource = z.enum(["youtube", "vk", "yandex"]);
+const trackAudioCandidatesSchema = z.object({
+    candidates: z.array(
+        z.object({
+            source: trackAudioCandidateSource,
+            trackId: z.string(),
+            title: z.string(),
+            artist: z.string(),
+            duration: z.number().nonnegative(),
+            hint: z.enum(["explicit", "uncensored_title", "unmarked"]),
+            uploadDate: z.iso.date().nullable(),
+        }),
+    ),
+    unavailable: z.array(trackAudioCandidateSource),
+});
+
+/** Search results and any catalogs that could not answer the request. */
+export type TrackAudioCandidates = z.infer<typeof trackAudioCandidatesSchema>;
 
 function trackAudioEndpoint(target: TrackAudioTarget): string {
     return `/track-audio/${target.source}/${encodeURIComponent(target.trackId)}`;
@@ -46,6 +73,46 @@ export function WithMedia<TBase extends ApiClientConstructor>(Base: TBase) {
             return this.request<TrackAudioVersions>(
                 `${trackAudioEndpoint(target)}/manage`,
                 { signal },
+            );
+        }
+
+        /** Search provider catalogs on request for the administrator's existing track. */
+        async searchTrackAudioCandidates(
+            target: TrackAudioTarget,
+            { title, artist, duration }: TrackAudioCandidateQuery,
+            signal: AbortSignal,
+        ): Promise<TrackAudioCandidates> {
+            const params = new URLSearchParams({
+                title,
+                artist,
+                duration: String(duration),
+            });
+            const response = await this.request<unknown>(
+                `${trackAudioEndpoint(target)}/candidates?${params}`,
+                { signal, retryOnTimeout: false },
+            );
+            return trackAudioCandidatesSchema.parse(response);
+        }
+
+        /** Stage the selected YouTube recording for listening before publication. */
+        importYouTubeTrackAudio(
+            target: TrackAudioTarget,
+            selection: {
+                videoId: string;
+                duration: number;
+                expectedDraftId: string | null;
+            },
+            signal: AbortSignal,
+        ) {
+            return this.request<TrackAudioVersions>(
+                `${trackAudioEndpoint(target)}/draft/youtube`,
+                {
+                    method: "POST",
+                    body: JSON.stringify(selection),
+                    signal,
+                    timeoutMs: 95_000,
+                    retryOnTimeout: false,
+                },
             );
         }
 

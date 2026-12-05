@@ -40,6 +40,7 @@ import {
 import { requestRadioQueue } from "@/lib/radio/radioRequestIntent";
 import { YouTubeBadge } from "@/components/ui/YouTubeBadge";
 import { SyncBadge } from "@/components/player/SyncBadge";
+import { ContinuePlaybackButton } from "./ContinuePlaybackButton";
 import { useListenTogether } from "@/lib/listen-together-context";
 import {
     OVERLAY_ACTIVE_TAB_STORAGE_KEY,
@@ -566,6 +567,7 @@ export function OverlayPlayer() {
                             {ru.player.nowPlaying}
                         </span>
                         <SyncBadge compact />
+                        {isMobileOrTablet && <ContinuePlaybackButton compact />}
                     </div>
                     <div
                         className="w-11"

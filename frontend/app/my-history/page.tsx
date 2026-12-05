@@ -23,6 +23,7 @@ import { pluralRu, ru } from "@/lib/i18n/ru";
 import type { MusicSourceCandidate } from "@/lib/api/musicSources";
 import { toMusicSourcePlaybackTrack } from "@/lib/audio/musicSourcePlayback";
 import { toPlayTrackRef } from "@/lib/playTrackRef";
+import { YearListeningRecap } from "@/features/history/components/YearListeningRecap";
 
 interface PlayHistoryTrack {
     id: string;
@@ -316,6 +317,8 @@ export default function MyHistoryPage() {
                         </Button>
                     }
                 />
+
+                <YearListeningRecap />
 
                 {error && (
                     <section

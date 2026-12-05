@@ -24,6 +24,7 @@ import { CurrentTrackPreferenceButtons } from "@/components/player/CurrentTrackP
 import { buildPreferenceMetadata } from "@/hooks/useTrackPreference";
 import { ru } from "@/lib/i18n/ru";
 import { supportsTrackPreferences } from "@/lib/trackRef";
+import { ContinuePlaybackButton } from "./ContinuePlaybackButton";
 
 /**
  * Renders the MiniPlayer component.
@@ -82,8 +83,17 @@ export function MiniPlayer({
             ? Math.min(100, Math.max(0, (clampedCurrentTime / duration) * 100))
             : 0;
 
-    if (!isMobileOrTablet || !hasMedia) {
+    if (!isMobileOrTablet) {
         return null;
+    }
+    if (!hasMedia) {
+        return (
+            <div className="mobile-player-dock pointer-events-none fixed z-50">
+                <div className="pointer-events-auto">
+                    <ContinuePlaybackButton />
+                </div>
+            </div>
+        );
     }
 
     return (

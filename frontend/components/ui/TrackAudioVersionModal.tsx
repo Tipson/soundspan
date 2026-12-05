@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "@/lib/api";
+import { hasApiErrorStatus } from "@/lib/api/core";
 import type { TrackAudioVersions } from "@/lib/api/media";
 import {
     trackAudioStreamUrl,
@@ -10,22 +11,47 @@ import {
 } from "@/lib/audio/trackAudioVersions";
 import { Button } from "./Button";
 import { Modal } from "./Modal";
+import { TrackAudioCandidateSearch } from "./TrackAudioCandidateSearch";
 
 interface Props {
     target: TrackAudioTarget;
     trackName: string;
+    trackArtist: string;
+    trackDuration: number;
     onClose(): void;
 }
 
+function youtubeImportError(error: unknown) {
+    if (hasApiErrorStatus(error, 409))
+        return "Черновик уже изменился. Откройте окно заново и выберите запись.";
+    if (hasApiErrorStatus(error, 422))
+        return "Запись не подошла по формату, размеру или длительности. Выберите другой результат.";
+    if (hasApiErrorStatus(error, 429))
+        return "Подождите, пока закончится подготовка другого черновика, и повторите попытку.";
+    if (hasApiErrorStatus(error, 504))
+        return "Сервер не успел подготовить запись с YouTube. Повторите попытку.";
+    return "Не удалось сохранить запись с YouTube. Повторите попытку или выберите другой результат.";
+}
+
 /** Manage one alternate recording without changing the selected catalog row. */
-export function TrackAudioVersionModal({ target, trackName, onClose }: Props) {
+export function TrackAudioVersionModal({
+    target,
+    trackName,
+    trackArtist,
+    trackDuration,
+    onClose,
+}: Props) {
     const signal = useRef<AbortController | null>(null);
+    const saving = useRef<AbortSignal | null>(null);
     const fileInput = useRef<HTMLInputElement>(null);
+    const draftPreview = useRef<HTMLAudioElement>(null);
+    const focusNewDraft = useRef(false);
     const fileId = useId();
     const { source, trackId } = target;
     const [versions, setVersions] = useState<TrackAudioVersions | null>(null);
     const [file, setFile] = useState<File | null>(null);
-    const [busy, setBusy] = useState(false);
+    const [operation, setOperation] = useState<"youtube" | "save" | null>(null);
+    const busy = operation !== null;
     const [error, setError] = useState("");
     const [loadRevision, setLoadRevision] = useState(0);
 
@@ -51,23 +77,28 @@ export function TrackAudioVersionModal({ target, trackName, onClose }: Props) {
 
     async function update(
         operation: (signal: AbortSignal) => Promise<TrackAudioVersions>,
-        failure: string,
-        onSuccess?: () => void,
+        failure: string | ((error: unknown) => string),
+        options: { onSuccess?(): void; kind?: "youtube" } = {},
     ) {
         const current = signal.current?.signal;
-        if (busy || !current || current.aborted) return;
-        setBusy(true);
+        if (!current || current.aborted || saving.current === current) return;
+        saving.current = current;
+        setOperation(options.kind ?? "save");
         setError("");
         try {
             const result = await operation(current);
             if (!current.aborted) {
                 setVersions(result);
-                onSuccess?.();
+                options.onSuccess?.();
             }
-        } catch {
-            if (!current.aborted) setError(failure);
+        } catch (error) {
+            if (!current.aborted)
+                setError(
+                    typeof failure === "string" ? failure : failure(error),
+                );
         } finally {
-            if (!current.aborted) setBusy(false);
+            if (saving.current === current) saving.current = null;
+            if (!current.aborted) setOperation(null);
         }
     }
 
@@ -78,6 +109,12 @@ export function TrackAudioVersionModal({ target, trackName, onClose }: Props) {
 
     const draft = trackAudioStreamUrl(versions?.draftId);
     const published = trackAudioStreamUrl(versions?.publishedId);
+    useEffect(() => {
+        if (focusNewDraft.current && draft) {
+            focusNewDraft.current = false;
+            draftPreview.current?.focus();
+        }
+    }, [draft]);
     if (typeof document === "undefined") return null;
 
     // The glass player dock creates a containing block for fixed descendants.
@@ -104,7 +141,7 @@ export function TrackAudioVersionModal({ target, trackName, onClose }: Props) {
                                 (signal) =>
                                     api.uploadTrackAudio(target, file, signal),
                                 "Не удалось загрузить. Проверьте файл и повторите попытку.",
-                                clearFile,
+                                { onSuccess: clearFile },
                             );
                         }}
                     >
@@ -137,14 +174,57 @@ export function TrackAudioVersionModal({ target, trackName, onClose }: Props) {
                         )}
                     </form>
                 )}
+                {versions && (
+                    <TrackAudioCandidateSearch
+                        key={JSON.stringify([
+                            source,
+                            trackId,
+                            trackName,
+                            trackArtist,
+                            trackDuration,
+                        ])}
+                        target={target}
+                        query={{
+                            title: trackName,
+                            artist: trackArtist,
+                            duration: trackDuration,
+                        }}
+                        saveDisabled={busy || file !== null}
+                        hasDraft={versions.draftId !== null}
+                        onSaveYouTube={(videoId) => {
+                            if (file !== null) return;
+                            void update(
+                                (signal) =>
+                                    api.importYouTubeTrackAudio(
+                                        target,
+                                        {
+                                            videoId,
+                                            duration: trackDuration,
+                                            expectedDraftId: versions.draftId,
+                                        },
+                                        signal,
+                                    ),
+                                youtubeImportError,
+                                {
+                                    kind: "youtube",
+                                    onSuccess: () => {
+                                        focusNewDraft.current = true;
+                                    },
+                                },
+                            );
+                        }}
+                    />
+                )}
                 {draft && versions?.draftId && (
                     <section className="space-y-2" aria-label="Черновик">
                         <p>Черновик</p>
                         <audio
+                            ref={draftPreview}
                             className="w-full"
                             controls
                             preload="none"
                             src={draft}
+                            tabIndex={0}
                             aria-label="Прослушать черновик"
                         />
                         <Button
@@ -200,7 +280,13 @@ export function TrackAudioVersionModal({ target, trackName, onClose }: Props) {
                         </Button>
                     </section>
                 )}
-                {busy && <p role="status">Сохраняем изменения…</p>}
+                {busy && (
+                    <p role="status">
+                        {operation === "youtube"
+                            ? "Готовим черновик из записи YouTube…"
+                            : "Сохраняем изменения…"}
+                    </p>
+                )}
                 {!versions && !error && <p role="status">Проверяем версии…</p>}
                 {error && <p role="alert">{error}</p>}
                 {!versions && error && (

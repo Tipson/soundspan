@@ -21,6 +21,9 @@
 
 ## Unreleased
 
+- Import a selected YouTube search result directly into a private full-version draft for preview and explicit publication.
+- Find possible original recordings on YouTube in the web full-version editor, with duration matching, whitespace-tolerant version labels, and available upload dates.
+- Show a private annual listening recap in web history with top tracks, artists, source totals, and measured listening time.
 - Open the full-version audio dialog above the web player so upload and close remain accessible.
 - Wrap long track and artist names in the mobile web player and keep playback controls reachable on short screens. Open the full player from its artwork or track details and honor reduced-motion preferences when switching between players.
 - Keep the current track while scrolling vertically in the mobile web player. Escape and Back return keyboard focus to the mini-player, where Space activates the focused control.
@@ -42,6 +45,7 @@
 - Label the upcoming-track preview in the mobile player. Remove the filled storage panel from Downloads and fix an error when scrolling back to it.
 
 - Add Android launcher shortcuts to start My Wave, resume the saved queue, and open Downloads.
+- Continue a recent music queue from another device in the same account at the saved track position on web and Android.
 
 - Start an exact-recording fallback lookup after six seconds of a pending initial YouTube load, retaining the original request when no usable alternative exists and cancelling only the losing startup path.
 - Route public YouTube Music radio, search and catalog requests through the opt-in verified HTTP/3 transport, retaining bounded responses and the existing private-account transport.

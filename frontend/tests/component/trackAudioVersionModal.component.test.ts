@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
-import { after, mock, test } from "node:test";
+import { after, beforeEach, mock, test, type TestContext } from "node:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import React from "react";
 import type { TrackAudioTarget } from "../../lib/audio/trackAudioVersions";
+import type {
+    TrackAudioCandidateQuery,
+    TrackAudioCandidates,
+    TrackAudioVersions,
+} from "../../lib/api/media";
 
 GlobalRegistrator.register();
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -12,6 +17,30 @@ const first = "7ced2bb5-2299-43f9-b036-587cd5b50f27";
 const second = "19b2ace6-d28a-4d70-9cb5-44fce755a86e";
 const uploads: File[] = [];
 const publications: string[] = [];
+const searchCandidates = mock.fn(
+    (
+        _target: TrackAudioTarget,
+        _query: TrackAudioCandidateQuery,
+        _signal: AbortSignal,
+    ): Promise<TrackAudioCandidates> =>
+        Promise.resolve({ candidates: [], unavailable: [] }),
+);
+const importCandidate = mock.fn(
+    (
+        _target: TrackAudioTarget,
+        _input: {
+            videoId: string;
+            duration: number;
+            expectedDraftId: string | null;
+        },
+        _signal: AbortSignal,
+    ): Promise<TrackAudioVersions> =>
+        Promise.resolve({ draftId: second, publishedId: null }),
+);
+beforeEach(() => {
+    searchCandidates.mock.resetCalls();
+    importCandidate.mock.resetCalls();
+});
 
 mock.module("@/lib/api", {
     namedExports: {
@@ -20,6 +49,8 @@ mock.module("@/lib/api", {
                 draftId: first,
                 publishedId: null,
             }),
+            searchTrackAudioCandidates: searchCandidates,
+            importYouTubeTrackAudio: importCandidate,
             uploadTrackAudio: async (_target: TrackAudioTarget, file: File) => {
                 uploads.push(file);
                 return { draftId: second, publishedId: null };
@@ -55,6 +86,8 @@ test("the audio dialog escapes the clipped player surface", async (t) => {
             React.createElement(TrackAudioVersionModal, {
                 target: { source: "library", trackId: "track-1" },
                 trackName: "Трек",
+                trackArtist: "Исполнитель",
+                trackDuration: 225,
                 onClose,
             }),
         );
@@ -88,6 +121,8 @@ test("a newly picked MP3 must be staged or discarded before publishing an older 
             React.createElement(TrackAudioVersionModal, {
                 target: { source: "library", trackId: "track-1" },
                 trackName: "Трек",
+                trackArtist: "Исполнитель",
+                trackDuration: 225,
                 onClose: () => undefined,
             }),
         );
@@ -130,4 +165,311 @@ test("a newly picked MP3 must be staged or discarded before publishing an older 
     );
     await React.act(async () => button("Опубликовать для всех").click());
     assert.deepEqual(publications, [second]);
+});
+
+const searchTarget = { source: "library", trackId: "track-1" } as const;
+const metadata = {
+    trackName: "Песня & версия",
+    trackArtist: "Исполнитель",
+    trackDuration: 225,
+};
+
+async function mountCandidateSearch(
+    t: TestContext,
+    overrides?: Partial<typeof metadata>,
+) {
+    const { createRoot } = await import("react-dom/client");
+    const { TrackAudioVersionModal } =
+        await import("../../components/ui/TrackAudioVersionModal");
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const close = async () => {
+        if (!host.isConnected) return;
+        await React.act(async () => root.unmount());
+        host.remove();
+    };
+    t.after(close);
+    await React.act(async () => {
+        root.render(
+            React.createElement(TrackAudioVersionModal, {
+                target: searchTarget,
+                ...metadata,
+                ...overrides,
+                onClose: () => undefined,
+            }),
+        );
+    });
+    const section = document.querySelector<HTMLElement>(
+        'section[aria-label="Поиск оригинала"]',
+    );
+    assert.ok(section);
+    const search = section.querySelector("button");
+    assert.ok(search);
+    return { close, section, search };
+}
+
+test("candidate search runs only on request and keeps partial results separate from draft actions", async (t) => {
+    searchCandidates.mock.mockImplementationOnce(async () => ({
+        candidates: [
+            {
+                source: "youtube",
+                trackId: "a1B2c3D4efG",
+                title: "Возможный оригинал",
+                artist: "Исполнитель",
+                duration: 225,
+                hint: "uncensored_title",
+                uploadDate: "2024-03-07",
+            },
+            {
+                source: "yandex",
+                trackId: "00042",
+                title: "Другая запись",
+                artist: "Исполнитель",
+                duration: 227,
+                hint: "explicit",
+                uploadDate: null,
+            },
+            {
+                source: "youtube",
+                trackId: "../external",
+                title: "Недопустимая ссылка",
+                artist: "Исполнитель",
+                duration: 220,
+                hint: "unmarked",
+                uploadDate: null,
+            },
+        ],
+        unavailable: ["vk"],
+    }));
+    const { section, search } = await mountCandidateSearch(t);
+    assert.equal(searchCandidates.mock.callCount(), 0);
+    const uploadCount = uploads.length;
+    const publishCount = publications.length;
+    await React.act(async () => search.click());
+
+    const call = searchCandidates.mock.calls[0];
+    assert.ok(call);
+    assert.deepEqual(call.arguments.slice(0, 2), [
+        searchTarget,
+        {
+            title: metadata.trackName,
+            artist: metadata.trackArtist,
+            duration: metadata.trackDuration,
+        },
+    ]);
+    assert.match(section.textContent ?? "", /Возможный оригинал/);
+    assert.match(section.textContent ?? "", /3:45/);
+    assert.equal(section.querySelector("time")?.dateTime, "2024-03-07");
+    assert.match(section.textContent ?? "", /По названию/);
+    assert.match(section.textContent ?? "", /Пометка Explicit/);
+    assert.match(section.textContent ?? "", /Сейчас недоступны: VK/);
+    assert.deepEqual(
+        Array.from(section.querySelectorAll("a"), (link) => link.href),
+        [
+            "https://www.youtube.com/watch?v=a1B2c3D4efG",
+            "https://music.yandex.ru/track/00042",
+        ],
+    );
+    assert.equal(section.querySelector("a")?.rel, "noreferrer");
+    assert.deepEqual(
+        Array.from(
+            section.querySelectorAll("li button"),
+            (button) => button.textContent,
+        ),
+        ["Заменить черновик"],
+    );
+    assert.equal(importCandidate.mock.callCount(), 0);
+    assert.equal(uploads.length, uploadCount);
+    assert.equal(publications.length, publishCount);
+    assert.ok(document.querySelector('[aria-label="Прослушать черновик"]'));
+});
+
+function setYouTubeCandidate() {
+    searchCandidates.mock.mockImplementationOnce(async () => ({
+        candidates: [
+            {
+                source: "youtube",
+                trackId: "a1B2c3D4efG",
+                title: "Возможный оригинал",
+                artist: "Исполнитель",
+                duration: 227,
+                hint: "uncensored_title",
+                uploadDate: null,
+            },
+        ],
+        unavailable: [],
+    }));
+}
+
+function buttonByText(label: string, within: ParentNode = document) {
+    const button = Array.from(within.querySelectorAll("button")).find(
+        (element) => element.textContent === label,
+    );
+    assert.ok(button, label);
+    return button;
+}
+
+test("YouTube import stages the selected result and only publishes via the draft action", async (t) => {
+    setYouTubeCandidate();
+    const receipt = Promise.withResolvers<TrackAudioVersions>();
+    importCandidate.mock.mockImplementationOnce(() => receipt.promise);
+    const { search, section } = await mountCandidateSearch(t);
+    const publishCount = publications.length;
+    await React.act(async () => search.click());
+    const useCandidate = buttonByText("Заменить черновик", section);
+    const input =
+        document.querySelector<HTMLInputElement>('input[type="file"]');
+    assert.ok(input);
+    const local = new File(["sample"], "local.mp3", { type: "audio/mpeg" });
+    await React.act(async () => {
+        Object.defineProperty(input, "files", {
+            configurable: true,
+            value: [local],
+        });
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    assert.equal(useCandidate.disabled, true);
+    await React.act(async () => useCandidate.click());
+    assert.equal(importCandidate.mock.callCount(), 0);
+    await React.act(async () => buttonByText("Сбросить выбор файла").click());
+    assert.equal(useCandidate.disabled, false);
+    await React.act(async () => useCandidate.click());
+    assert.deepEqual(importCandidate.mock.calls[0]?.arguments.slice(0, 2), [
+        searchTarget,
+        { videoId: "a1B2c3D4efG", duration: 225, expectedDraftId: first },
+    ]);
+    assert.equal(input.disabled, true);
+    assert.equal(useCandidate.disabled, true);
+    assert.equal(buttonByText("Опубликовать для всех").disabled, true);
+    assert.match(
+        document.querySelector('[role="status"]')?.textContent ?? "",
+        /YouTube/,
+    );
+
+    await React.act(async () =>
+        receipt.resolve({ draftId: second, publishedId: null }),
+    );
+    assert.equal(publications.length, publishCount);
+    const preview = document.querySelector(
+        '[aria-label="Прослушать черновик"]',
+    );
+    assert.equal(
+        preview?.getAttribute("src"),
+        `/api/track-audio/versions/${second}/stream`,
+    );
+    assert.equal(document.activeElement === preview, true);
+    await React.act(async () => buttonByText("Опубликовать для всех").click());
+    assert.deepEqual(publications.slice(publishCount), [second]);
+});
+
+test("a stale YouTube import keeps the preview and reports that the draft changed", async (t) => {
+    setYouTubeCandidate();
+    importCandidate.mock.mockImplementationOnce(async () => {
+        throw Object.assign(new Error("version_changed"), { status: 409 });
+    });
+    const { search, section } = await mountCandidateSearch(t);
+    await React.act(async () => search.click());
+    await React.act(async () =>
+        buttonByText("Заменить черновик", section).click(),
+    );
+    assert.match(
+        document.querySelector('[role="alert"]')?.textContent ?? "",
+        /Черновик уже изменился/,
+    );
+    assert.equal(
+        document
+            .querySelector('[aria-label="Прослушать черновик"]')
+            ?.getAttribute("src"),
+        `/api/track-audio/versions/${first}/stream`,
+    );
+});
+
+test("closing the dialog aborts an in-flight YouTube import", async (t) => {
+    setYouTubeCandidate();
+    importCandidate.mock.mockImplementationOnce(
+        () => new Promise(() => undefined),
+    );
+    const { close, search, section } = await mountCandidateSearch(t);
+    await React.act(async () => search.click());
+    await React.act(async () =>
+        buttonByText("Заменить черновик", section).click(),
+    );
+    const signal = importCandidate.mock.calls[0]?.arguments[2];
+    assert.equal(signal?.aborted, false);
+    await close();
+    assert.equal(signal?.aborted, true);
+});
+
+test("candidate search reports errors and empty results and aborts on close", async (t) => {
+    searchCandidates.mock.mockImplementationOnce(async () => {
+        throw new Error("temporary");
+    });
+    searchCandidates.mock.mockImplementationOnce(
+        async () => ({
+            candidates: [],
+            unavailable: [],
+        }),
+        1,
+    );
+    searchCandidates.mock.mockImplementationOnce(
+        () => new Promise(() => undefined),
+        2,
+    );
+    const { close, section, search } = await mountCandidateSearch(t);
+    await React.act(async () => search.click());
+    assert.match(
+        section.querySelector('[role="alert"]')?.textContent ?? "",
+        /Не удалось/,
+    );
+    await React.act(async () => search.click());
+    assert.match(section.textContent ?? "", /Варианты не найдены/);
+    await React.act(async () => search.click());
+    assert.equal(search.getAttribute("aria-disabled"), "true");
+    assert.match(
+        section.querySelector('[role="status"]')?.textContent ?? "",
+        /Ищем/,
+    );
+    const signal = searchCandidates.mock.calls[2]?.arguments[2];
+    assert.equal(signal?.aborted, false);
+    await close();
+    assert.equal(signal?.aborted, true);
+});
+
+test("an administrator can try an original title without changing the track target", async (t) => {
+    const { section, search } = await mountCandidateSearch(t);
+    const label = Array.from(section.querySelectorAll("label")).find(
+        (item) => item.textContent === "Название для поиска",
+    );
+    const field = label?.control as HTMLInputElement | null | undefined;
+    assert.ok(field);
+    assert.equal(field.value, metadata.trackName);
+    await React.act(async () => {
+        Object.getOwnPropertyDescriptor(
+            HTMLInputElement.prototype,
+            "value",
+        )?.set?.call(field, "Опиум Для Никого");
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    assert.equal(searchCandidates.mock.callCount(), 0);
+    await React.act(async () => search.click());
+    assert.deepEqual(searchCandidates.mock.calls[0]?.arguments.slice(0, 2), [
+        searchTarget,
+        {
+            title: "Опиум Для Никого",
+            artist: metadata.trackArtist,
+            duration: metadata.trackDuration,
+        },
+    ]);
+});
+
+test("an unknown track duration leaves MP3 upload available and prevents a catalog request", async (t) => {
+    const { section, search } = await mountCandidateSearch(t, {
+        trackDuration: 0,
+    });
+    assert.equal(search.disabled, true);
+    assert.match(section.textContent ?? "", /длительность трека/);
+    await React.act(async () => search.click());
+    assert.equal(searchCandidates.mock.callCount(), 0);
+    assert.ok(document.querySelector('input[type="file"]'));
 });

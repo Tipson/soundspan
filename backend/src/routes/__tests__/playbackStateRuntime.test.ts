@@ -32,6 +32,7 @@ jest.mock("../../utils/logger", () => ({
 const prisma = {
     playbackState: {
         findUnique: jest.fn(),
+        findMany: jest.fn(),
         upsert: jest.fn(),
         deleteMany: jest.fn(),
     },
@@ -52,6 +53,7 @@ import { playbackStateLimiter } from "../../middleware/rateLimiter";
 import { prisma as prismaClient, Prisma as PrismaClient } from "../../utils/db";
 
 const mockFindUnique = prismaClient.playbackState.findUnique as jest.Mock;
+const mockFindMany = prismaClient.playbackState.findMany as jest.Mock;
 const mockUpsert = prismaClient.playbackState.upsert as jest.Mock;
 const mockDeleteMany = prismaClient.playbackState.deleteMany as jest.Mock;
 
@@ -113,8 +115,135 @@ describe("playbackState routes runtime", () => {
     beforeEach(() => {
         jest.clearAllMocks();
         mockFindUnique.mockReset();
+        mockFindMany.mockReset();
         mockUpsert.mockReset();
         mockDeleteMany.mockReset();
+    });
+
+    it("continues the newest usable music snapshot from another device", async () => {
+        const updatedAt = new Date();
+        const local = {
+            id: "local-song",
+            title: "Library song",
+            duration: 180,
+            album: {
+                id: "album",
+                title: "Album",
+                coverArt: "https://example.test/private",
+            },
+            sourceUrl: "https://example.test/private",
+        };
+        const youtube = {
+            id: "yt:abcdefghijk",
+            youtubeVideoId: "abcdefghijk",
+            streamSource: "youtube",
+            title: "YouTube song",
+            duration: 200,
+        };
+        mockFindMany.mockResolvedValue([
+            {
+                updatedAt,
+                trackId: local.id,
+                currentIndex: 0,
+                currentTime: 19,
+                queue: [{ ...local, playbackSourcePolicy: "device-only" }],
+            },
+            {
+                updatedAt,
+                trackId: youtube.id,
+                currentIndex: 3,
+                currentTime: 52.25,
+                isShuffle: true,
+                queue: [
+                    { id: "remote-only", streamSource: "tidal" },
+                    { ...youtube, title: "Earlier occurrence" },
+                    local,
+                    youtube,
+                ],
+            },
+        ]);
+        const response = await request(createRuntimeApp())
+            .get("/continue")
+            .set("X-Playback-Device-Id", "receiver-1")
+            .expect(200);
+        expect(response.headers["cache-control"]).toBe("private, no-store");
+        expect(response.body).toMatchObject({
+            updatedAt: updatedAt.toISOString(),
+            state: {
+                playbackType: "track",
+                trackId: youtube.id,
+                currentIndex: 2,
+                currentTime: 52.25,
+                isShuffle: true,
+                isPlaying: false,
+                queue: [
+                    { id: youtube.id, title: "Earlier occurrence" },
+                    { id: local.id, title: local.title },
+                    { id: youtube.id, title: youtube.title },
+                ],
+            },
+        });
+        expect(JSON.stringify(response.body)).not.toMatch(
+            /private|remote-only/,
+        );
+        expect(mockFindMany).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: {
+                    userId: "u1",
+                    deviceId: {
+                        notIn: expect.arrayContaining(["receiver-1", "legacy"]),
+                    },
+                    playbackType: "track",
+                    trackId: { not: null },
+                    updatedAt: { gte: expect.any(Date) },
+                },
+                orderBy: [{ updatedAt: "desc" }, { deviceId: "asc" }],
+                take: expect.any(Number),
+            }),
+        );
+        const cutoff =
+            mockFindMany.mock.calls[0][0].where.updatedAt.gte.getTime();
+        expect(Date.now() - cutoff).toBeGreaterThanOrEqual(24 * 60 * 60 * 1000);
+        expect(Date.now() - cutoff).toBeLessThan(24 * 60 * 60 * 1000 + 5000);
+        expect(mockUpsert).not.toHaveBeenCalled();
+    });
+
+    it.each([undefined, "legacy", "bad device id", "x".repeat(129)])(
+        "requires a valid distinct receiving device (%s)",
+        async (id) => {
+            const call = request(createRuntimeApp()).get("/continue");
+            if (id !== undefined) call.set("X-Playback-Device-Id", id);
+            await call.expect(400);
+            expect(mockFindMany).not.toHaveBeenCalled();
+        },
+    );
+
+    it("returns null when no portable current track can be identified", async () => {
+        const id = "yt:abcdefghijk";
+        mockFindMany.mockResolvedValue([
+            {
+                updatedAt: new Date(),
+                trackId: id,
+                currentIndex: 2,
+                queue: [
+                    {
+                        id,
+                        streamSource: "youtube",
+                        youtubeVideoId: "abcdefghijk",
+                    },
+                    {
+                        id,
+                        streamSource: "youtube",
+                        youtubeVideoId: "abcdefghijk",
+                    },
+                    { id: "different" },
+                ],
+            },
+        ]);
+        await request(createRuntimeApp())
+            .get("/continue")
+            .set("X-Playback-Device-Id", "receiver-1")
+            .expect(200, "null");
     });
 
     it.each(["vk", "yandex"])(

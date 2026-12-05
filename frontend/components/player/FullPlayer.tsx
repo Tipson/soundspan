@@ -34,6 +34,7 @@ import { cn } from "@/utils/cn";
 import { formatTime, clampTime } from "@/utils/formatTime";
 import { SeekSlider } from "./SeekSlider";
 import { SyncBadge } from "@/components/player/SyncBadge";
+import { ContinuePlaybackButton } from "./ContinuePlaybackButton";
 import { CurrentTrackPreferenceButtons } from "./CurrentTrackPreferenceButtons";
 import { buildPreferenceMetadata } from "@/hooks/useTrackPreference";
 import { PlaybackQualityBadgeWithStats } from "./PlaybackQualityBadgeWithStats";
@@ -618,6 +619,7 @@ export function FullPlayer() {
                                 />
                             )}
 
+                            <ContinuePlaybackButton compact />
                             <div
                                 ref={volumePopupRef}
                                 className="relative z-[10000] flex items-center justify-center"
