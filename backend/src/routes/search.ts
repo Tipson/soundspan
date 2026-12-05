@@ -87,6 +87,28 @@ function isDiscoverYtMusicCatalogResult(
     );
 }
 
+function isLastFmProRequired(error: unknown): boolean {
+    if (
+        !(error instanceof Error) ||
+        error.name !== "LastFmRequestError" ||
+        !("response" in error)
+    ) {
+        return false;
+    }
+
+    const response = error.response;
+    const data =
+        response && typeof response === "object" && "data" in response
+            ? response.data
+            : undefined;
+    return (
+        data !== null &&
+        typeof data === "object" &&
+        "error" in data &&
+        data.error === 33
+    );
+}
+
 const LONG_FORM_TRACK_SECONDS = 20 * 60;
 const VIDEO_STYLE_TITLE_PATTERN =
     /\b(?:full album|full concert|live\s*stream|official live video)\b/i;
@@ -979,7 +1001,7 @@ router.get("/genres", async (req, res) => {
  *                       type: string
  *                 partialFailure:
  *                   type: boolean
- *                   description: Some external categories failed; successful results remain available and an explicit repeat can fetch the missing categories.
+ *                   description: Some external categories failed. Successful results remain available and an explicit repeat can fetch the missing categories. Last.fm Pro access is optional when YouTube Music completes all requested categories.
  *       401:
  *         description: Not authenticated
  */
@@ -1171,6 +1193,13 @@ router.get("/discover", discoverMusicSearchLimiter, async (req, res) => {
         const settled = await Promise.allSettled(
             keys.map((k) => promiseMap[k]),
         );
+        const youtubeOutcome = settled[keys.indexOf("ytMusicCatalog")];
+        const ytMusicCatalog =
+            youtubeOutcome?.status === "fulfilled" &&
+            isDiscoverYtMusicCatalogResult(youtubeOutcome.value)
+                ? youtubeOutcome.value
+                : undefined;
+        const youtubeComplete = ytMusicCatalog?.failedFilters.length === 0;
         const resolved: Record<string, any[]> = {};
         let externalSearchFailed = configurationDegraded;
         keys.forEach((k, i) => {
@@ -1178,20 +1207,22 @@ router.get("/discover", discoverMusicSearchLimiter, async (req, res) => {
             if (result.status === "fulfilled") {
                 resolved[k] = result.value;
             } else {
+                resolved[k] = [];
+                if (
+                    youtubeComplete &&
+                    (k === "artists" || k === "tracks") &&
+                    isLastFmProRequired(result.reason)
+                ) {
+                    return;
+                }
                 externalSearchFailed = true;
                 logger.error(
                     `[SEARCH DISCOVER] ${k} search failed:`,
                     result.reason,
                 );
-                resolved[k] = [];
             }
         });
 
-        const ytMusicCatalog = isDiscoverYtMusicCatalogResult(
-            resolved.ytMusicCatalog,
-        )
-            ? resolved.ytMusicCatalog
-            : undefined;
         const ytMusicTracks = ytMusicCatalog?.tracks ?? [];
         const ytMusicAlbums = ytMusicCatalog?.albums ?? [];
         const ytMusicArtists = ytMusicCatalog?.artists ?? [];
