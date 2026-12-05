@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import type { ClientRequest, IncomingMessage } from "node:http";
-import { get } from "node:https";
+import { get, type RequestOptions } from "node:https";
 import { Readable } from "node:stream";
 import { loadSefonDraftMp3, sefonTrackPageSchema } from "../trackAudioSefon";
 
@@ -28,6 +28,12 @@ const file = "/api/mp3_download/direct/12345/sample-key/";
 const cdn =
     "https://cdn2.sefon.pro/download/sample-signature/1796546631/639/sample.mp3";
 const signal = new AbortController().signal;
+const request = jest.mocked(
+    get as (
+        options: RequestOptions,
+        listener: (response: IncomingMessage) => void,
+    ) => ClientRequest,
+);
 
 function upstream(
     status: number,
@@ -36,7 +42,7 @@ function upstream(
     length?: number,
     location?: string,
 ) {
-    jest.mocked(get).mockImplementationOnce((_options, listener) => {
+    request.mockImplementationOnce((_options, listener) => {
         if (typeof listener !== "function")
             throw new Error("Missing HTTPS response listener");
         const response = Object.assign(Readable.from([Buffer.from(value)]), {
