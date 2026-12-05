@@ -193,6 +193,13 @@ final class ProtectedMediaFetcher {
             continue;
           }
           if (!const {200, 206, 416}.contains(response.statusCode)) {
+            if (response.statusCode == HttpStatus.notFound) {
+              throw const AppFailure(
+                code: 'http_error',
+                message: 'Эта запись недоступна у источника.',
+                statusCode: HttpStatus.notFound,
+              );
+            }
             if (response.statusCode == 451) {
               throw const AppFailure(
                 code: 'media_restricted',

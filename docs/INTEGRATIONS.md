@@ -342,7 +342,9 @@ No server configuration is needed.
 
 ### Last.fm setup
 
-The server operator must first create a free Last.fm API account (https://www.last.fm/api/account/create) and set two environment values:
+The server operator needs an application key and shared secret. Last.fm requires Pro to [create a new API key](https://www.last.fm/api/account/create) or use catalog reads such as artist and track search. Existing keys can continue to scrobble without Pro. [Last.fm API access policy](https://support.last.fm/t/api-update-pro-will-not-be-required-to-use-scrobbling-methods/121188)
+
+Set these environment values:
 
 ```bash
 LASTFM_API_KEY=your_api_key

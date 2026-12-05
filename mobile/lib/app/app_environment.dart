@@ -5,6 +5,16 @@ import '../core/session/session_authority.dart';
 import '../playback/playback_controller.dart';
 import '../playback/playback_engine.dart';
 
+/// Default sign-in origin for this build, before an account has been saved.
+Uri buildDefaultServerOrigin() => normalizeServerOrigin(
+  Uri.parse(
+    const String.fromEnvironment(
+      'SOUNDSPAN_DEFAULT_SERVER_URL',
+      defaultValue: 'https://music.agentik007.ru',
+    ),
+  ),
+);
+
 /// One admitted owner graph. Every close must synchronously revoke admission
 /// and drain its own work before a replacement scope is constructed.
 abstract interface class AppOwnerScope {

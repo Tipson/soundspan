@@ -26,6 +26,10 @@ Android-модуль `audio_service` закреплён в `android/vendor/audio
 
 ## APK и подпись
 
+Чтобы собрать debug APK с другим адресом сервера для первого входа, из
+`mobile` запустите `flutter build apk --debug --target-platform android-arm64 --dart-define=SOUNDSPAN_DEFAULT_SERVER_URL=https://music-home.lmscloud.ru/`.
+При обновлении приложения ранее сохранённый сервер берётся из настроек аккаунта.
+
 Сценарии с отдельными broker/worker entrypoint запускайте через `flutter drive --driver=test_driver/integration_test.dart --target=integration_test/native_owner_protected_test.dart -d <device>`. `flutter test integration_test/...` создаёт обёртку главной библиотеки, поэтому поиск отдельной точки входа фонового движка по имени может не сработать; это отличается от запуска обычного APK.
 
 `scripts/mobile/build-release.ps1` из корня репозитория выполняет проверку закреплённого окружения и чистого коммита, общий `verify-mobile.ps1`, release-сборку и проверку APK. Полный набор тестов выполняется один раз. Скрипт настроен на локальные пути владельца; параметры описаны в его `param`-блоке. `verify-apk.ps1` отдельно проверяет подпись, manifest, разрешения и библиотеки трёх Android ABI. Подпись, успешная установка и проверка воспроизведения на физическом телефоне — отдельные результаты.
