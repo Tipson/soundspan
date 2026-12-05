@@ -86,6 +86,49 @@ describe("MusicBrainz metadata identity", () => {
         ).toBeNull();
     });
 
+    it("requires a guest moved out of a title to appear in the recording credits", () => {
+        expect(
+            parseRecordingIdentityFromMetadataSearch(
+                {
+                    count: 1,
+                    recordings: [
+                        {
+                            ...lambada,
+                            "artist-credit": [{ name: "T-Fest Скриптонит" }],
+                        },
+                    ],
+                },
+                {
+                    title: "Ламбада (feat. Скриптонит)",
+                    artist: "T-Fest",
+                    duration: 199,
+                },
+            ),
+        ).toBeNull();
+    });
+
+    it("keeps explicit lead and guest groups distinct when both titles name guests", () => {
+        expect(
+            parseRecordingIdentityFromMetadataSearch(
+                {
+                    count: 1,
+                    recordings: [
+                        {
+                            ...lambada,
+                            title: "Ламбада (feat. Гость)",
+                            "artist-credit": [{ name: "T-Fest Скриптонит" }],
+                        },
+                    ],
+                },
+                {
+                    title: "Ламбада (feat. Скриптонит & Гость)",
+                    artist: "T-Fest",
+                    duration: 199,
+                },
+            ),
+        ).toBeNull();
+    });
+
     it.each([
         { title: "Мой", candidate: { title: "Мои" }, count: 1 },
         {
