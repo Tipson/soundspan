@@ -21,6 +21,7 @@
 
 ## Unreleased
 
+- Pin `filelock` 4.3.3 in the Vibe provider and AIO runtime dependency locks.
 - Allow private Audius preview for one Soundspan account and play its tracks through a dedicated outbound proxy when configured.
 - Keep lyrics for distinct songs with non-Latin titles separate. Check the title, artist and known duration before using lyrics from LRCLIB.
 - Follow the active line in Android lyrics, pause following while listeners browse, and let them return to the current line or tap a line to seek.
