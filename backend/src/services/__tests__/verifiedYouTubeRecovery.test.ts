@@ -1,3 +1,4 @@
+import type { VerifiedStreamRecovery } from "../musicSources/fallback";
 import type { RecordingRequest } from "../musicSources/types";
 
 const mockFindMappings = jest.fn();
@@ -120,10 +121,21 @@ function seedAliases(...aliases: Mapping[]) {
 
 describe("verified YouTube recovery", () => {
     const readRecording = jest.fn<Promise<RecordingRequest | null>, [string]>();
-    const recover = (signal = new AbortController().signal, id = videoId) =>
-        Array.fromAsync(
-            resolveVerifiedYouTubeRecovery(userId, id, signal, readRecording),
-        );
+    async function recover(
+        signal = new AbortController().signal,
+        id = videoId,
+    ) {
+        const recoveries: VerifiedStreamRecovery[] = [];
+        for await (const recovery of resolveVerifiedYouTubeRecovery(
+            userId,
+            id,
+            signal,
+            readRecording,
+        )) {
+            recoveries.push(recovery);
+        }
+        return recoveries;
+    }
 
     beforeEach(() => {
         jest.resetAllMocks();
@@ -217,7 +229,7 @@ describe("verified YouTube recovery", () => {
     });
 
     it.each(["no lease", "lookup failed"])(
-        "keeps checking native bindings when the first exact provider has %s",
+        "keeps checking native bindings if the first exact provider cannot stream (%s)",
         async (result) => {
             const signal = new AbortController().signal;
             const vkId = "-12345_67890";
