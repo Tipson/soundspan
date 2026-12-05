@@ -53,7 +53,7 @@ describe("YT Music unavailable recovery", () => {
         jest.clearAllMocks();
     });
 
-    it.each([404, 451] as const)(
+    it.each([451] as const)(
         "replaces an original %s only after a playable alternate was found",
         async (status) => {
             const deps = makeDependencies();
@@ -100,6 +100,17 @@ describe("YT Music unavailable recovery", () => {
             });
         },
     );
+
+    it("does not search or rewrite a playlist after a confirmed 404", async () => {
+        const deps = makeDependencies();
+        deps.getStreamInfo.mockRejectedValueOnce(makeUnavailable(404));
+        const service = createYtMusicUnavailableRecoveryService(deps);
+        await expect(
+            service.recover("user-1", baseInput),
+        ).resolves.toMatchObject({ status: "no_candidate", persisted: false });
+        expect(deps.findPlayableAlternate).not.toHaveBeenCalled();
+        expect(deps.persistPlaylistReplacement).not.toHaveBeenCalled();
+    });
 
     it("keeps the existing player fallback when no validated candidate exists", async () => {
         const deps = makeDependencies();

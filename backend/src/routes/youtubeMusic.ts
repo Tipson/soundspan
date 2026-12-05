@@ -1085,6 +1085,11 @@ router.get(
  *         schema:
  *           type: string
  *         description: Requested stream quality (e.g. high, low)
+ *       - in: query
+ *         name: playbackSession
+ *         schema:
+ *           type: string
+ *         description: Pins the original or verified fallback audio for this playback attempt
  *     responses:
  *       200:
  *         description: Audio stream bytes piped from the YouTube Music sidecar
@@ -1101,8 +1106,26 @@ router.get(
  *         description: YouTube Music integration is not enabled
  *       404:
  *         description: Stream not found
+ *       429:
+ *         description: YouTube Music rate limit reached
+ *         headers:
+ *           Retry-After:
+ *             description: Delay in seconds, when supplied by the sidecar
+ *             schema:
+ *               type: integer
+ *               minimum: 0
+ *               maximum: 900
  *       451:
  *         description: Content is age-restricted and cannot be streamed
+ *       503:
+ *         description: YouTube Music streaming is temporarily unavailable
+ *         headers:
+ *           Retry-After:
+ *             description: Delay in seconds, when supplied by the sidecar
+ *             schema:
+ *               type: integer
+ *               minimum: 0
+ *               maximum: 900
  */
 router.get(
     "/stream/:videoId",
@@ -1123,20 +1146,27 @@ router.get(
                 req,
                 res,
                 (signal) =>
-                    acquireWithMusicSourceFallback(req, res, signal, (signal) =>
-                        ytMusicService.getStreamProxy(
-                            "__public__",
-                            videoId,
-                            quality,
-                            rangeHeader,
-                            {
-                                signal,
-                                purpose:
-                                    req.query.purpose === "preload"
-                                        ? "preload"
-                                        : "interactive",
-                            },
-                        ),
+                    acquireWithMusicSourceFallback(
+                        req,
+                        res,
+                        signal,
+                        (signal, verifiedVideoId, timeoutMs) =>
+                            ytMusicService.getStreamProxy(
+                                "__public__",
+                                verifiedVideoId ?? videoId,
+                                quality,
+                                rangeHeader,
+                                {
+                                    signal,
+                                    ...(timeoutMs === undefined
+                                        ? {}
+                                        : { timeoutMs }),
+                                    purpose:
+                                        req.query.purpose === "preload"
+                                            ? "preload"
+                                            : "interactive",
+                                },
+                            ),
                     ),
             );
             if (!proxyRes) return;
@@ -1586,6 +1616,11 @@ router.get(
  *         name: quality
  *         schema:
  *           type: string
+ *       - in: query
+ *         name: playbackSession
+ *         schema:
+ *           type: string
+ *         description: Pins the original or verified fallback audio for this playback attempt
  *     responses:
  *       200:
  *         description: Audio stream bytes
@@ -1595,6 +1630,24 @@ router.get(
  *         description: Not authenticated
  *       403:
  *         description: YouTube Music integration is not enabled
+ *       429:
+ *         description: YouTube Music rate limit reached
+ *         headers:
+ *           Retry-After:
+ *             description: Delay in seconds, when supplied by the sidecar
+ *             schema:
+ *               type: integer
+ *               minimum: 0
+ *               maximum: 900
+ *       503:
+ *         description: YouTube Music streaming is temporarily unavailable
+ *         headers:
+ *           Retry-After:
+ *             description: Delay in seconds, when supplied by the sidecar
+ *             schema:
+ *               type: integer
+ *               minimum: 0
+ *               maximum: 900
  */
 router.get(
     "/stream-public/:videoId",
@@ -1613,20 +1666,27 @@ router.get(
                 req,
                 res,
                 (signal) =>
-                    acquireWithMusicSourceFallback(req, res, signal, (signal) =>
-                        ytMusicService.getStreamProxy(
-                            "__public__",
-                            videoId,
-                            quality,
-                            rangeHeader,
-                            {
-                                signal,
-                                purpose:
-                                    req.query.purpose === "preload"
-                                        ? "preload"
-                                        : "interactive",
-                            },
-                        ),
+                    acquireWithMusicSourceFallback(
+                        req,
+                        res,
+                        signal,
+                        (signal, verifiedVideoId, timeoutMs) =>
+                            ytMusicService.getStreamProxy(
+                                "__public__",
+                                verifiedVideoId ?? videoId,
+                                quality,
+                                rangeHeader,
+                                {
+                                    signal,
+                                    ...(timeoutMs === undefined
+                                        ? {}
+                                        : { timeoutMs }),
+                                    purpose:
+                                        req.query.purpose === "preload"
+                                            ? "preload"
+                                            : "interactive",
+                                },
+                            ),
                     ),
             );
             if (!proxyRes) return;

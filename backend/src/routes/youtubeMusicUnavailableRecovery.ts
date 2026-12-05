@@ -69,7 +69,8 @@ const router = Router();
  * @openapi
  * /api/ytmusic/recover-unavailable:
  *   post:
- *     summary: Replace an unavailable YouTube Music identity with a validated exact candidate
+ *     summary: Resolve restricted or unavailable YouTube Music playback
+ *     description: Confirmed missing streams use verified recovery on the original playback route.
  *     tags: [YouTube Music]
  *     responses:
  *       200:

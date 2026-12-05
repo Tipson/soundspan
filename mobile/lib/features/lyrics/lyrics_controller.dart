@@ -183,12 +183,14 @@ class LyricsController extends ExtrasController {
   late final StreamSubscription<QueueSnapshot> _updates;
   QueueSnapshot? _selection;
   LyricsDocument? _document;
+  List<LyricsLine> _lines = const [];
   LyricsDocument? get document => isCurrent ? _document : null;
+  List<LyricsLine> get lines => isCurrent ? _lines : const [];
   Track? get track => isCurrent ? _selection?.currentEntry?.track : null;
   Duration get position =>
       isCurrent ? playback.snapshot.position : Duration.zero;
   int get activeLine {
-    final lines = document?.lines ?? [];
+    final lines = this.lines, position = this.position;
     var active = -1;
     for (var i = 0; i < lines.length; i++) {
       if (lines[i].position > position) break;
@@ -210,6 +212,7 @@ class LyricsController extends ExtrasController {
     cancel();
     _selection = state;
     _document = null;
+    _lines = const [];
     if (!isCurrent ||
         state.fence != repository.fence ||
         state.currentEntry == null) {
@@ -220,7 +223,10 @@ class LyricsController extends ExtrasController {
       final doc = await (repository as LyricsRepository).get(
         state.currentEntry!.track,
       );
-      if (current(value)) _document = doc;
+      if (current(value)) {
+        _document = doc;
+        _lines = doc.lines;
+      }
     });
   }
 
@@ -238,10 +244,9 @@ class LyricsController extends ExtrasController {
     await work((value) async {
       await guard(value);
       if (!matches() ||
-          !(document?.lines.any(
-                (l) => l.position == line.position && l.text == line.text,
-              ) ??
-              false)) {
+          !lines.any(
+            (l) => l.position == line.position && l.text == line.text,
+          )) {
         throw collectionStaleSession;
       }
       final duration = playback.snapshot.duration;
