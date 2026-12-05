@@ -32,10 +32,22 @@ GlobalRegistrator.register();
 
 // Any api method resolves to null so mount-time playback-state hydration is a
 // no-op. The audio contexts and the storage-migration module stay REAL.
-const apiStub = new Proxy({}, { get: () => async () => null }) as Record<
-    string,
-    unknown
->;
+const savedSnapshots: Array<{ trackId: string; currentTime: number }> = [];
+const apiStub = new Proxy(
+    {},
+    {
+        get: (_, key) =>
+            key === "savePlaybackState"
+                ? async (snapshot: {
+                      trackId: string;
+                      currentTime: number;
+                  }) => {
+                      savedSnapshots.push(snapshot);
+                      return null;
+                  }
+                : async () => null,
+    },
+) as Record<string, unknown>;
 mock.module("@/lib/api", { namedExports: { api: apiStub } });
 
 after(() => {
@@ -44,6 +56,73 @@ after(() => {
     } catch {
         // best-effort teardown
     }
+});
+
+test("hiding the browser saves the current track and full-precision position for another device", async (t) => {
+    localStorage.clear();
+    const { createRoot } = await import("react-dom/client");
+    const { AudioStateProvider, useAudioState } =
+        await import("../../lib/audio-state-context");
+    const { AudioPlaybackProvider, usePlaybackStatus } =
+        await import("../../lib/audio-playback-context");
+    const stateRef = {
+        current: null as ReturnType<typeof useAudioState> | null,
+    };
+    const playbackRef = {
+        current: null as ReturnType<typeof usePlaybackStatus> | null,
+    };
+    const Probe = () => {
+        stateRef.current = useAudioState();
+        playbackRef.current = usePlaybackStatus();
+        return null;
+    };
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    t.after(async () => {
+        await React.act(async () => root.unmount());
+        host.remove();
+    });
+    await React.act(async () => {
+        root.render(
+            React.createElement(
+                AudioStateProvider,
+                null,
+                React.createElement(
+                    AudioPlaybackProvider,
+                    null,
+                    React.createElement(Probe),
+                ),
+            ),
+        );
+    });
+    const track = {
+        id: "continue-track",
+        title: "Track",
+        artist: { name: "Artist" },
+        album: { title: "Album" },
+        duration: 180,
+    };
+    await React.act(async () => {
+        const state = stateRef.current!;
+        state.setQueue([track]);
+        state.setCurrentIndex(0);
+        state.setCurrentTrack(track);
+        state.setPlaybackType("track");
+    });
+    await React.act(async () => playbackRef.current!.setIsPlaying(true));
+    await React.act(async () => {
+        playbackRef.current!.setCurrentTimeFromEngine(49.125, track.id);
+        playbackRef.current!.setCurrentTimeFromEngine(49.4375, track.id);
+    });
+    const previousCount = savedSnapshots.length;
+    t.mock.getter(document, "visibilityState", () => "hidden");
+    await React.act(async () =>
+        document.dispatchEvent(new Event("visibilitychange")),
+    );
+    assert.equal(savedSnapshots.length, previousCount + 1);
+    assert.equal(savedSnapshots.at(-1)?.trackId, track.id);
+    assert.equal(savedSnapshots.at(-1)?.currentTime, 49.4375);
 });
 
 test("localStorage resume snapshot stores the full-precision engine clock, not the quantized published value", async (t) => {

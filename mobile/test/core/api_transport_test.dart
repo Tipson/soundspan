@@ -24,6 +24,53 @@ import 'package:soundspan/playback/play_create_protocol.dart';
 import 'package:soundspan/playback/playback_event_models.dart';
 
 void main() {
+  test(
+    'playback device ID is emitted only for owner playback state on TLS',
+    () async {
+      const id = 'android-abcdefghijklmnopqrstuvwxyz012345';
+      final sent = <String?>[];
+      final source = await FakeTlsServer.start((request) async {
+        sent.add(request.headers.value('X-Playback-Device-Id'));
+        await utf8.decoder.bind(request).join();
+        request.response.headers.contentType = ContentType.json;
+        request.response.write('null');
+        await request.response.close();
+      });
+      final authority = await mediaAuthority(source.origin);
+      final client = DartJsonHttpClient(securityContext: source.clientContext);
+      final transport = DartApiTransport(client: client, authority: authority);
+      try {
+        for (final (method, path, deviceId) in [
+          (ApiMethod.get, '/api/playback-state/continue', id),
+          (ApiMethod.post, '/api/playback-state', id),
+          (ApiMethod.get, '/api/libraries', null),
+        ]) {
+          await transport.send(
+            ApiRequest(
+              origin: source.origin,
+              method: method,
+              path: path,
+              playbackDeviceId: deviceId,
+            ),
+          );
+        }
+        expect(sent, [id, id, null]);
+        expect(
+          () => ApiRequest(
+            origin: source.origin,
+            method: ApiMethod.get,
+            path: '/api/libraries',
+            playbackDeviceId: id,
+          ),
+          throwsA(isA<AppFailure>()),
+        );
+      } finally {
+        await client.close();
+        await source.close();
+      }
+    },
+  );
+
   test('TLS peer accepts a create then destroys ACK; restart replays one receipt and durable final', () async {
     var now = 1700000000000;
     var elapsed = Duration.zero;
