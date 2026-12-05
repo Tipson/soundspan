@@ -21,6 +21,7 @@
 
 ## Unreleased
 
+- Keep lyrics for distinct songs with non-Latin titles separate, and check the track and artist before using lyrics from LRCLIB.
 - Follow the active line in Android lyrics, pause following while listeners browse, and let them return to the current line or tap a line to seek.
 - Treat a complete YouTube Music discovery response as successful when the optional Last.fm catalog requires Pro. Keep partial-search warnings for provider outages and timeouts.
 - Keep YouTube Music playback on the same queue item when a published or verified version can replace a missing stream. Rank recently unavailable recordings below other catalog results.

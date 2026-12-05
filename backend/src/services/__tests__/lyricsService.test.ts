@@ -120,11 +120,151 @@ describe("lyrics service", () => {
             synced: false,
         });
         expect(mockRedisClient.get).toHaveBeenCalledWith(
-            "lyrics:external:artist name:song live:album 1:123",
+            'lyrics:external:v2:["artist! name","song (live)","album #1",123]',
         );
         expect(mockPrisma.trackLyrics.upsert).not.toHaveBeenCalled();
         expect(mockRedisClient.setEx).not.toHaveBeenCalled();
         expect(mockAxiosGet).not.toHaveBeenCalled();
+    });
+
+    it.each(["empty", "hit", "miss"])(
+        "isolates Cyrillic recordings with equal duration (legacy cache: %s)",
+        async (legacyCache) => {
+            const redis = new Map<string, string>();
+            if (legacyCache !== "empty") {
+                redis.set(
+                    "lyrics:external::::197",
+                    JSON.stringify({
+                        plainLyrics:
+                            legacyCache === "hit" ? "Wrong cached lyric" : null,
+                        syncedLyrics: null,
+                        source: legacyCache === "hit" ? "lrclib" : "none",
+                        synced: false,
+                    }),
+                );
+            }
+            mockRedisClient.get.mockImplementation(
+                async (key: string) => redis.get(key) ?? null,
+            );
+            mockRedisClient.setEx.mockImplementation(
+                async (key: string, _ttl: number, value: string) => {
+                    redis.set(key, value);
+                    return "OK";
+                },
+            );
+            mockAxiosGet.mockImplementation(async (_url, config) => ({
+                data: {
+                    artistName: config?.params.artist_name,
+                    trackName: config?.params.track_name,
+                    duration: 197,
+                    plainLyrics: `Text for ${config?.params.track_name}`,
+                },
+            }));
+
+            const first = {
+                artistName: "Пошлая Молли",
+                trackName: "Буду твоим пёсиком",
+                albumName: "Грустная девчонка с глазами как у собаки",
+                duration: 197,
+            };
+            const second = {
+                artistName: "Смысловые Галлюцинации",
+                trackName: "Вечно молодой",
+                albumName: "Трудных времён песни",
+                duration: 197,
+            };
+
+            await expect(getLyrics("yt:first", first)).resolves.toMatchObject({
+                plainLyrics: `Text for ${first.trackName}`,
+            });
+            await expect(getLyrics("yt:second", second)).resolves.toMatchObject({
+                plainLyrics: `Text for ${second.trackName}`,
+            });
+            await expect(getLyrics("yt:first", first)).resolves.toMatchObject({
+                plainLyrics: `Text for ${first.trackName}`,
+            });
+            expect(mockAxiosGet).toHaveBeenCalledTimes(2);
+        },
+    );
+
+    it("discards a mismatched exact lookup and accepts an exact title with ё or е from search", async () => {
+        const context = {
+            artistName: "Пошлая Молли",
+            trackName: "Буду твоим пёсиком",
+            duration: 197,
+        };
+        mockAxiosGet.mockImplementation(async (url: string) => ({
+            data: url.endsWith("/get")
+                ? {
+                      artistName: "Смысловые Галлюцинации",
+                      trackName: "Вечно молодой",
+                      plainLyrics: "Wrong exact lyric",
+                  }
+                : [
+                      {
+                          artistName: context.artistName,
+                          trackName: "Буду твоим песиком",
+                          plainLyrics: "Correct lyric",
+                      },
+                  ],
+        }));
+
+        await expect(getLyrics("yt:exact", context)).resolves.toMatchObject({
+            source: "lrclib",
+            plainLyrics: "Correct lyric",
+        });
+    });
+
+    it("revalidates legacy database lyrics once and returns the verified cache under the public source name", async () => {
+        mockPrisma.trackLyrics.findUnique.mockResolvedValueOnce({
+            source: "lrclib",
+            plainLyrics: "Wrong legacy database lyric",
+            syncedLyrics: null,
+        });
+        mockPrisma.track.findUnique.mockResolvedValue({
+            title: "Local Song",
+            album: { title: "Local Album", artist: { name: "Local Artist" } },
+        });
+        mockAxiosGet.mockResolvedValue({
+            data: [
+                {
+                    artistName: "Local Artist",
+                    trackName: "Local Song",
+                    plainLyrics: "Verified lyric",
+                },
+            ],
+        });
+        mockPrisma.trackLyrics.upsert.mockImplementation(async ({ update }) => {
+            mockPrisma.trackLyrics.findUnique.mockResolvedValue(update);
+            return {};
+        });
+
+        const result = await getLyrics("local-song");
+        expect(result).toMatchObject({
+            source: "lrclib",
+            plainLyrics: "Verified lyric",
+        });
+        await expect(getLyrics("local-song")).resolves.toEqual(result);
+        expect(mockAxiosGet).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not replace legacy database lyrics with a permanent miss when revalidation fails", async () => {
+        mockPrisma.trackLyrics.findUnique.mockResolvedValue({
+            source: "lrclib",
+            plainLyrics: "Wrong legacy database lyric",
+            syncedLyrics: null,
+        });
+        mockPrisma.track.findUnique.mockResolvedValue({
+            title: "Local Song",
+            album: { title: "Local Album", artist: { name: "Local Artist" } },
+        });
+        mockAxiosGet.mockRejectedValueOnce(buildAxiosError(503));
+
+        await expect(getLyrics("local-retry")).resolves.toMatchObject({
+            source: "none",
+            plainLyrics: null,
+        });
+        expect(mockPrisma.trackLyrics.upsert).not.toHaveBeenCalled();
     });
 
     it("extracts embedded synchronized lyrics and caches them", async () => {
@@ -246,6 +386,8 @@ describe("lyrics service", () => {
             if (url.endsWith("/get")) {
                 return {
                     data: {
+                        artistName: "Fallback Artist",
+                        trackName: "Fallback Song",
                         syncedLyrics: "[00:00.00] Fallback line",
                         plainLyrics: "Fallback line",
                     },
@@ -267,13 +409,13 @@ describe("lyrics service", () => {
             update: {
                 syncedLyrics: "[00:00.00] Fallback line",
                 plainLyrics: "Fallback line",
-                source: "lrclib",
+                source: "lrclib:v2",
             },
             create: {
                 trackId: "track-embedded-fallback",
                 syncedLyrics: "[00:00.00] Fallback line",
                 plainLyrics: "Fallback line",
-                source: "lrclib",
+                source: "lrclib:v2",
             },
         });
         const getCall = mockAxiosGet.mock.calls.find(([url]) =>
@@ -298,6 +440,8 @@ describe("lyrics service", () => {
             if (url.endsWith("/get")) {
                 return {
                     data: {
+                        artistName: "Network Artist",
+                        trackName: "Network Song",
                         syncedLyrics: "[00:00.00] API line",
                         plainLyrics: "API line",
                     },
@@ -319,13 +463,13 @@ describe("lyrics service", () => {
             update: {
                 syncedLyrics: "[00:00.00] API line",
                 plainLyrics: "API line",
-                source: "lrclib",
+                source: "lrclib:v2",
             },
             create: {
                 trackId: "track-lrclib-get",
                 syncedLyrics: "[00:00.00] API line",
                 plainLyrics: "API line",
-                source: "lrclib",
+                source: "lrclib:v2",
             },
         });
 
@@ -357,7 +501,7 @@ describe("lyrics service", () => {
             duration: 200.4,
         };
         const missCacheKey =
-            "lyrics:external:missing artist:missing track:missing album:200";
+            'lyrics:external:v2:["missing artist","missing track","missing album",200]';
         const missPayload = JSON.stringify({
             syncedLyrics: null,
             plainLyrics: null,
@@ -461,13 +605,13 @@ describe("lyrics service", () => {
             update: {
                 syncedLyrics: null,
                 plainLyrics: "Fallback plain lyrics",
-                source: "lrclib",
+                source: "lrclib:v2",
             },
             create: {
                 trackId: "track-lrclib-search",
                 syncedLyrics: null,
                 plainLyrics: "Fallback plain lyrics",
-                source: "lrclib",
+                source: "lrclib:v2",
             },
         });
 
@@ -1131,13 +1275,13 @@ describe("lyrics service", () => {
             update: {
                 syncedLyrics: null,
                 plainLyrics: "Recovered lyric",
-                source: "lrclib",
+                source: "lrclib:v2",
             },
             create: {
                 trackId: "track-embedded-empty",
                 syncedLyrics: null,
                 plainLyrics: "Recovered lyric",
-                source: "lrclib",
+                source: "lrclib:v2",
             },
         });
     });
@@ -1186,7 +1330,7 @@ describe("lyrics service", () => {
         );
     });
 
-    it("uses partial LRCLIB search scoring for artist, track, and album matches", async () => {
+    it("returns no lyrics when search provides only partial or missing identities", async () => {
         const lookupContext = {
             artistName: "The Bright",
             trackName: "Lonely",
@@ -1201,11 +1345,23 @@ describe("lyrics service", () => {
                         {
                             id: 501,
                             trackName: "Lonely Again",
-                            artistName: "Bright",
+                            artistName: "The Bright",
                             albumName: "Acoustic Sessions",
                             duration: 0,
                             instrumental: false,
-                            plainLyrics: "Scored lyric",
+                            plainLyrics: "Wrong title",
+                            syncedLyrics: null,
+                        },
+                        {
+                            trackName: "Lonely",
+                            artistName: "Other Artist",
+                            plainLyrics: "Wrong artist",
+                            syncedLyrics: null,
+                        },
+                        {
+                            trackName: "",
+                            artistName: "The Bright",
+                            plainLyrics: "Missing title",
                             syncedLyrics: null,
                         },
                     ],
@@ -1221,8 +1377,8 @@ describe("lyrics service", () => {
 
         expect(result).toEqual({
             syncedLyrics: null,
-            plainLyrics: "Scored lyric",
-            source: "lrclib",
+            plainLyrics: null,
+            source: "none",
             synced: false,
         });
         const getCalls = mockAxiosGet.mock.calls.filter(([url]) =>
