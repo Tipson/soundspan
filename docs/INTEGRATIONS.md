@@ -329,6 +329,14 @@ YouTube Music sidecar and FFmpeg to store an MP3 up to 16 MiB in
 before publishing it for listeners. A failed import preserves the
 existing draft and published audio.
 
+For Sefon, paste a `https://sefon.pro/mp3/…` track page into
+**Ссылка на трек в Sefon**. The API server must be able to reach Sefon over
+HTTPS and receive the linked MP3 from the same site or its supported CDN.
+Set `SEFON_HTTPS_PROXY` to route only these requests through a trusted HTTP(S)
+CONNECT proxy. The server checks the MP3
+format, size and duration before staging it. Preview the draft and publish it
+with the same controls used for a YouTube draft.
+
 ## Last.fm and ListenBrainz Scrobbling
 
 Each user can send their soundspan listening history to Last.fm and/or ListenBrainz. Connections are per user, under **Settings** -> **Scrobbling**. Plays from the web app and from connected Subsonic clients both forward.

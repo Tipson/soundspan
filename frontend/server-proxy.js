@@ -14,7 +14,7 @@ const DEFAULT_IMPORT_PREVIEW_PROXY_TIMEOUT_MS = 150000;
 const DEFAULT_MEDIA_STREAM_PROXY_TIMEOUT_MS = 125000;
 const DEFAULT_UNAVAILABLE_RECOVERY_PROXY_TIMEOUT_MS = 90000;
 const TRACK_AUDIO_DRAFT_PATH =
-    /^(?:api\/)?track-audio\/(?:library|youtube|vk|yandex)\/[a-z0-9_-]{1,256}\/draft(?:\/youtube)?$/;
+    /^(?:api\/)?track-audio\/(?:library|youtube|vk|yandex)\/[a-z0-9_-]{1,256}\/draft(?:\/(?:youtube|sefon))?$/;
 const IMPORT_PREVIEW_PATH_PREFIX = "/api/import/preview";
 const UNAVAILABLE_RECOVERY_PATHS = new Set([
     "/api/ytmusic/recover-unavailable",

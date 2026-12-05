@@ -11,6 +11,7 @@ import { musicSourceCatalog } from "../../services/musicSources/runtime";
 import { youtubeDownloadService } from "../../services/youtubeDownload";
 import { ytMusicService } from "../../services/youtubeMusic";
 import { loadYouTubeDraftMp3 } from "../../services/trackAudioYoutube";
+import { loadSefonDraftMp3 } from "../../services/trackAudioSefon";
 import router from "../trackAudio";
 
 jest.mock("../../middleware/auth", () => ({
@@ -70,6 +71,10 @@ jest.mock(
 jest.mock("../../services/musicSources/runtime", () => ({
     musicSourceCatalog: { search: jest.fn() },
 }));
+jest.mock("../../services/trackAudioSefon", () => ({
+    ...jest.requireActual("../../services/trackAudioSefon"),
+    loadSefonDraftMp3: jest.fn(),
+}));
 jest.mock("../../utils/systemSettings", () => ({
     getSystemSettings: jest.fn(),
 }));
@@ -112,6 +117,50 @@ const youtubeDraft = (body: Record<string, unknown> = {}) =>
             expectedDraftId: null,
             ...body,
         });
+const sefonUrl = "https://sefon.pro/mp3/12345-example-track/";
+const sefonDraft = (body: Record<string, unknown> = {}) =>
+    request(app)
+        .post(`${base}/draft/sefon`)
+        .send({ url: sefonUrl, duration: 13, expectedDraftId: null, ...body });
+
+test("only administrators can stage a Sefon track and its preview stays private", async () => {
+    jest.mocked(loadSefonDraftMp3).mockResolvedValue(file);
+    await sefonDraft().expect(401);
+    await sefonDraft().set("x-user", "listener").expect(403);
+    await sefonDraft({ url: "https://example.com/mp3/12345-example-track/" })
+        .set("x-user", "admin")
+        .expect(400);
+    expect(loadSefonDraftMp3).not.toHaveBeenCalled();
+    const staged = await sefonDraft().set("x-user", "admin").expect(201);
+    expect(staged.body).toEqual({
+        draftId: expect.any(String),
+        publishedId: null,
+    });
+    await request(app)
+        .get(base)
+        .set("x-user", "listener")
+        .expect(200, { publishedId: null });
+    await request(app)
+        .get(stream(staged.body.draftId))
+        .set("x-user", "listener")
+        .expect(404);
+    const preview = await request(app)
+        .get(stream(staged.body.draftId))
+        .set("x-user", "admin")
+        .expect(200);
+    expect(preview.body).toEqual(file);
+});
+
+test("a stale Sefon import leaves the existing draft in place without fetching", async () => {
+    jest.mocked(loadSefonDraftMp3).mockClear();
+    const previous = await draft().set("x-user", "admin").expect(201);
+    await sefonDraft().set("x-user", "admin").expect(409);
+    expect(loadSefonDraftMp3).not.toHaveBeenCalled();
+    await request(app)
+        .get(`${base}/manage`)
+        .set("x-user", "admin")
+        .expect(200, previous.body);
+});
 
 beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), "soundspan-track-audio-"));

@@ -793,6 +793,9 @@ config:
     previewUserId: null
     # -- Private HTTP(S) CONNECT URL for Audius only. Use envFrom for credentials.
     httpsProxy: null
+  sefon:
+    # -- Trusted HTTP(S) CONNECT proxy for Sefon imports. Use envFrom for credentials.
+    httpsProxy: null
   # -- Owner-scoped keyed Play admission and accepted receipt recovery.
   playCreation:
     # -- off | replay | cohort; null leaves env absent (application default off).

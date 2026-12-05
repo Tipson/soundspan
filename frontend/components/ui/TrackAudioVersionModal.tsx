@@ -33,6 +33,18 @@ function youtubeImportError(error: unknown) {
     return "Не удалось сохранить запись с YouTube. Повторите попытку или выберите другой результат.";
 }
 
+function sefonImportError(error: unknown) {
+    if (hasApiErrorStatus(error, 400))
+        return "Вставьте HTTPS-ссылку на страницу трека на sefon.pro.";
+    if (hasApiErrorStatus(error, 409))
+        return "Черновик уже изменился. Откройте окно заново и проверьте его.";
+    if (hasApiErrorStatus(error, 422))
+        return "Запись не подошла по формату, размеру или длительности.";
+    if (hasApiErrorStatus(error, 429))
+        return "Подождите, пока закончится подготовка другого черновика, и повторите попытку.";
+    return "Не удалось получить MP3 с Sefon. Проверьте ссылку и повторите попытку.";
+}
+
 /** Manage one alternate recording without changing the selected catalog row. */
 export function TrackAudioVersionModal({
     target,
@@ -47,10 +59,13 @@ export function TrackAudioVersionModal({
     const draftPreview = useRef<HTMLAudioElement>(null);
     const focusNewDraft = useRef(false);
     const fileId = useId();
+    const sefonUrlId = useId();
     const { source, trackId } = target;
     const [versions, setVersions] = useState<TrackAudioVersions | null>(null);
     const [file, setFile] = useState<File | null>(null);
-    const [operation, setOperation] = useState<"youtube" | "save" | null>(null);
+    const [operation, setOperation] = useState<
+        "youtube" | "sefon" | "save" | null
+    >(null);
     const busy = operation !== null;
     const [error, setError] = useState("");
     const [loadRevision, setLoadRevision] = useState(0);
@@ -78,7 +93,7 @@ export function TrackAudioVersionModal({
     async function update(
         operation: (signal: AbortSignal) => Promise<TrackAudioVersions>,
         failure: string | ((error: unknown) => string),
-        options: { onSuccess?(): void; kind?: "youtube" } = {},
+        options: { onSuccess?(): void; kind?: "youtube" | "sefon" } = {},
     ) {
         const current = signal.current?.signal;
         if (!current || current.aborted || saving.current === current) return;
@@ -172,6 +187,56 @@ export function TrackAudioVersionModal({
                                 Сбросить выбор файла
                             </Button>
                         )}
+                    </form>
+                )}
+                {versions && trackDuration > 0 && trackDuration <= 3600 && (
+                    <form
+                        className="space-y-2"
+                        onSubmit={(event) => {
+                            event.preventDefault();
+                            if (file !== null) return;
+                            const form = event.currentTarget;
+                            const url = new FormData(form).get("sefonUrl");
+                            if (typeof url !== "string" || !url.trim()) return;
+                            void update(
+                                (signal) =>
+                                    api.importSefonTrackAudio(
+                                        target,
+                                        {
+                                            url: url.trim(),
+                                            duration: trackDuration,
+                                            expectedDraftId: versions.draftId,
+                                        },
+                                        signal,
+                                    ),
+                                sefonImportError,
+                                {
+                                    kind: "sefon",
+                                    onSuccess: () => {
+                                        form.reset();
+                                        focusNewDraft.current = true;
+                                    },
+                                },
+                            );
+                        }}
+                    >
+                        <label htmlFor={sefonUrlId} className="block">
+                            Ссылка на трек в Sefon
+                        </label>
+                        <input
+                            id={sefonUrlId}
+                            name="sefonUrl"
+                            type="url"
+                            required
+                            maxLength={512}
+                            disabled={busy || file !== null}
+                            className="block w-full min-w-0 rounded-lg border border-line-strong bg-surface px-3 py-2 text-content"
+                        />
+                        <Button type="submit" disabled={busy || file !== null}>
+                            {versions.draftId
+                                ? "Заменить черновик из Sefon"
+                                : "Импортировать из Sefon"}
+                        </Button>
                     </form>
                 )}
                 {versions && (
@@ -284,7 +349,9 @@ export function TrackAudioVersionModal({
                     <p role="status">
                         {operation === "youtube"
                             ? "Готовим черновик из записи YouTube…"
-                            : "Сохраняем изменения…"}
+                            : operation === "sefon"
+                              ? "Получаем запись с Sefon…"
+                              : "Сохраняем изменения…"}
                     </p>
                 )}
                 {!versions && !error && <p role="status">Проверяем версии…</p>}
