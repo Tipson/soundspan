@@ -1,8 +1,13 @@
-import axios from "axios";
+import axios, {
+    type AxiosResponseHeaders,
+    type RawAxiosResponseHeaders,
+} from "axios";
 import { Agent } from "node:https";
+import { Readable } from "node:stream";
 import {
     isAllowedAudiusContentNodeUrl,
     isAllowedAudiusCdnUrl,
+    isAllowedAudiusStreamUrl,
 } from "@soundspan/media-metadata-contract";
 import { config } from "../config";
 import {
@@ -23,6 +28,95 @@ export class AudiusStreamUnavailableError extends Error {
     constructor(readonly status = 422) {
         super("Audius media node is unavailable or unsupported");
     }
+}
+
+const MAX_MEDIA_BYTES = 128 * 1024 * 1024;
+
+function verifiedMediaHeaders(
+    status: number,
+    upstream: AxiosResponseHeaders | RawAxiosResponseHeaders,
+    requestedRange?: string,
+): Record<string, string> | null {
+    const type = String(upstream["content-type"] ?? "");
+    const length = String(upstream["content-length"] ?? "");
+    const count = Number(length);
+    const validSize = (value: string) =>
+        /^\d+$/.test(value) && Number(value) <= MAX_MEDIA_BYTES;
+    if (
+        !/^audio\/[a-z\d.+-]+$/i.test(type) ||
+        !validSize(length) ||
+        count === 0 ||
+        (upstream["content-encoding"] &&
+            upstream["content-encoding"] !== "identity")
+    )
+        return null;
+    const headers: Record<string, string> = {
+        "content-type": type,
+        "content-length": length,
+        "accept-ranges": "bytes",
+    };
+    if (status === 200 && !requestedRange) return headers;
+    if (status !== 206 || !requestedRange) return null;
+    const actual = String(upstream["content-range"] ?? "");
+    const received = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(actual);
+    const requested = /^bytes=(\d*)-(\d*)$/.exec(requestedRange);
+    if (
+        !received ||
+        !requested ||
+        received.slice(1).some((value) => !validSize(value))
+    )
+        return null;
+    const [, start, end, size] = received.map(Number);
+    const first = requested[1]
+        ? Number(requested[1])
+        : Math.max(0, size - Number(requested[2]));
+    const last =
+        requested[1] && requested[2]
+            ? Math.min(size - 1, Number(requested[2]))
+            : size - 1;
+    if (start !== first || end > last || count !== end - start + 1) return null;
+    return { ...headers, "content-range": actual };
+}
+
+/** Fetch only approved terminal media through the Audius proxy, with bounded byte ranges. */
+export async function openAudiusProxyMedia(
+    url: string,
+    range: string | undefined,
+    signal: AbortSignal,
+) {
+    if (!audiusHttpsAgent || !isAllowedAudiusStreamUrl(url))
+        throw new AudiusStreamUnavailableError();
+    const target = await awaitAudiusDeadline(
+        resolveSafeOutboundUrl(url),
+        signal,
+    );
+    if (!target) throw new AudiusStreamUnavailableError();
+    const response = await axios.get<Readable>(target, {
+        timeout: 8000,
+        signal,
+        proxy: false,
+        httpsAgent: audiusHttpsAgent,
+        maxRedirects: 0,
+        responseType: "stream",
+        decompress: false,
+        headers: {
+            Accept: "audio/*",
+            "Accept-Encoding": "identity",
+            ...(range ? { Range: range } : {}),
+        },
+        validateStatus: () => true,
+    });
+    const headers = verifiedMediaHeaders(
+        response.status,
+        response.headers,
+        range,
+    );
+    if (headers)
+        return { status: response.status, headers, body: response.data };
+    response.data.destroy();
+    if (response.status === 416) throw new AudiusStreamUnavailableError(416);
+    if (response.status === 429) throw new AudiusStreamUnavailableError(429);
+    throw new AudiusStreamUnavailableError();
 }
 
 /** Await DNS validation within the caller's shared deadline without retaining abort listeners. */

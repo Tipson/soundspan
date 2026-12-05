@@ -1,12 +1,23 @@
 import type { NextFunction, Request, Response } from "express";
 import express from "express";
 import request from "supertest";
+import { Readable } from "node:stream";
 
 const mockSearch = jest.fn();
 const mockResolveStream = jest.fn();
+const mockAssertStreamable = jest.fn();
+const mockOpenMedia = jest.fn();
 jest.mock("../../services/audius", () => ({
     ...jest.requireActual("../../services/audius"),
-    audiusService: { search: mockSearch, resolveStream: mockResolveStream },
+    audiusService: {
+        search: mockSearch,
+        resolveStream: mockResolveStream,
+        assertStreamable: mockAssertStreamable,
+    },
+}));
+jest.mock("../../services/audiusStream", () => ({
+    ...jest.requireActual("../../services/audiusStream"),
+    openAudiusProxyMedia: mockOpenMedia,
 }));
 jest.mock("../../config", () => ({ config: { features: { audius: false } } }));
 jest.mock("../../middleware/auth", () => ({
@@ -38,7 +49,57 @@ describe("opt-in authenticated Audius API", () => {
     beforeEach(() => {
         jest.resetAllMocks();
         config.features.audius = true;
+        config.audiusHttpsProxy = undefined;
         Object.assign(config.features, { audiusPreviewUserId: undefined });
+    });
+
+    it("proxies only the preview account's public track and preserves its requested range", async () => {
+        config.features.audius = false;
+        Object.assign(config.features, { audiusPreviewUserId: "user-1" });
+        config.audiusHttpsProxy = "http://proxy.test:8080";
+        const path = "/api/audius/tracks/7AlA9/stream";
+        const playback = await request(app)
+            .get("/api/audius/tracks/7AlA9/playback")
+            .set("Authorization", "Bearer private-fixture");
+        expect(playback.body.streamUrl).toBe(path);
+        const denied = await request(app)
+            .get(path)
+            .set("Authorization", "Bearer other-fixture");
+        expect(denied.status).toBe(404);
+        const invalid = await request(app)
+            .get(path)
+            .set("Authorization", "Bearer private-fixture")
+            .set("Range", "bytes=0-1,4-5");
+        expect(invalid.status).toBe(416);
+        expect(mockOpenMedia).not.toHaveBeenCalled();
+        const location = "https://creatornode.audius.co/media";
+        mockResolveStream.mockResolvedValueOnce(location);
+        mockOpenMedia.mockResolvedValueOnce({
+            status: 206,
+            headers: {
+                "content-type": "audio/mpeg",
+                "content-range": "bytes 0-2/9",
+                "content-length": "3",
+            },
+            body: Readable.from([Buffer.from([1, 2, 3])]),
+        });
+        const received = await request(app)
+            .get(path)
+            .set("Authorization", "Bearer private-fixture")
+            .set("Range", "bytes=0-2");
+        expect(received.status).toBe(206);
+        expect(received.headers["content-range"]).toBe("bytes 0-2/9");
+        expect(received.headers["content-length"]).toBe("3");
+        expect(received.headers.location).toBeUndefined();
+        expect(mockResolveStream).toHaveBeenCalledWith(
+            "7AlA9",
+            expect.any(AbortSignal),
+        );
+        expect(mockOpenMedia).toHaveBeenCalledWith(
+            location,
+            "bytes=0-2",
+            expect.any(AbortSignal),
+        );
     });
 
     it("admits only the configured preview account when global access is off", async () => {

@@ -21,7 +21,7 @@
 
 ## Unreleased
 
-- Allow private Audius preview for one Soundspan account and configure a dedicated outbound proxy for Audius resolution.
+- Allow private Audius preview for one Soundspan account and play its tracks through a dedicated outbound proxy when configured.
 - Keep lyrics for distinct songs with non-Latin titles separate. Check the title, artist and known duration before using lyrics from LRCLIB.
 - Follow the active line in Android lyrics, pause following while listeners browse, and let them return to the current line or tap a line to seek.
 - Treat a complete YouTube Music discovery response as successful when the optional Last.fm catalog requires Pro. Keep partial-search warnings for provider outages and timeouts.

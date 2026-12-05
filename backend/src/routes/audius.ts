@@ -1,16 +1,25 @@
 import { Router, type Request, type Response } from "express";
 import rateLimit from "express-rate-limit";
+import { pipeline } from "node:stream/promises";
 import { z } from "zod";
+import { config } from "../config";
 import { requireAuth } from "../middleware/auth";
 import { asyncHandler } from "../middleware/asyncHandler";
 import { audiusService, AudiusError } from "../services/audius";
 import { isAudiusEnabledForUser } from "../services/audiusAccess";
+import {
+    AudiusStreamUnavailableError,
+    openAudiusProxyMedia,
+} from "../services/audiusStream";
+import { validateMusicRange } from "../services/musicSources/transport";
 import { logger } from "../utils/logger";
 import { sendRouteError } from "../utils/routeErrorResponse";
 import { createStreamProxyRequestAbort } from "./streamProxyRequestAbort";
 
 const router = Router();
 const log = logger.child("Audius");
+const MAX_ACTIVE_PROXY_STREAMS = 4;
+let activeProxyStreams = 0;
 const searchSchema = z.object({
     query: z.string().trim().min(1).max(200),
     limit: z
@@ -109,8 +118,8 @@ router.get(
  * @openapi
  * /api/audius/tracks/{id}/playback:
  *   get:
- *     summary: Revalidate full Audius access and resolve a public playback URL
- *     description: Returns JSON, never an authenticated redirect. Use streamUrl without Soundspan credentials. Does not grant download or cross-provider replacement rights.
+ *     summary: Revalidate full Audius access and resolve a playback URL
+ *     description: Returns an approved public media URL or a same-origin path when the Audius proxy is configured. Does not grant download or cross-provider replacement rights.
  *     tags: [Audius]
  *     security:
  *       - bearerAuth: []
@@ -120,7 +129,7 @@ router.get(
  *         required: true
  *         schema: { type: string, pattern: '^[A-Za-z0-9]{3,32}$' }
  *     responses:
- *       200: { description: Audius source and official HTTPS streamUrl }
+ *       200: { description: Audius source and approved playback URL }
  *       400: { description: Invalid track id }
  *       401: { description: Authentication required }
  *       404: { description: Feature disabled or track absent }
@@ -135,14 +144,117 @@ router.get(
         const parsed = idSchema.safeParse(req.params);
         if (!parsed.success)
             return sendRouteError(res, 400, "Invalid Audius track id");
-        return run(req, res, async (signal) => ({
-            source: "audius",
-            streamUrl: await audiusService.resolveStream(
+        const { id } = parsed.data;
+        return run(req, res, async (signal) => {
+            if (config.audiusHttpsProxy) {
+                await audiusService.assertStreamable(id, signal);
+                return {
+                    source: "audius",
+                    trackId: id,
+                    streamUrl: `/api/audius/tracks/${id}/stream`,
+                };
+            }
+            return {
+                source: "audius",
+                trackId: id,
+                streamUrl: await audiusService.resolveStream(id, signal),
+            };
+        });
+    }),
+);
+
+/**
+ * @openapi
+ * /api/audius/tracks/{id}/stream:
+ *   get:
+ *     summary: Stream a public Audius track via the configured proxy
+ *     tags: [Audius]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: string, pattern: '^[A-Za-z0-9]{3,32}$' }
+ *     responses:
+ *       200: { description: Complete audio representation }
+ *       206: { description: Partial audio representation }
+ *       401: { description: Authentication required }
+ *       404: { description: Proxy or preview access disabled }
+ *       416: { description: Invalid or unsatisfiable range }
+ *       422: { description: Full public stream unavailable }
+ *       502: { description: Provider unavailable }
+ *       503: { description: Stream capacity temporarily unavailable }
+ */
+router.get(
+    "/tracks/:id/stream",
+    asyncHandler(async (req, res) => {
+        if (!config.audiusHttpsProxy)
+            return sendRouteError(res, 404, "Audius proxy is not enabled");
+        const parsed = idSchema.safeParse(req.params);
+        if (!parsed.success)
+            return sendRouteError(res, 400, "Invalid Audius track id");
+        const range = req.headers.range;
+        if (range && !validateMusicRange(range))
+            return sendRouteError(res, 416, "Invalid audio range");
+        if (activeProxyStreams >= MAX_ACTIVE_PROXY_STREAMS) {
+            res.setHeader("Retry-After", "5");
+            return sendRouteError(
+                res,
+                503,
+                "Audius playback capacity is temporarily unavailable",
+            );
+        }
+
+        const lifetime = createStreamProxyRequestAbort(req, res);
+        activeProxyStreams += 1;
+        try {
+            if (lifetime.wasClientAborted()) return;
+            const url = await audiusService.resolveStream(
                 parsed.data.id,
-                signal,
-            ),
-            trackId: parsed.data.id,
-        }));
+                lifetime.signal,
+            );
+            const media = await openAudiusProxyMedia(
+                url,
+                range,
+                lifetime.signal,
+            );
+            if (lifetime.wasClientAborted()) {
+                media.body.destroy();
+                return;
+            }
+            res.status(media.status).set(media.headers);
+            if (req.method === "HEAD") {
+                media.body.destroy();
+                return res.end();
+            }
+            await pipeline(media.body, res, { signal: lifetime.signal });
+        } catch (error) {
+            if (lifetime.wasClientAborted() || res.destroyed) return;
+            if (res.headersSent) {
+                res.destroy();
+                return;
+            }
+            if (error instanceof AudiusError)
+                return sendRouteError(res, error.status, error.message);
+            if (error instanceof AudiusStreamUnavailableError) {
+                if (error.status === 429) res.setHeader("Retry-After", "30");
+                return sendRouteError(
+                    res,
+                    error.status === 429 ? 503 : error.status,
+                    error.message,
+                );
+            }
+            log.warn("Audius audio stream failed");
+            return sendRouteError(
+                res,
+                502,
+                "Audius is temporarily unavailable",
+            );
+        } finally {
+            activeProxyStreams -= 1;
+            lifetime.dispose();
+        }
     }),
 );
 

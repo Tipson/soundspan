@@ -210,6 +210,29 @@ test("proxy authentication promotes the media cookie and removes it before forwa
     assert.equal(req.url, "/api/library/cover-art/album?size=320");
 });
 
+test("the media cookie authenticates only the Audius stream read", () => {
+    for (const [method, suffix, allowed] of [
+        ["GET", "stream", true],
+        ["HEAD", "stream", true],
+        ["POST", "stream", false],
+        ["GET", "playback", false],
+    ] as const) {
+        const req = {
+            method,
+            url: `/api/audius/tracks/7AlA9/${suffix}`,
+            headers: {
+                cookie: "theme=dark; soundspan_media_auth=header.payload.signature",
+            } as Record<string, string>,
+        };
+        prepareProxyAuthentication(req);
+        assert.equal(
+            req.headers.authorization,
+            allowed ? "Bearer header.payload.signature" : undefined,
+        );
+        assert.equal(req.headers.cookie, "theme=dark");
+    }
+});
+
 test("proxy authentication keeps legacy query-token media URLs working without forwarding the secret URL", () => {
     const req: {
         url: string;
