@@ -44,7 +44,7 @@ final _launcherShortcuts = Platform.isAndroid
 Future<({NativeAppResources resources, AppComposition composition})>
 _openProcess() async {
   final resources = await NativeAppResources.open(
-    defaultOrigin: Uri.parse('https://music.agentik007.ru'),
+    defaultOrigin: buildDefaultServerOrigin(),
   );
   final native = resources.environment;
   final composition = await AppComposition.create(
