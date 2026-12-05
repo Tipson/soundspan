@@ -343,13 +343,14 @@ class MusicBrainzService {
         const title = input.title.trim();
         const artist = input.artist.trim();
         if (!title || !artist) return null;
-        const duration =
-            typeof input.duration === "number" &&
-            Number.isFinite(input.duration) &&
-            input.duration > 0
-                ? Math.round(input.duration)
-                : undefined;
-        const cacheKey = `mb:identity:v1:${artist}:${title}:${duration ?? "unknown"}`;
+        const { duration } = input;
+        if (
+            typeof duration !== "number" ||
+            !Number.isFinite(duration) ||
+            duration <= 0
+        )
+            return null;
+        const cacheKey = `mb:identity:v2:${JSON.stringify([artist, title, duration])}`;
         const identity = await this.cachedRequest(
             cacheKey,
             async () => {
