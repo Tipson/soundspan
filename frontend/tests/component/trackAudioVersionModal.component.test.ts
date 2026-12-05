@@ -6,6 +6,7 @@ import type { TrackAudioTarget } from "../../lib/audio/trackAudioVersions";
 import type {
     TrackAudioCandidateQuery,
     TrackAudioCandidates,
+    TrackAudioVersions,
 } from "../../lib/api/media";
 
 GlobalRegistrator.register();
@@ -24,7 +25,22 @@ const searchCandidates = mock.fn(
     ): Promise<TrackAudioCandidates> =>
         Promise.resolve({ candidates: [], unavailable: [] }),
 );
-beforeEach(() => searchCandidates.mock.resetCalls());
+const importCandidate = mock.fn(
+    (
+        _target: TrackAudioTarget,
+        _input: {
+            videoId: string;
+            duration: number;
+            expectedDraftId: string | null;
+        },
+        _signal: AbortSignal,
+    ): Promise<TrackAudioVersions> =>
+        Promise.resolve({ draftId: second, publishedId: null }),
+);
+beforeEach(() => {
+    searchCandidates.mock.resetCalls();
+    importCandidate.mock.resetCalls();
+});
 
 mock.module("@/lib/api", {
     namedExports: {
@@ -34,6 +50,7 @@ mock.module("@/lib/api", {
                 publishedId: null,
             }),
             searchTrackAudioCandidates: searchCandidates,
+            importYouTubeTrackAudio: importCandidate,
             uploadTrackAudio: async (_target: TrackAudioTarget, file: File) => {
                 uploads.push(file);
                 return { draftId: second, publishedId: null };
@@ -255,9 +272,133 @@ test("candidate search runs only on request and keeps partial results separate f
         ],
     );
     assert.equal(section.querySelector("a")?.rel, "noreferrer");
+    assert.deepEqual(
+        Array.from(
+            section.querySelectorAll("li button"),
+            (button) => button.textContent,
+        ),
+        ["Заменить черновик"],
+    );
+    assert.equal(importCandidate.mock.callCount(), 0);
     assert.equal(uploads.length, uploadCount);
     assert.equal(publications.length, publishCount);
     assert.ok(document.querySelector('[aria-label="Прослушать черновик"]'));
+});
+
+function setYouTubeCandidate() {
+    searchCandidates.mock.mockImplementationOnce(async () => ({
+        candidates: [
+            {
+                source: "youtube",
+                trackId: "a1B2c3D4efG",
+                title: "Возможный оригинал",
+                artist: "Исполнитель",
+                duration: 227,
+                hint: "uncensored_title",
+                uploadDate: null,
+            },
+        ],
+        unavailable: [],
+    }));
+}
+
+function buttonByText(label: string, within: ParentNode = document) {
+    const button = Array.from(within.querySelectorAll("button")).find(
+        (element) => element.textContent === label,
+    );
+    assert.ok(button, label);
+    return button;
+}
+
+test("YouTube import stages the selected result and only publishes via the draft action", async (t) => {
+    setYouTubeCandidate();
+    const receipt = Promise.withResolvers<TrackAudioVersions>();
+    importCandidate.mock.mockImplementationOnce(() => receipt.promise);
+    const { search, section } = await mountCandidateSearch(t);
+    const publishCount = publications.length;
+    await React.act(async () => search.click());
+    const useCandidate = buttonByText("Заменить черновик", section);
+    const input =
+        document.querySelector<HTMLInputElement>('input[type="file"]');
+    assert.ok(input);
+    const local = new File(["sample"], "local.mp3", { type: "audio/mpeg" });
+    await React.act(async () => {
+        Object.defineProperty(input, "files", {
+            configurable: true,
+            value: [local],
+        });
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    assert.equal(useCandidate.disabled, true);
+    await React.act(async () => useCandidate.click());
+    assert.equal(importCandidate.mock.callCount(), 0);
+    await React.act(async () => buttonByText("Сбросить выбор файла").click());
+    assert.equal(useCandidate.disabled, false);
+    await React.act(async () => useCandidate.click());
+    assert.deepEqual(importCandidate.mock.calls[0]?.arguments.slice(0, 2), [
+        searchTarget,
+        { videoId: "a1B2c3D4efG", duration: 225, expectedDraftId: first },
+    ]);
+    assert.equal(input.disabled, true);
+    assert.equal(useCandidate.disabled, true);
+    assert.equal(buttonByText("Опубликовать для всех").disabled, true);
+    assert.match(
+        document.querySelector('[role="status"]')?.textContent ?? "",
+        /YouTube/,
+    );
+
+    await React.act(async () =>
+        receipt.resolve({ draftId: second, publishedId: null }),
+    );
+    assert.equal(publications.length, publishCount);
+    const preview = document.querySelector(
+        '[aria-label="Прослушать черновик"]',
+    );
+    assert.equal(
+        preview?.getAttribute("src"),
+        `/api/track-audio/versions/${second}/stream`,
+    );
+    assert.equal(document.activeElement === preview, true);
+    await React.act(async () => buttonByText("Опубликовать для всех").click());
+    assert.deepEqual(publications.slice(publishCount), [second]);
+});
+
+test("a stale YouTube import keeps the preview and reports that the draft changed", async (t) => {
+    setYouTubeCandidate();
+    importCandidate.mock.mockImplementationOnce(async () => {
+        throw Object.assign(new Error("version_changed"), { status: 409 });
+    });
+    const { search, section } = await mountCandidateSearch(t);
+    await React.act(async () => search.click());
+    await React.act(async () =>
+        buttonByText("Заменить черновик", section).click(),
+    );
+    assert.match(
+        document.querySelector('[role="alert"]')?.textContent ?? "",
+        /Черновик уже изменился/,
+    );
+    assert.equal(
+        document
+            .querySelector('[aria-label="Прослушать черновик"]')
+            ?.getAttribute("src"),
+        `/api/track-audio/versions/${first}/stream`,
+    );
+});
+
+test("closing the dialog aborts an in-flight YouTube import", async (t) => {
+    setYouTubeCandidate();
+    importCandidate.mock.mockImplementationOnce(
+        () => new Promise(() => undefined),
+    );
+    const { close, search, section } = await mountCandidateSearch(t);
+    await React.act(async () => search.click());
+    await React.act(async () =>
+        buttonByText("Заменить черновик", section).click(),
+    );
+    const signal = importCandidate.mock.calls[0]?.arguments[2];
+    assert.equal(signal?.aborted, false);
+    await close();
+    assert.equal(signal?.aborted, true);
 });
 
 test("candidate search reports errors and empty results and aborts on close", async (t) => {

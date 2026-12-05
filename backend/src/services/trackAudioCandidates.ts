@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { getSystemSettings } from "../utils/systemSettings";
+import { fitsTrackAudioDuration } from "./trackAudioDuration";
 import type { trackAudioTargetSchema } from "./trackAudioVersions";
 import { youtubeDownloadService } from "./youtubeDownload";
 import { ytMusicService } from "./youtubeMusic";
@@ -138,15 +139,6 @@ function titleWithArtistCredit(value: string, artist: string) {
     return null;
 }
 
-function fitsDuration(expected: number, actual: number): boolean {
-    return (
-        Number.isFinite(actual) &&
-        actual > 0 &&
-        Math.abs(actual - expected) <=
-            Math.min(5, Math.max(2, expected * 0.015))
-    );
-}
-
 function compareHints(left: SearchEntry, right: SearchEntry, duration: number) {
     return (
         rank[right.hint] - rank[left.hint] ||
@@ -213,7 +205,7 @@ export async function findTrackAudioCandidates(
         if (
             (row.duration === null
                 ? !isVideo
-                : !fitsDuration(target.duration, row.duration)) ||
+                : !fitsTrackAudioDuration(target.duration, row.duration)) ||
             (row.source === target.source && row.trackId === target.trackId)
         )
             return;
@@ -286,7 +278,7 @@ export async function findTrackAudioCandidates(
             );
             if (info.videoId !== candidate.trackId) return;
             if (info.duration > 0) {
-                if (!fitsDuration(target.duration, info.duration)) {
+                if (!fitsTrackAudioDuration(target.duration, info.duration)) {
                     matches.delete(candidate.trackId);
                     return;
                 }

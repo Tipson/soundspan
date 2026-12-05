@@ -332,6 +332,20 @@ test.describe("desktop player", () => {
         await page.route(at(`${TARGET_PATH}/manage`), (route) =>
             route.fulfill({ json: { draftId: null, publishedId: null } }),
         );
+        let imports = 0;
+        await page.route(at(`${TARGET_PATH}/draft/youtube`), async (route) => {
+            imports += 1;
+            expect(route.request().method()).toBe("POST");
+            expect(route.request().postDataJSON()).toEqual({
+                videoId: new URL(CANDIDATE_URL).searchParams.get("v"),
+                duration: TRACKS[0].duration,
+                expectedDraftId: null,
+            });
+            await route.fulfill({
+                status: 201,
+                json: { draftId: VERSION_ID, publishedId: null },
+            });
+        });
         await login(page);
         await page
             .locator('[data-home-made-card="core-mix-a"]')
@@ -370,11 +384,27 @@ test.describe("desktop player", () => {
         const search = dialog.getByRole("button", { name: "Найти оригинал" });
         await search.press("Enter");
         const result = dialog.getByRole("link", { name: /^Открыть в YouTube/ });
+        const save = dialog.getByRole("button", {
+            name: "Сохранить как черновик",
+        });
         await expect(result).toBeVisible();
         await expect(search).toBeFocused();
         await page.keyboard.press("Tab");
+        await expect(save).toBeFocused();
+        await page.keyboard.press("Tab");
         await expect(result).toBeFocused();
         expect(candidateRequests()).toBe(1);
+        expect(imports).toBe(0);
+        await page.keyboard.press("Shift+Tab");
+        await expect(save).toBeFocused();
+        await page.keyboard.press("Enter");
+        const preview = dialog.getByLabel("Прослушать черновик");
+        await expect(preview).toHaveAttribute("src", VERSION_PATH);
+        await expect(preview).toBeFocused();
+        await expect(
+            dialog.getByLabel("Прослушать опубликованную версию"),
+        ).toHaveCount(0);
+        expect(imports).toBe(1);
         await dialog
             .getByRole("button", { name: "Закрыть", exact: true })
             .click();

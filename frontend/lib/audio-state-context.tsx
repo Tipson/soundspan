@@ -252,8 +252,13 @@ interface AudioStateContextType {
     playbackType: "track" | "audiobook" | "podcast" | null;
     /** Committed solo track starts; queue remaps and recovery preserve this value. */
     localTrackPlaybackOccurrence: number;
+    /** A one-shot start offset for the track selected in the current occurrence. */
+    localTrackStartPosition: { trackId: string; seconds: number } | null;
     /** Marks an actual solo track selection in the same batch as its media state. */
-    commitLocalTrackPlaybackOccurrence: () => void;
+    commitLocalTrackPlaybackOccurrence: (start?: {
+        trackId: string;
+        seconds: number;
+    }) => void;
 
     // Queue state (unified mixed-media queue: tracks + podcast episodes)
     queue: QueueItem[];
@@ -414,10 +419,20 @@ export function AudioStateProvider({ children }: { children: ReactNode }) {
     );
     const [localTrackPlaybackOccurrence, setLocalTrackPlaybackOccurrence] =
         useState(0);
-    const commitLocalTrackPlaybackOccurrence = useCallback(() => {
-        if (isListenTogetherActiveOrPending()) return;
-        setLocalTrackPlaybackOccurrence((previous) => previous + 1);
-    }, []);
+    const [localTrackStartPosition, setLocalTrackStartPosition] =
+        useState<AudioStateContextType["localTrackStartPosition"]>(null);
+    const commitLocalTrackPlaybackOccurrence = useCallback(
+        (
+            start?: NonNullable<
+                AudioStateContextType["localTrackStartPosition"]
+            >,
+        ) => {
+            if (isListenTogetherActiveOrPending()) return;
+            setLocalTrackStartPosition(start ?? null);
+            setLocalTrackPlaybackOccurrence((previous) => previous + 1);
+        },
+        [],
+    );
     const [currentAudiobook, setCurrentAudiobook] = useState<Audiobook | null>(
         () => parseStorageJson(STORAGE_KEYS.CURRENT_AUDIOBOOK, null),
     );
@@ -1582,6 +1597,7 @@ export function AudioStateProvider({ children }: { children: ReactNode }) {
             currentPodcast,
             playbackType,
             localTrackPlaybackOccurrence,
+            localTrackStartPosition,
             commitLocalTrackPlaybackOccurrence,
             queue,
             getQueueRevision,
@@ -1624,6 +1640,7 @@ export function AudioStateProvider({ children }: { children: ReactNode }) {
             currentPodcast,
             playbackType,
             localTrackPlaybackOccurrence,
+            localTrackStartPosition,
             commitLocalTrackPlaybackOccurrence,
             queue,
             getQueueRevision,

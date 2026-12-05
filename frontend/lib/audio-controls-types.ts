@@ -19,6 +19,8 @@ export interface PlayTracksOptions {
     replaceQueue?: boolean;
     preserveOrder?: boolean;
     radioOrigin?: PlaybackRadioOrigin;
+    /** Restore a saved position and shuffle mode when starting a portable queue. */
+    resume?: { currentTime: number; isShuffle: boolean };
 }
 
 /** Queue mutation committed by a local Match Vibe request. */
@@ -44,8 +46,18 @@ export interface VibeModeStartResult {
     trackCount: number;
 }
 
+/** Result of an explicit one-shot continue action. */
+export type ContinuePlaybackResult =
+    | "started"
+    | "unavailable"
+    | "superseded"
+    | "in-group";
+
 /** Public playback and queue actions provided by AudioControlsProvider. */
 export interface AudioControlsContextType {
+    continueFromAnotherDevice(
+        signal: AbortSignal,
+    ): Promise<ContinuePlaybackResult>;
     playTrack: (track: Track) => void;
     playTracks: (
         tracks: Track[],

@@ -23,6 +23,7 @@ import {
 } from "./audio-state-context";
 import type {
     AudioControlsContextType,
+    ContinuePlaybackResult,
     PlayTracksOptions,
     VibeQueueMutationKind,
 } from "./audio-controls-types";
@@ -41,6 +42,7 @@ import {
     enqueueLatestListenTogetherHostTrackOperation,
     getListenTogetherOptimisticTrackSelectionPolicy,
     getListenTogetherSessionSnapshot,
+    isListenTogetherActiveOrPending,
     type ListenTogetherSessionSnapshot,
 } from "./listen-together-session";
 import { toast } from "sonner";
@@ -59,6 +61,7 @@ import {
     buildEpisodeQueueItem,
     episodeQueueItemFromPodcast,
     isEpisodeQueueItem,
+    normalizeQueueItems,
     type EpisodeQueueItem,
     type QueueItem,
 } from "./queue-item";
@@ -79,6 +82,7 @@ import { resetPersistedTrackStartPosition } from "@/lib/persisted-playback-posit
 import { resolveListenTogetherNavigationIndex } from "@/lib/listen-together-navigation";
 import {
     getPlaybackIntentGeneration,
+    getPlaybackReplacementGeneration,
     getQueueReplacementGeneration,
     recordPlaybackReplacement,
     reservePlaybackIntent,
@@ -89,6 +93,11 @@ import {
 } from "@/lib/audio-engine/playbackAdvanceOrigin";
 import type { PlaybackAdvanceOrigin } from "@/lib/audio-engine/playbackAdvanceOrigin";
 import { toSharedQueueTrackRef } from "@/lib/trackRef";
+import { getAuthRuntimeLease } from "@/lib/auth-runtime-generation";
+import {
+    findRemoteQueueTrackForRestore,
+    isNonLibraryTrackId,
+} from "@/lib/playback-state-reconciliation";
 import {
     createMigratingStorageKey,
     writeMigratingStorageItem,
@@ -816,7 +825,12 @@ export function AudioControlsProvider({ children }: { children: ReactNode }) {
                     state.setVibeQueueIds([]);
                 }
 
-                state.commitLocalTrackPlaybackOccurrence();
+                const startTime = options?.resume?.currentTime ?? 0;
+                state.commitLocalTrackPlaybackOccurrence(
+                    options?.resume
+                        ? { trackId: startTrack.id, seconds: startTime }
+                        : undefined,
+                );
 
                 resetPersistedTrackStartPosition(startTrack.id);
                 state.setPlaybackType("track");
@@ -840,9 +854,19 @@ export function AudioControlsProvider({ children }: { children: ReactNode }) {
                 state.setCurrentIndex(normalizedStartIndex);
                 state.setCurrentTrack(startTrack);
                 playbackState.setIsPlaying(true);
-                playbackState.setCurrentTime(0);
+                playbackState.setCurrentTime(startTime);
                 state.setRepeatOneCount(0);
-                if (options?.preserveOrder || isVibeQueue) {
+                if (options?.resume) {
+                    state.setIsShuffle(options.resume.isShuffle);
+                    state.setShuffleIndices(
+                        options.resume.isShuffle
+                            ? generateShuffleIndices(
+                                  tracks.length,
+                                  normalizedStartIndex,
+                              )
+                            : [],
+                    );
+                } else if (options?.preserveOrder || isVibeQueue) {
                     state.setIsShuffle(false);
                     state.setShuffleIndices([]);
                 } else {
@@ -1029,6 +1053,76 @@ export function AudioControlsProvider({ children }: { children: ReactNode }) {
             getActiveListenTogetherSession,
             getPlaybackView,
         ],
+    );
+
+    const continueFromAnotherDevice = useCallback(
+        async (signal: AbortSignal): Promise<ContinuePlaybackResult> => {
+            const inGroup = () =>
+                isListenTogetherActiveOrPending() ||
+                listenTogetherSocket.hasActiveGroup;
+            if (signal.aborted) return "superseded";
+            if (inGroup()) return "in-group";
+
+            const auth = getAuthRuntimeLease();
+            const authGeneration = api.getSessionGeneration();
+            const intent = reservePlaybackIntent();
+            const replacement = getPlaybackReplacementGeneration();
+            const revision = state.getQueueRevision();
+            const request = AbortSignal.any([signal, auth.signal]);
+            const isCurrent = () =>
+                !request.aborted &&
+                api.getSessionGeneration() === authGeneration &&
+                getPlaybackIntentGeneration() === intent &&
+                getPlaybackReplacementGeneration() === replacement &&
+                state.getQueueRevision() === revision &&
+                !inGroup();
+            const result = await api
+                .getContinuePlaybackState(request)
+                .catch((error: unknown) => {
+                    if (isCurrent()) throw error;
+                    return null;
+                });
+            if (!isCurrent()) return "superseded";
+            const snapshot = result?.state;
+            if (
+                snapshot?.playbackType !== "track" ||
+                !Array.isArray(snapshot.queue) ||
+                !Number.isInteger(snapshot.currentIndex) ||
+                !Number.isFinite(snapshot.currentTime) ||
+                typeof snapshot.isShuffle !== "boolean"
+            ) {
+                return "unavailable";
+            }
+            const tracks = normalizeQueueItems(snapshot.queue).filter(
+                (item): item is Track => !isEpisodeQueueItem(item),
+            );
+            const selected = tracks[snapshot.currentIndex];
+            if (
+                tracks.length !== snapshot.queue.length ||
+                !selected ||
+                selected.id !== snapshot.trackId ||
+                (isNonLibraryTrackId(selected.id) &&
+                    !findRemoteQueueTrackForRestore(
+                        selected.id,
+                        tracks,
+                        snapshot.currentIndex,
+                    ))
+            ) {
+                return "unavailable";
+            }
+            playTracks(tracks, snapshot.currentIndex, false, {
+                replaceQueue: true,
+                resume: {
+                    currentTime: clampPlaybackTimeToUpperBound(
+                        snapshot.currentTime,
+                        selected.duration,
+                    ),
+                    isShuffle: snapshot.isShuffle,
+                },
+            });
+            return "started";
+        },
+        [state, playTracks],
     );
 
     const playAudiobook = useCallback(
@@ -2904,6 +2998,7 @@ export function AudioControlsProvider({ children }: { children: ReactNode }) {
     // Memoize the entire context value
     const value = useMemo(
         () => ({
+            continueFromAnotherDevice,
             playTrack,
             playTracks,
             playAudiobook,
@@ -2939,6 +3034,7 @@ export function AudioControlsProvider({ children }: { children: ReactNode }) {
             stopVibeMode,
         }),
         [
+            continueFromAnotherDevice,
             playTrack,
             playTracks,
             playAudiobook,

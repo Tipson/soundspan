@@ -320,6 +320,15 @@ If the album is not found on YouTube Music, the job follows your **When Primary 
 | `MUSIC_PATH`                    | `/music` | Path for downloaded music                |
 | `YT_ALBUM_DOWNLOAD_CONCURRENCY` | `1`      | Album download jobs processed at once    |
 
+### Import a full-version draft
+
+In a track's **Полная версия трека** dialog, use **Найти оригинал**
+and save a YouTube result as a draft. The backend uses the enabled
+YouTube Music sidecar and FFmpeg to store an MP3 up to 16 MiB in
+`MUSIC_PATH/.track-audio`. The administrator can preview the draft
+before publishing it for listeners. A failed import preserves the
+existing draft and published audio.
+
 ## Last.fm and ListenBrainz Scrobbling
 
 Each user can send their soundspan listening history to Last.fm and/or ListenBrainz. Connections are per user, under **Settings** -> **Scrobbling**. Plays from the web app and from connected Subsonic clients both forward.

@@ -64,6 +64,20 @@ export type PlayContext =
 /** Direction selected for the personal Wave feed. */
 export type PlayWaveMode = "for-you" | "new" | "familiar";
 
+/** A portable music playback snapshot offered by another signed-in device. */
+export interface ContinuePlaybackSnapshot {
+    state: {
+        playbackType: "track";
+        trackId: string;
+        queue: unknown[];
+        currentIndex: number;
+        currentTime: number;
+        isShuffle: boolean;
+        isPlaying: false;
+    };
+    updatedAt: string;
+}
+
 /** Optional recommendation metadata attached when a play is created. */
 export interface PlayRecommendationContext {
     playContext?: PlayContext;
@@ -357,6 +371,22 @@ export function WithPlays<TBase extends ApiClientConstructor>(Base: TBase) {
                     "X-Playback-Device-Id": this.getPlaybackDeviceId(),
                 },
             });
+        }
+
+        /** Read the most recent resumable music snapshot from another device. */
+        getContinuePlaybackState(signal: AbortSignal) {
+            return this.request<ContinuePlaybackSnapshot | null>(
+                "/playback-state/continue",
+                {
+                    signal,
+                    cache: "no-store",
+                    timeoutMs: 10_000,
+                    retryOnTimeout: false,
+                    headers: {
+                        "X-Playback-Device-Id": this.getPlaybackDeviceId(),
+                    },
+                },
+            );
         }
 
         async savePlaybackState(state: {

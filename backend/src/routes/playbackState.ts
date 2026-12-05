@@ -11,9 +11,13 @@ import {
     toLegacyStreamFields,
 } from "@soundspan/media-metadata-contract";
 import { isForeignKeyViolationOn } from "../utils/prismaErrors";
+import { sendRouteError, sendRouteFailure } from "../utils/routeErrorResponse";
 
 const router = express.Router();
 const PLAYBACK_STATE_AUDIOBOOK_FK = "PlaybackState_audiobookId_fkey";
+const CONTINUE_DEVICE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const NONDEVICE_IDS = ["legacy", "server", "unknown-device"];
+const CONTINUE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 // Public recording metadata required by the existing exact-source resolver.
 // Unknown fields (including credentials and stream URLs) are stripped by Zod.
@@ -216,6 +220,201 @@ function sanitizeTrackQueueItem(item: any): Record<string, unknown> {
             : null,
     };
 }
+
+function isQueueRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function portableContinueTrack(value: unknown): Record<string, unknown> | null {
+    if (
+        !isQueueRecord(value) ||
+        value.itemType === "episode" ||
+        value.playbackSourcePolicy === "device-only" ||
+        typeof value.id !== "string" ||
+        !value.id ||
+        value.id.length > 256
+    ) {
+        return null;
+    }
+
+    const album = isQueueRecord(value.album) ? value.album : null;
+    const track = sanitizeTrackQueueItem({
+        id: value.id,
+        title: value.title,
+        artist: value.artist,
+        album: album && { id: album.id, title: album.title },
+        duration: value.duration,
+        mediaSource: value.mediaSource,
+        streamSource: value.streamSource,
+        sourceType: value.sourceType,
+        provider: value.provider,
+        providerTrackId: value.providerTrackId,
+        youtubeVideoId: value.youtubeVideoId,
+        youtubeAudioFormat: value.youtubeAudioFormat,
+        musicSourceRecording: value.musicSourceRecording,
+    });
+
+    switch (track.mediaSource) {
+        case "local":
+            if (!/^[A-Za-z0-9_-]+$/.test(value.id)) return null;
+            break;
+        case "youtube":
+        case "youtube-direct":
+            if (
+                typeof track.youtubeVideoId !== "string" ||
+                !/^[A-Za-z0-9_-]{11}$/.test(track.youtubeVideoId)
+            ) {
+                return null;
+            }
+            break;
+        case "vk":
+        case "yandex":
+            if (!track.musicSourceRecording) return null;
+            break;
+        default:
+            return null;
+    }
+
+    track.duration =
+        typeof track.duration === "number" &&
+        Number.isFinite(track.duration) &&
+        track.duration > 0
+            ? track.duration
+            : 0;
+    return track;
+}
+
+/**
+ * @openapi
+ * /api/playback-state/continue:
+ *   get:
+ *     summary: Read a recent music snapshot from another device of the authenticated user
+ *     tags: [Playback State]
+ *     security:
+ *       - apiKeyAuth: []
+ *     parameters:
+ *       - in: header
+ *         name: X-Playback-Device-Id
+ *         required: true
+ *         schema: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$' }
+ *         description: Stable identifier of the receiving device, excluded from selection.
+ *     responses:
+ *       200:
+ *         description: The newest usable snapshot updated within 24 hours, or null. The client starts playback only after an explicit action.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               nullable: true
+ *               required: [state, updatedAt]
+ *               properties:
+ *                 updatedAt: { type: string, format: date-time }
+ *                 state:
+ *                   type: object
+ *                   required: [playbackType, trackId, queue, currentIndex, currentTime, isShuffle, isPlaying]
+ *                   properties:
+ *                     playbackType: { type: string, enum: [track] }
+ *                     trackId: { type: string }
+ *                     queue:
+ *                       type: array
+ *                       maxItems: 100
+ *                       items:
+ *                         type: object
+ *                         description: Portable playback-state track entry with its exact library, YouTube, VK or Yandex identity.
+ *                     currentIndex: { type: integer, minimum: 0 }
+ *                     currentTime: { type: number, minimum: 0, description: Captured position in seconds. }
+ *                     isShuffle: { type: boolean }
+ *                     isPlaying: { type: boolean, enum: [false] }
+ *       400: { description: A valid receiving device identifier is required }
+ *       401: { description: Not authenticated }
+ */
+router.get("/continue", playbackStateLimiter, requireAuth, async (req, res) => {
+    res.set("Cache-Control", "private, no-store");
+    const deviceId = req.header("X-Playback-Device-Id")?.trim();
+    if (
+        !deviceId ||
+        !CONTINUE_DEVICE_ID.test(deviceId) ||
+        NONDEVICE_IDS.includes(deviceId)
+    ) {
+        return sendRouteError(res, 400, "Invalid playback device identifier");
+    }
+
+    try {
+        const snapshots = await prisma.playbackState.findMany({
+            where: {
+                userId: req.user!.id,
+                deviceId: { notIn: [deviceId, ...NONDEVICE_IDS] },
+                playbackType: "track",
+                trackId: { not: null },
+                updatedAt: { gte: new Date(Date.now() - CONTINUE_MAX_AGE_MS) },
+            },
+            orderBy: [{ updatedAt: "desc" }, { deviceId: "asc" }],
+            take: 20,
+            select: {
+                trackId: true,
+                queue: true,
+                currentIndex: true,
+                currentTime: true,
+                isShuffle: true,
+                updatedAt: true,
+            },
+        });
+
+        for (const snapshot of snapshots) {
+            if (!Array.isArray(snapshot.queue) || !snapshot.trackId) continue;
+            const portable = snapshot.queue
+                .slice(0, 100)
+                .flatMap((item, index) => {
+                    const track = portableContinueTrack(item);
+                    return track ? [{ track, index }] : [];
+                });
+
+            const queuedCurrent = snapshot.queue[snapshot.currentIndex];
+            let currentIndex: number;
+            if (
+                isQueueRecord(queuedCurrent) &&
+                queuedCurrent.id === snapshot.trackId
+            ) {
+                currentIndex = portable.findIndex(
+                    ({ index }) => index === snapshot.currentIndex,
+                );
+            } else {
+                const candidates = portable.flatMap(({ track }, index) =>
+                    track.id === snapshot.trackId ? [index] : [],
+                );
+                currentIndex = candidates.length === 1 ? candidates[0] : -1;
+            }
+            if (currentIndex < 0) continue;
+            const duration = Number(portable[currentIndex].track.duration);
+            const currentTime = Number.isFinite(snapshot.currentTime)
+                ? Math.max(0, snapshot.currentTime)
+                : 0;
+            return res.json({
+                state: {
+                    playbackType: "track",
+                    trackId: snapshot.trackId,
+                    queue: portable.map(({ track }) => track),
+                    currentIndex,
+                    currentTime:
+                        duration > 0
+                            ? Math.min(currentTime, duration)
+                            : currentTime,
+                    isShuffle: snapshot.isShuffle,
+                    isPlaying: false,
+                },
+                updatedAt: snapshot.updatedAt.toISOString(),
+            });
+        }
+        return res.json(null);
+    } catch (error) {
+        return sendRouteFailure(
+            res,
+            logger,
+            "read a playback resume snapshot",
+            error,
+        );
+    }
+});
 
 /**
  * @openapi

@@ -75,6 +75,9 @@ const apiCalls: {
 const getPodcastImpl: { current: (id: string) => Promise<unknown> } = {
     current: async () => ({ episodes: [] }),
 };
+const getContinueImpl: { current: () => Promise<unknown> } = {
+    current: async () => null,
+};
 const personalizedFeed = {
     current: {
         shelves: { listenAgain: [], quickPicks: [], discovery: [] },
@@ -126,6 +129,7 @@ const listenTogetherSocketMock = {
 
 afterEach(() => {
     unregisterFeedback();
+    getContinueImpl.current = async () => null;
     personalizedFeedGate.current = null;
     personalizedRequestImpl.current = null;
     engagementWriteImpl.current = null;
@@ -177,6 +181,7 @@ mock.module("@/lib/api", {
                 return Promise.resolve({});
             },
             getPodcast: (id: string) => getPodcastImpl.current(id),
+            getContinuePlaybackState: () => getContinueImpl.current(),
             clearPlaybackState: async () => ({}),
             logPlay: async (track: PlayLogInput) =>
                 playCreateImpl.current?.(track) ?? {
@@ -254,11 +259,17 @@ function createDeferredAudioState(
         },
         currentTrack: null,
         localTrackPlaybackOccurrence: 0,
-        commitLocalTrackPlaybackOccurrence: () => {
+        localTrackStartPosition: null,
+        getQueueRevision: () => 0,
+        commitLocalTrackPlaybackOccurrence: (position?: {
+            trackId: string;
+            seconds: number;
+        }) => {
             if (listenTogetherSession.current) return;
             pending.push(() => {
                 stub.localTrackPlaybackOccurrence =
                     (stub.localTrackPlaybackOccurrence as number) + 1;
+                stub.localTrackStartPosition = position ?? null;
             });
         },
         currentPodcast: null,
@@ -403,6 +414,80 @@ const flushAsync = async () => {
 
 const currentTrackId = (state: DeferredAudioState) =>
     (state.currentTrack as Track | null)?.id;
+
+function continueSnapshot() {
+    const first = {
+        id: "yt:abcdefghijk",
+        youtubeVideoId: "abcdefghijk",
+        streamSource: "youtube",
+        title: "First occurrence",
+        duration: 200,
+    };
+    const second = { ...first, title: "Second occurrence" };
+    return {
+        state: {
+            playbackType: "track",
+            trackId: first.id,
+            queue: [first, second],
+            currentIndex: 1,
+            currentTime: 49.125,
+            isShuffle: true,
+            isPlaying: false,
+        },
+        updatedAt: "2026-11-29T10:00:00Z",
+    };
+}
+
+test("continuing restores the exact portable occurrence and fractional seek position", async () => {
+    getContinueImpl.current = async () => continueSnapshot();
+    const state = createDeferredAudioState({});
+    const playback = createPlaybackStub();
+    const controls = await renderControls({ state, playback });
+    assert.equal(
+        await controls.continueFromAnotherDevice(new AbortController().signal),
+        "started",
+    );
+    state.commit();
+    assert.equal(state.currentIndex, 1);
+    assert.equal((state.currentTrack as Track).title, "Second occurrence");
+    assert.deepEqual(
+        (state.queue as Track[]).map((item) => item.youtubeVideoId),
+        ["abcdefghijk", "abcdefghijk"],
+    );
+    assert.deepEqual(state.localTrackStartPosition, {
+        trackId: "yt:abcdefghijk",
+        seconds: 49.125,
+    });
+    assert.equal(playback.isPlaying, true);
+    assert.equal(playback.currentTime, 49.125);
+    assert.equal(state.isShuffle, true);
+});
+
+test("an explicit local play fences a delayed continue snapshot", async () => {
+    const remote = Promise.withResolvers<ReturnType<typeof continueSnapshot>>();
+    getContinueImpl.current = () => remote.promise;
+    const state = createDeferredAudioState({});
+    const playback = createPlaybackStub();
+    const controls = await renderControls({ state, playback });
+    const pending = controls.continueFromAnotherDevice(
+        new AbortController().signal,
+    );
+    controls.playTracks([
+        {
+            id: "local",
+            title: "Local",
+            artist: { name: "Artist" },
+            album: { title: "Album" },
+            duration: 200,
+        } as Track,
+    ]);
+    state.commit();
+    remote.resolve(continueSnapshot());
+    assert.equal(await pending, "superseded");
+    state.commit();
+    assert.equal(currentTrackId(state), "local");
+    assert.equal(playback.currentTime, 0);
+});
 
 test("clearing a personal Wave then starting its cached prefix advances beyond the cleared recording", async (t) => {
     const tracks = [

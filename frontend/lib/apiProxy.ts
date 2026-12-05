@@ -27,7 +27,7 @@ const IMPORT_PREVIEW_PROXY_PATH = "api/import/preview";
 const UNAVAILABLE_RECOVERY_PROXY_PATH = "api/ytmusic/recover-unavailable";
 const PERSONAL_DAILY_MIX_PROXY_PATH = "api/personalized/daily-mixes";
 const TRACK_AUDIO_DRAFT_PATH =
-    /^(?:api\/)?track-audio\/(?:library|youtube|vk|yandex)\/[a-z0-9_-]{1,256}\/draft$/;
+    /^(?:api\/)?track-audio\/(?:library|youtube|vk|yandex)\/[a-z0-9_-]{1,256}\/draft(?:\/youtube)?$/;
 const MEDIA_STREAM_PATH_PATTERNS = [
     /^(?:api\/)?music-sources\/leases\/[^/]+\/stream$/,
     /^(?:api\/)?ytmusic\/(?:stream|stream-public)\/[^/]+$/,

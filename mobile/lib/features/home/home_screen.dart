@@ -25,6 +25,7 @@ class HomeScreen extends StatefulWidget {
     this.onOpenTastes,
     this.onStartWave,
     this.onConfigureWave,
+    this.onContinueElsewhere,
     this.scrollController,
     this.autoLoad = true,
     this.visibility,
@@ -40,6 +41,7 @@ class HomeScreen extends StatefulWidget {
       onStartWave,
       onConfigureWave;
   final ScrollController? scrollController;
+  final Future<bool> Function()? onContinueElsewhere;
   final bool autoLoad;
 
   /// Root combines active tab, route overlays and foreground lifecycle.
@@ -55,6 +57,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   AppFailure? _actionFailure;
   AppFailure? _waveFailure;
   bool _startingWave = false;
+  bool _continuing = false;
+  bool _noOtherPlayback = false;
   bool _foreground = true, _tickersEnabled = true, _routeCurrent = true;
   @override
   void initState() {
@@ -136,6 +140,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _actionFailure = null;
       _waveFailure = null;
       _startingWave = false;
+      _continuing = false;
+      _noOtherPlayback = false;
       if (widget.autoLoad) unawaited(widget.controller.refresh());
     }
   }
@@ -193,6 +199,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } finally {
       if (mounted && owner == widget.controller && owner.isCurrent) {
         setState(() => _startingWave = false);
+      }
+    }
+  }
+
+  Future<void> _continueElsewhere() async {
+    final owner = widget.controller;
+    final resume = widget.onContinueElsewhere;
+    if (_continuing || resume == null || !owner.isCurrent) return;
+    setState(() {
+      _continuing = true;
+      _noOtherPlayback = false;
+    });
+    try {
+      await _run(() async {
+        final found = await resume();
+        if (mounted && owner == widget.controller && owner.isCurrent) {
+          setState(() => _noOtherPlayback = !found);
+        }
+      });
+    } finally {
+      if (mounted && owner == widget.controller && owner.isCurrent) {
+        setState(() => _continuing = false);
       }
     }
   }
@@ -371,6 +399,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       });
       final sections = <Widget>[
         _hero(context),
+        if (widget.onContinueElsewhere != null && widget.controller.online)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                MusicButton(
+                  label: _continuing
+                      ? 'Проверяем другие устройства…'
+                      : 'Продолжить с другого устройства',
+                  icon: Icons.devices_outlined,
+                  onPressed: _continuing ? null : _continueElsewhere,
+                ),
+                if (_noOtherPlayback)
+                  const MusicStatus(
+                    message:
+                        'На других устройствах нет недавнего прослушивания.',
+                  ),
+              ],
+            ),
+          ),
         if (_waveFailure != null)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20),

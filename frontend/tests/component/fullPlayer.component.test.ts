@@ -98,6 +98,7 @@ mock.module("lucide-react", {
         Repeat: Icon,
         Repeat1: Icon,
         Loader2: Icon,
+        MonitorSmartphone: Icon,
         AudioWaveform: Icon,
         RefreshCw: Icon,
         Info: Icon,
