@@ -220,8 +220,9 @@ export async function stageTrackAudio(
     signal.throwIfAborted();
     const bytes = typeof audio === "function" ? await audio() : audio;
     signal.throwIfAborted();
-    if (!bytes.length) throw new TrackAudioError("invalid_audio");
-    if (bytes.length > MAX_TRACK_AUDIO_DRAFT_BYTES)
+    if (!Buffer.isBuffer(bytes) || bytes.byteLength === 0)
+        throw new TrackAudioError("invalid_audio");
+    if (bytes.byteLength > MAX_TRACK_AUDIO_DRAFT_BYTES)
         throw new TrackAudioError("audio_too_large");
     const id = randomUUID();
     const directory = trackAudioDirectory();

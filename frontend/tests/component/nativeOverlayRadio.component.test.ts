@@ -58,6 +58,9 @@ mock.module("@/components/player/SyncBadge", {
 mock.module("@/components/player/PlaybackReport", {
     namedExports: { PlaybackReport: () => null },
 });
+mock.module("@/components/player/ContinuePlaybackButton", {
+    namedExports: { ContinuePlaybackButton: () => null },
+});
 
 for (const provider of ["vk", "yandex"] as const) {
     test(`${provider} overlay exposes track radio without an artist ID`, async () => {
