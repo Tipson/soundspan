@@ -76,6 +76,24 @@ test("playback resolution only accepts the exact official public stream URL with
     }
 });
 
+test("accepts only the same-origin proxy route for the resolved Audius track", () => {
+    const streamUrl = "/api/audius/tracks/7AlA9/stream";
+    const response = { source: "audius", trackId: "7AlA9", streamUrl };
+    assert.equal(validateAudiusPlaybackUrl("7AlA9", response), streamUrl);
+    for (const unsafe of [
+        streamUrl + "?token=private",
+        streamUrl.replace("7AlA9", "other"),
+        "//evil.test" + streamUrl,
+    ]) {
+        assert.throws(() =>
+            validateAudiusPlaybackUrl("7AlA9", {
+                ...response,
+                streamUrl: unsafe,
+            }),
+        );
+    }
+});
+
 test("an explicit local file keeps local actions despite incidental Audius metadata", () => {
     const local = {
         ...toAudiusPlaybackTrack(entry),

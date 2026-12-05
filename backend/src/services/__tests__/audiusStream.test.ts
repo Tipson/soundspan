@@ -1,12 +1,19 @@
 import axios from "axios";
+import { Agent } from "node:https";
 import {
     resolveSafeOutboundUrl,
     resolveSafeOutboundRedirectTarget,
 } from "../outboundUrlSafety";
-import { resolveAudiusStreamRedirect } from "../audiusStream";
+import {
+    openAudiusProxyMedia,
+    resolveAudiusStreamRedirect,
+} from "../audiusStream";
 jest.mock("axios", () => ({
     __esModule: true,
     default: { get: jest.fn(), head: jest.fn() },
+}));
+jest.mock("../../config", () => ({
+    config: { audiusHttpsProxy: "http://proxy.test:8080" },
 }));
 jest.mock("../outboundUrlSafety", () => ({
     resolveSafeOutboundUrl: jest.fn(),
@@ -55,12 +62,14 @@ it("returns only terminal supported audio, preserving one signal and never follo
         url,
         "https://api.audius.co/v1" + path,
     );
-    for (const [, options] of jest.mocked(axios.get).mock.calls)
+    for (const [, options] of jest.mocked(axios.get).mock.calls) {
+        expect(options?.httpsAgent).toBeInstanceOf(Agent);
         expect(options).toMatchObject({
             signal,
             proxy: false,
             maxRedirects: 0,
         });
+    }
 });
 it("blocks unknown storage redirects before DNS/I/O and never returns a nonterminal node", async () => {
     jest.mocked(axios.get).mockResolvedValueOnce({
@@ -130,4 +139,127 @@ it("blocks an unknown origin before DNS and destroys unexpected official bodies"
     expect(resolveSafeOutboundRedirectTarget).not.toHaveBeenCalled();
     expect(axios.head).not.toHaveBeenCalled();
     expect(destroy).toHaveBeenCalledTimes(1);
+});
+
+describe("Audius relay response admission", () => {
+    function response(status: number, headers: Record<string, string>) {
+        jest.mocked(axios.get)
+            .mockReset()
+            .mockResolvedValueOnce({ status, headers, data: { destroy } });
+    }
+
+    it("keeps full audio and header allowlist without forwarding credentials", async () => {
+        response(200, {
+            "content-type": "audio/mpeg",
+            "content-length": "25",
+            "set-cookie": "upstream=private",
+        });
+        const signal = AbortSignal.timeout(8000);
+        const result = await openAudiusProxyMedia(url, undefined, signal);
+        expect(result).toMatchObject({
+            status: 200,
+            headers: {
+                "content-type": "audio/mpeg",
+                "content-length": "25",
+                "accept-ranges": "bytes",
+            },
+        });
+        expect(result.headers["set-cookie"]).toBeUndefined();
+        const [, options] = jest.mocked(axios.get).mock.calls[0];
+        expect(options?.headers).toEqual({
+            Accept: "audio/*",
+            "Accept-Encoding": "identity",
+        });
+        expect(options?.signal).toBe(signal);
+    });
+
+    it.each(["bytes=4-", "bytes=4-6", "bytes=-3"])(
+        "keeps only the admitted response range for %s",
+        async (range) => {
+            response(206, {
+                "content-type": "audio/mpeg",
+                "content-length": "3",
+                "content-range": "bytes 4-6/7",
+            });
+            await expect(
+                openAudiusProxyMedia(url, range, AbortSignal.timeout(8000)),
+            ).resolves.toMatchObject({
+                status: 206,
+                headers: { "content-range": "bytes 4-6/7" },
+            });
+        },
+    );
+
+    it.each([
+        [
+            200,
+            { "content-type": "text/html", "content-length": "4" },
+            undefined,
+            422,
+        ],
+        [
+            200,
+            { "content-type": "audio/mpeg", "content-length": "134217729" },
+            undefined,
+            422,
+        ],
+        [
+            200,
+            {
+                "content-type": "audio/mpeg",
+                "content-length": "5",
+                "content-encoding": "gzip",
+            },
+            undefined,
+            422,
+        ],
+        [
+            200,
+            { "content-type": "audio/mpeg", "content-length": "5" },
+            "bytes=0-2",
+            422,
+        ],
+        [
+            206,
+            {
+                "content-type": "audio/mpeg",
+                "content-length": "3",
+                "content-range": "bytes 2-4/7",
+            },
+            "bytes=0-2",
+            422,
+        ],
+        [
+            206,
+            {
+                "content-type": "audio/mpeg",
+                "content-length": "3",
+                "content-range": "bytes 0-3/7",
+            },
+            "bytes=0-3",
+            422,
+        ],
+        [416, {}, "bytes=9-", 416],
+        [429, {}, undefined, 429],
+    ] as const)(
+        "rejects and closes invalid upstream response %i",
+        async (status, headers, range, expected) => {
+            response(status, headers);
+            await expect(
+                openAudiusProxyMedia(url, range, AbortSignal.timeout(8000)),
+            ).rejects.toMatchObject({ status: expected });
+            expect(destroy).toHaveBeenCalledTimes(1);
+        },
+    );
+
+    it("stops before I/O when proxy media is outside the approved terminal origins", async () => {
+        await expect(
+            openAudiusProxyMedia(
+                "https://elsewhere.test/track",
+                undefined,
+                AbortSignal.timeout(8000),
+            ),
+        ).rejects.toMatchObject({ status: 422 });
+        expect(axios.get).not.toHaveBeenCalled();
+    });
 });

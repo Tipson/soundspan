@@ -6,7 +6,7 @@ import {
     type AudiusCatalogTrack,
 } from "../audio/audiusPlayback";
 
-/** Authenticated metadata stays at Soundspan; public audio carries no app credentials. */
+/** Use Soundspan authentication for metadata and same-origin playback. */
 export function WithAudius<TBase extends ApiClientConstructor>(Base: TBase) {
     abstract class AudiusApi extends Base {
         /** Search the opt-in catalog; no implicit cross-provider matching or retries. */
@@ -27,7 +27,7 @@ export function WithAudius<TBase extends ApiClientConstructor>(Base: TBase) {
                 })
                 .parse(response).tracks;
         }
-        /** Revalidate full-stream access immediately before handing a public URL to audio. */
+        /** Revalidate full-stream access and resolve the playback URL. */
         async resolveAudiusPlayback(
             id: string,
             signal?: AbortSignal,

@@ -68,9 +68,17 @@ test("Audius CDN permits only the observed exact-origin signed GET contract", ()
     assert.equal(contract.isAllowedAudiusCdnUrl(url), true);
     assert.equal(contract.isAllowedAudiusContentNodeUrl(url), false);
     assert.ok(contract.AUDIUS_MEDIA_ORIGINS.includes(cdnOrigin));
+    const differentCid = cid.slice(0, -4) + "suwb";
+    assert.equal(
+        contract.isAllowedAudiusCdnUrl(
+            `${cdnOrigin}/suw/${differentCid}?${cdnParams}`,
+        ),
+        true,
+    );
     for (const invalid of [
         url.replace("validator.", "other."),
         url.replace("/WRb/", "/other/"),
+        url.replace("/WRb/", "/suw/"),
         url + "&token=soundspan",
         url + "&X-Amz-Signature=duplicate",
         url + "#fragment",

@@ -21,6 +21,8 @@
 
 ## Unreleased
 
+- Pin `filelock` 4.3.3 in the Vibe provider and AIO runtime dependency locks.
+- Allow private Audius preview for one Soundspan account and play its tracks through a dedicated outbound proxy when configured.
 - Keep lyrics for distinct songs with non-Latin titles separate. Check the title, artist and known duration before using lyrics from LRCLIB.
 - Follow the active line in Android lyrics, pause following while listeners browse, and let them return to the current line or tap a line to seek.
 - Treat a complete YouTube Music discovery response as successful when the optional Last.fm catalog requires Pro. Keep partial-search warnings for provider outages and timeouts.
@@ -30,7 +32,7 @@
 - Import a selected YouTube search result directly into a private full-version draft for preview and explicit publication.
 - Find possible original recordings on YouTube in the web full-version editor, with duration matching, whitespace-tolerant version labels, and available upload dates.
 - Use a YouTube Music album's official audio track when the album listing points to a music video and the recording matches the same release slot.
-- Accept Audius content nodes' temporary redirects to the supported signed CDN for opt-in web playback.
+- Accept Audius content nodes' temporary redirects to the supported signed CDN across CID-derived storage shards for opt-in web playback.
 - Show a private annual listening recap in web history with top tracks, artists, source totals, and measured listening time.
 - Open the full-version audio dialog above the web player so upload and close remain accessible.
 - Wrap long track and artist names in the mobile web player and keep playback controls reachable on short screens. Open the full player from its artwork or track details and honor reduced-motion preferences when switching between players.
