@@ -5,6 +5,8 @@ const MIN_METADATA_SCORE = 95;
 const MAX_DURATION_DELTA_SECONDS = 12;
 const PROVIDER_NOISE =
     /[\[(](?:official\s+)?(?:music\s+)?(?:video|audio|lyric\s+video|lyrics|visuali[sz]er)[\])]/giu;
+const FEATURE_CREDIT =
+    /\s+([\[(])\s*(?:feat(?:uring)?|ft)\.?\s+([^()[\]]+)\s*([\])])$/iu;
 const VERSION_MARKERS = [
     { category: "live", aliases: ["live"] },
     { category: "remix", aliases: ["remix", "remixed"] },
@@ -15,6 +17,13 @@ const VERSION_MARKERS = [
     { category: "karaoke", aliases: ["karaoke"] },
     { category: "sped-up", aliases: ["sped up"] },
     { category: "slowed", aliases: ["slowed"] },
+    { category: "clean", aliases: ["clean", "censored", "с цензурой"] },
+    {
+        category: "explicit",
+        aliases: ["explicit", "uncensored", "без цензуры"],
+    },
+    { category: "radio-edit", aliases: ["radio edit", "radio version"] },
+    { category: "single-edit", aliases: ["single edit", "single version"] },
 ] as const;
 
 export interface MusicBrainzMetadataIdentity {
@@ -26,7 +35,12 @@ export interface MusicBrainzMetadataIdentity {
 interface ExpectedRecordingMetadata {
     title: string;
     artist: string;
-    duration?: number;
+    duration: number;
+}
+
+interface RecordingCredit {
+    artist: string;
+    guest: string | null;
 }
 
 function normalizeIsrc(value: unknown): string | null {
@@ -38,7 +52,8 @@ function normalizeIsrc(value: unknown): string | null {
 function normalizeWords(value: string): string {
     return value
         .normalize("NFKD")
-        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/(\p{Script=Latin})\p{M}+/gu, "$1")
+        .normalize("NFC")
         .toLocaleLowerCase("en-US")
         .replace(/\b(?:feat(?:uring)?|ft|and|и)\b/giu, " ")
         .replace(/&/g, " ")
@@ -47,8 +62,23 @@ function normalizeWords(value: string): string {
         .replace(/\s+/g, " ");
 }
 
-function normalizedTitle(value: string): string {
-    return normalizeWords(value.replace(PROVIDER_NOISE, " "));
+function normalizedRecording(title: string, artist: string) {
+    const name = title.replace(PROVIDER_NOISE, " ").trim();
+    const credit = normalizeWords(artist);
+    const feature = FEATURE_CREDIT.exec(name);
+    if (
+        !feature ||
+        (feature[1] === "(" ? feature[3] !== ")" : feature[3] !== "]")
+    ) {
+        return { title: normalizeWords(name), artist: credit, guest: null };
+    }
+    const guest = normalizeWords(feature[2]);
+    if (!credit || !guest) return { title: "", artist: "", guest: null };
+    return {
+        title: normalizeWords(name.slice(0, feature.index)),
+        artist: credit,
+        guest,
+    };
 }
 
 function versionMarkers(value: string): string[] {
@@ -61,18 +91,35 @@ function versionMarkers(value: string): string[] {
     );
 }
 
-function recordingArtist(value: Record<string, unknown>): string {
-    if (!Array.isArray(value["artist-credit"])) return "";
-    return value["artist-credit"]
-        .flatMap((credit) => {
-            if (!isPlainObject(credit)) return [];
-            if (typeof credit.name === "string") return [credit.name];
-            const artist = credit.artist;
-            return isPlainObject(artist) && typeof artist.name === "string"
-                ? [artist.name]
-                : [];
-        })
-        .join(" ");
+function recordingArtistCredits(value: Record<string, unknown>): string[] {
+    if (!Array.isArray(value["artist-credit"])) return [];
+    return value["artist-credit"].flatMap((credit) => {
+        if (!isPlainObject(credit)) return [];
+        if (typeof credit.name === "string") return [credit.name];
+        const artist = credit.artist;
+        return isPlainObject(artist) && typeof artist.name === "string"
+            ? [artist.name]
+            : [];
+    });
+}
+
+function matchesArtistCredits(
+    target: RecordingCredit,
+    candidate: RecordingCredit,
+    credits: string[],
+): boolean {
+    if (target.guest === candidate.guest)
+        return target.artist === candidate.artist;
+    if (!target.guest || candidate.guest) return false;
+
+    // When MusicBrainz moved the guest out of the title, match both groups at
+    // an artist-credit boundary so a single compound name cannot stand in.
+    for (let split = 1; split < credits.length; split++) {
+        const lead = normalizeWords(credits.slice(0, split).join(" "));
+        const guest = normalizeWords(credits.slice(split).join(" "));
+        if (lead === target.artist && guest === target.guest) return true;
+    }
+    return false;
 }
 
 function uniqueIsrc(value: unknown): string | null {
@@ -107,10 +154,12 @@ export function parseRecordingIdentityFromMetadataSearch(
     expected: ExpectedRecordingMetadata,
 ): MusicBrainzMetadataIdentity | null {
     if (!isPlainObject(value) || !Array.isArray(value.recordings)) return null;
-    const expectedTitle = normalizedTitle(expected.title);
-    const expectedArtist = normalizeWords(expected.artist);
+    if (value.count !== value.recordings.length) return null;
+    if (!Number.isFinite(expected.duration) || expected.duration <= 0)
+        return null;
+    const target = normalizedRecording(expected.title, expected.artist);
     const expectedVersions = versionMarkers(expected.title);
-    if (!expectedTitle || !expectedArtist) return null;
+    if (!target.title || !target.artist) return null;
 
     const matches = value.recordings.flatMap((recording) => {
         if (
@@ -122,8 +171,15 @@ export function parseRecordingIdentityFromMetadataSearch(
         }
         const score = Number(recording.score);
         if (!Number.isFinite(score) || score < MIN_METADATA_SCORE) return [];
-        if (normalizedTitle(recording.title) !== expectedTitle) return [];
-        if (normalizeWords(recordingArtist(recording)) !== expectedArtist) {
+        const credits = recordingArtistCredits(recording);
+        const candidate = normalizedRecording(
+            recording.title,
+            credits.join(" "),
+        );
+        if (
+            candidate.title !== target.title ||
+            !matchesArtistCredits(target, candidate, credits)
+        ) {
             return [];
         }
         const candidateVersions = versionMarkers(
@@ -137,15 +193,12 @@ export function parseRecordingIdentityFromMetadataSearch(
             return [];
         }
         const lengthMs = recording.length;
-        const durationDelta =
-            expected.duration !== undefined &&
-            typeof lengthMs === "number" &&
-            Number.isFinite(lengthMs)
-                ? Math.abs(lengthMs / 1000 - expected.duration)
-                : null;
         if (
-            durationDelta !== null &&
-            durationDelta > MAX_DURATION_DELTA_SECONDS
+            typeof lengthMs !== "number" ||
+            !Number.isFinite(lengthMs) ||
+            lengthMs <= 0 ||
+            Math.abs(lengthMs / 1000 - expected.duration) >
+                MAX_DURATION_DELTA_SECONDS
         ) {
             return [];
         }
@@ -153,7 +206,7 @@ export function parseRecordingIdentityFromMetadataSearch(
             {
                 recordingMbid: recording.id,
                 isrc: uniqueIsrc(recording.isrcs),
-                confidence: durationDelta === null ? 0.92 : 0.94,
+                confidence: 0.94,
             } satisfies MusicBrainzMetadataIdentity,
         ];
     });

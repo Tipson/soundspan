@@ -24,6 +24,7 @@
 - Keep lyrics for distinct songs with non-Latin titles separate. Check the title, artist and known duration before using lyrics from LRCLIB.
 - Follow the active line in Android lyrics, pause following while listeners browse, and let them return to the current line or tap a line to seek.
 - Treat a complete YouTube Music discovery response as successful when the optional Last.fm catalog requires Pro. Keep partial-search warnings for provider outages and timeouts.
+- Match guest artists credited in track titles to MusicBrainz recording credits during background enrichment. Require complete results and compatible known durations, and preserve non-Latin title distinctions.
 - Keep YouTube Music playback on the same queue item when a published or verified version can replace a missing stream. Rank recently unavailable recordings below other catalog results.
 - Preserve the YouTube Music retry delay for temporary streaming errors so Android can avoid immediate retries during the provider cooldown.
 - Import a selected YouTube search result directly into a private full-version draft for preview and explicit publication.

@@ -315,6 +315,7 @@ describe("musicBrainzService", () => {
         mockHttpGet
             .mockResolvedValueOnce({
                 data: {
+                    count: 1,
                     recordings: [
                         {
                             id: VALID_RECORDING_MBID,
@@ -377,7 +378,7 @@ describe("musicBrainzService", () => {
             { priority: -1, skipRetry: true },
         );
         expect(mockRedisSetEx).toHaveBeenCalledWith(
-            "mb:identity:v1:Artist:Optional:180",
+            'mb:identity:v2:["Artist","Optional",180]',
             120,
             "null",
         );
