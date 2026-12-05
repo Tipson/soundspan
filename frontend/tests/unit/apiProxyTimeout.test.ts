@@ -4,7 +4,7 @@ import { resolveProxyTimeoutMs } from "../../lib/apiProxy";
 import customProxy from "../../server-proxy";
 
 describe("resolveProxyTimeoutMs", () => {
-    test("both proxies reserve time for a bounded draft upload only", () => {
+    test("both proxies reserve time for bounded draft writes", () => {
         for (const timeout of [
             resolveProxyTimeoutMs,
             customProxy.resolveProxyTimeoutMs,
@@ -12,6 +12,14 @@ describe("resolveProxyTimeoutMs", () => {
             assert.equal(
                 timeout("/api/track-audio/library/track-1/draft", {}),
                 90_000,
+            );
+            assert.equal(
+                timeout("/api/track-audio/yandex/42/draft/youtube", {}),
+                90_000,
+            );
+            assert.equal(
+                timeout("/api/track-audio/yandex/42/draft/youtube/other", {}),
+                20_000,
             );
             assert.equal(
                 timeout("/api/track-audio/library/track-1/manage", {}),

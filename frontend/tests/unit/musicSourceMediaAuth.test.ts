@@ -12,6 +12,7 @@ test("both proxies forward browser media credentials only to full version reads"
         ["GET", versionPath, "Bearer test-access"],
         ["HEAD", versionPath, "Bearer test-access"],
         ["PUT", "/api/track-audio/library/a/draft", null],
+        ["POST", "/api/track-audio/library/a/draft/youtube", null],
         ["GET", "/api/track-audio/library/a/manage", null],
         ["GET", "/api/track-audio/versions/not-a-uuid/stream", null],
         ["POST", versionPath, null],

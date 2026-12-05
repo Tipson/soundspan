@@ -21,6 +21,7 @@
 
 ## Unreleased
 
+- Import a selected YouTube search result directly into a private full-version draft for preview and explicit publication.
 - Find possible original recordings on YouTube in the web full-version editor, with duration matching, whitespace-tolerant version labels, and available upload dates.
 - Open the full-version audio dialog above the web player so upload and close remain accessible.
 
