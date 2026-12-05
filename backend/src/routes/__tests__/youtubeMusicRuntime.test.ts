@@ -1110,6 +1110,39 @@ describe("youtube music route runtime behavior", () => {
         },
     );
 
+    it.each([
+        [503, "90", "90"],
+        [429, "30", "30"],
+        [503, "900", "900"],
+        [503, "901", undefined],
+        [503, "90, 120", undefined],
+        [429, "10 seconds", undefined],
+        [503, "9999999999999", undefined],
+        [503, ["90", "120"], undefined],
+        [502, "90", undefined],
+    ])(
+        "handles sidecar Retry-After on status %s with value %j",
+        async (status, header, expected) => {
+            for (const handler of [streamHandler, publicStreamHandler]) {
+                ytMusicService.getStreamProxy.mockRejectedValueOnce({
+                    response: { status, headers: { "retry-after": header } },
+                });
+                const req = {
+                    user: { id: "user-1" },
+                    params: { videoId: "vid-1" },
+                    query: {},
+                    headers: {},
+                };
+                const res = createRes();
+
+                await handler(req, res);
+
+                expect(res.statusCode).toBe(status);
+                expect(res.headers["Retry-After"]).toBe(expected);
+            }
+        },
+    );
+
     it("destroys the authenticated upstream stream when the client disconnects", async () => {
         const data = {
             pipe: jest.fn(),
