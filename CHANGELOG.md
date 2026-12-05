@@ -21,6 +21,7 @@
 
 ## Unreleased
 
+- Follow the active line in Android lyrics, pause following while listeners browse, and let them return to the current line or tap a line to seek.
 - Treat a complete YouTube Music discovery response as successful when the optional Last.fm catalog requires Pro. Keep partial-search warnings for provider outages and timeouts.
 - Import a selected YouTube search result directly into a private full-version draft for preview and explicit publication.
 - Find possible original recordings on YouTube in the web full-version editor, with duration matching, whitespace-tolerant version labels, and available upload dates.
