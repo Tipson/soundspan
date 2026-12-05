@@ -1,12 +1,19 @@
 import axios from "axios";
+import { Agent } from "node:https";
 import {
     isAllowedAudiusContentNodeUrl,
     isAllowedAudiusCdnUrl,
 } from "@soundspan/media-metadata-contract";
+import { config } from "../config";
 import {
     resolveSafeOutboundUrl,
     resolveSafeOutboundRedirectTarget,
 } from "./outboundUrlSafety";
+
+/** Use a dedicated authenticated HTTPS tunnel only for validated Audius destinations. */
+export const audiusHttpsAgent = config.audiusHttpsProxy
+    ? new Agent({ keepAlive: true, proxyEnv: { HTTPS_PROXY: config.audiusHttpsProxy } })
+    : undefined;
 
 /** Sanitized unsupported transport result; never contains signed URLs or raw headers. */
 export class AudiusStreamUnavailableError extends Error {
@@ -54,6 +61,7 @@ export async function resolveAudiusStreamRedirect(
         signal,
         timeout: 8000,
         proxy: false as const,
+        httpsAgent: audiusHttpsAgent,
         maxRedirects: 0,
         maxContentLength: 4096,
         headers: { Accept: "audio/*" },

@@ -98,6 +98,8 @@ spec:
             "AUTO_PLAYLISTS_ENABLED" true
             "FEATURE_REQUESTS" true
             "FEATURE_AUDIUS" true
+            "AUDIUS_PREVIEW_USER_ID" true
+            "AUDIUS_HTTPS_PROXY" true
             "FEDERATION_ENABLED" true
             "SCAN_FILE_CONCURRENCY" true
             "CATALOG_PERSISTENCE" true
@@ -377,6 +379,20 @@ spec:
             {{- else if not (kindIs "invalid" .Values.config.features.audius) }}
             - name: FEATURE_AUDIUS
               value: {{ .Values.config.features.audius | quote }}
+            {{- end }}
+            {{- if hasKey $aioEnv "AUDIUS_PREVIEW_USER_ID" }}
+            - name: AUDIUS_PREVIEW_USER_ID
+              value: {{ index $aioEnv "AUDIUS_PREVIEW_USER_ID" | quote }}
+            {{- else if not (kindIs "invalid" .Values.config.audius.previewUserId) }}
+            - name: AUDIUS_PREVIEW_USER_ID
+              value: {{ .Values.config.audius.previewUserId | quote }}
+            {{- end }}
+            {{- if hasKey $aioEnv "AUDIUS_HTTPS_PROXY" }}
+            - name: AUDIUS_HTTPS_PROXY
+              value: {{ index $aioEnv "AUDIUS_HTTPS_PROXY" | quote }}
+            {{- else if not (kindIs "invalid" .Values.config.audius.httpsProxy) }}
+            - name: AUDIUS_HTTPS_PROXY
+              value: {{ .Values.config.audius.httpsProxy | quote }}
             {{- end }}
             # Audio analysis
             {{- range $key := keys $aioEnv | sortAlpha }}

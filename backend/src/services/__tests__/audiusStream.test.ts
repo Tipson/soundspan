@@ -1,4 +1,5 @@
 import axios from "axios";
+import { Agent } from "node:https";
 import {
     resolveSafeOutboundUrl,
     resolveSafeOutboundRedirectTarget,
@@ -7,6 +8,9 @@ import { resolveAudiusStreamRedirect } from "../audiusStream";
 jest.mock("axios", () => ({
     __esModule: true,
     default: { get: jest.fn(), head: jest.fn() },
+}));
+jest.mock("../../config", () => ({
+    config: { audiusHttpsProxy: "http://proxy.test:8080" },
 }));
 jest.mock("../outboundUrlSafety", () => ({
     resolveSafeOutboundUrl: jest.fn(),
@@ -55,12 +59,14 @@ it("returns only terminal supported audio, preserving one signal and never follo
         url,
         "https://api.audius.co/v1" + path,
     );
-    for (const [, options] of jest.mocked(axios.get).mock.calls)
+    for (const [, options] of jest.mocked(axios.get).mock.calls) {
+        expect(options?.httpsAgent).toBeInstanceOf(Agent);
         expect(options).toMatchObject({
             signal,
             proxy: false,
             maxRedirects: 0,
         });
+    }
 });
 it("blocks unknown storage redirects before DNS/I/O and never returns a nonterminal node", async () => {
     jest.mocked(axios.get).mockResolvedValueOnce({

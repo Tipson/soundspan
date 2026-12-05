@@ -6,6 +6,7 @@ import { logger } from "../utils/logger";
 import { config } from "../config";
 import { playAccounting } from "../services/playAccounting";
 import { readMobileRelease } from "../services/mobileReleases";
+import { isAudiusEnabledForUser } from "../services/audiusAccess";
 import { sendRouteError } from "../utils/routeErrorResponse";
 
 const router = Router();
@@ -86,6 +87,9 @@ router.get(
  *             schema:
  *               type: object
  *               properties:
+ *                 audius:
+ *                   type: boolean
+ *                   description: Audius is available to the authenticated account.
  *                 importDrafts:
  *                   type: object
  *                   additionalProperties: false
@@ -156,7 +160,7 @@ router.get("/features", requireAuth, async (req, res) => {
             discovery: config.features.discovery,
             autoPlaylists: config.features.autoPlaylists,
             federation: config.features.federation,
-            audius: config.features.audius === true,
+            audius: isAudiusEnabledForUser(req.user!.id),
             loudnessTargetLufs: config.loudnessTargetLufs,
         });
     } catch (error: any) {

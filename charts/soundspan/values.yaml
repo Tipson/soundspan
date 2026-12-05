@@ -785,10 +785,14 @@ config:
     requests: true
     # -- Independent Audius backend API. Null leaves FEATURE_AUDIUS unset,
     #    preserving the application default false and envFrom overrides.
-    #    No automatic fallback or frontend player integration.
     audius: null
     # -- Scoped peer credentials and read-only host federation API.
     federation: false
+  audius:
+    # -- One authenticated Soundspan account ID for private Audius preview.
+    previewUserId: null
+    # -- Private HTTP(S) CONNECT URL for Audius only. Use envFrom for credentials.
+    httpsProxy: null
   # -- Owner-scoped keyed Play admission and accepted receipt recovery.
   playCreation:
     # -- off | replay | cohort; null leaves env absent (application default off).

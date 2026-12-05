@@ -4,6 +4,8 @@ import {
     resolveSafeOutboundRedirectTarget,
 } from "../outboundUrlSafety";
 import { resolveAudiusStreamRedirect } from "../audiusStream";
+
+jest.mock("../../config", () => ({ config: {} }));
 jest.mock("axios", () => ({
     __esModule: true,
     default: { get: jest.fn(), head: jest.fn() },

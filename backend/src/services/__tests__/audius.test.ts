@@ -1,5 +1,7 @@
 import { AudiusService, normalizeAudiusTrack } from "../audius";
 
+jest.mock("../../config", () => ({ config: {} }));
+
 const contentUrl =
     "https://creatornode.audius.co/tracks/cidstream/QmQqUCXvUESsp6j5Dp36n3i679q71UG9UNBMjT376cWRbb?signature=provider-only&skip_play_count=true";
 

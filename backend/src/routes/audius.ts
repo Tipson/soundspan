@@ -1,10 +1,10 @@
 import { Router, type Request, type Response } from "express";
 import rateLimit from "express-rate-limit";
 import { z } from "zod";
-import { config } from "../config";
 import { requireAuth } from "../middleware/auth";
 import { asyncHandler } from "../middleware/asyncHandler";
 import { audiusService, AudiusError } from "../services/audius";
+import { isAudiusEnabledForUser } from "../services/audiusAccess";
 import { logger } from "../utils/logger";
 import { sendRouteError } from "../utils/routeErrorResponse";
 import { createStreamProxyRequestAbort } from "./streamProxyRequestAbort";
@@ -21,10 +21,10 @@ const searchSchema = z.object({
 const idSchema = z.object({ id: z.string().regex(/^[A-Za-z0-9]{3,32}$/) });
 
 router.use(requireAuth);
-router.use((_req, res, next) => {
-    if (!config.features.audius)
+router.use((req, res, next) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    if (!isAudiusEnabledForUser(req.user!.id))
         return sendRouteError(res, 404, "Audius is not enabled");
-    res.setHeader("Cache-Control", "no-store");
     next();
 });
 router.use(

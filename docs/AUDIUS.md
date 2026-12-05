@@ -2,6 +2,8 @@
 
 Audius is an experimental, separate **limited-origin** catalog, not a mass-catalog replacement for YouTube. `FEATURE_AUDIUS` defaults to `false`. The existing authenticated `/api/system/features` response exposes only its boolean capability; the search shelf is hidden unless it is explicitly true. When enabled, the search page offers an explicit Audius search after the primary results. Selecting a source-labelled result enters the existing personal queue and player. It never changes YouTube ranking, automatic matching, or fallback.
 
+For a private preview, keep `FEATURE_AUDIUS=false` and set `AUDIUS_PREVIEW_USER_ID` to the eligible Soundspan account ID. The same account check controls feature discovery and both Audius API routes.
+
 ## API contract
 
 Use the same authenticated Soundspan API base URL as other `/api` calls.
@@ -30,6 +32,8 @@ Only affirmative `is_streamable=true`, `is_stream_gated=false`, public/not-delet
 ## Provider references and verification boundaries
 
 The adapter uses the [official Audius REST API](https://docs.audius.co/api/) and the [official SDK model and gating semantics](https://github.com/audiusproject/apps). It uses no borrowed API key. Public unauthenticated endpoint availability is not a contractual quota guarantee; if the provider requires credentials or throttles access, surface the error and configure an approved integration before rollout rather than importing third-party keys.
+
+`AUDIUS_HTTPS_PROXY` sends metadata, stream resolution and range qualification through a trusted HTTP(S) CONNECT proxy. The dedicated HTTPS agent applies only to Audius. Use a proxy that resolves only public upstreams for the allowed Audius origins. The API continues to validate each destination and TLS. The web player loads the returned signed URL from the terminal origin directly, so the browser must reach that origin and the origin must allow the site through CORS. Test the actual player before enabling all accounts.
 
 The earlier bounded evidence `output/audius-provider-smoke/evidence.json` covers public search/detail and 64 KiB of a full-stream endpoint. A pre-policy Chromium smoke subsequently decoded a 236.719-second stream (metadata 237 seconds), advanced media time by 0.479 seconds, and observed no Soundspan credentials on either external request; this was muted and does not establish audible acceptance.
 

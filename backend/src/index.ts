@@ -381,7 +381,7 @@ app.use(
     apiLimiter,
     require("./routes/musicSources").default,
 );
-if (config.features.audius) {
+if (config.features.audius || config.features.audiusPreviewUserId) {
     app.use("/api/audius", apiLimiter, require("./routes/audius").default);
 } else {
     app.use(

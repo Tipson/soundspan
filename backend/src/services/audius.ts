@@ -3,6 +3,7 @@ import { z } from "zod";
 import { isAllowedAudiusStreamUrl } from "@soundspan/media-metadata-contract";
 import {
     AudiusStreamUnavailableError,
+    audiusHttpsAgent,
     awaitAudiusDeadline,
     resolveAudiusStreamRedirect,
 } from "./audiusStream";
@@ -108,6 +109,7 @@ const client = axios.create({
     maxContentLength: 1_048_576,
     maxBodyLength: 0,
     proxy: false,
+    httpsAgent: audiusHttpsAgent,
     responseType: "json",
     headers: { Accept: "application/json" },
 });

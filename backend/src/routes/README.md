@@ -281,7 +281,7 @@ stays rate limited (`apiLimiter`) and returns
 - `AUTO_PLAYLISTS_ENABLED`: `/api/mixes`
 - `FEDERATION_ENABLED`: `/api/federation/v1`, `/api/federation/admin`, consumer sync/health jobs, and federated playback/cover branches
 - `FEATURE_REQUESTS`: `/api/requests` (Helm value: `config.features.requests`)
-- `FEATURE_AUDIUS`: `/api/audius` (default off; Helm `config.features.audius` defaults null). Authentication is required even when disabled. The existing system features response gates the separate search shelf and personal player integration. Experimental limited-origin transport: unsupported media nodes fail closed; no automatic fallback. See `docs/AUDIUS.md` for the still-blocked final live acceptance gate.
+- `FEATURE_AUDIUS` / `AUDIUS_PREVIEW_USER_ID`: `/api/audius` (default off). The authenticated account must be eligible by the same rule used by `/api/system/features`. The separate search shelf and personal playback use a limited set of approved media nodes. See `docs/AUDIUS.md` for proxy and browser verification requirements.
 
 ## Conventions
 

@@ -11,9 +11,14 @@ jest.mock("../../services/audius", () => ({
 jest.mock("../../config", () => ({ config: { features: { audius: false } } }));
 jest.mock("../../middleware/auth", () => ({
     requireAuth: (req: Request, res: Response, next: NextFunction) => {
-        if (req.headers.authorization !== "Bearer private-fixture")
+        const account = req.headers.authorization === "Bearer private-fixture"
+            ? "user-1"
+            : req.headers.authorization === "Bearer other-fixture"
+              ? "user-2"
+              : undefined;
+        if (!account)
             return res.status(401).json({ error: "Not authenticated" });
-        req.user = { id: "user-1", username: "fixture", role: "user" };
+        req.user = { id: account, username: "fixture", role: "user" };
         next();
     },
 }));
@@ -30,8 +35,24 @@ app.use("/api/audius", router);
 
 describe("opt-in authenticated Audius API", () => {
     beforeEach(() => {
-        jest.clearAllMocks();
+        jest.resetAllMocks();
         config.features.audius = true;
+        Object.assign(config.features, { audiusPreviewUserId: undefined });
+    });
+
+    it("admits only the configured preview account when global access is off", async () => {
+        config.features.audius = false;
+        Object.assign(config.features, { audiusPreviewUserId: "user-1" });
+        mockSearch.mockResolvedValueOnce([]);
+        mockResolveStream.mockResolvedValueOnce("https://creatornode.audius.co/media");
+        for (const path of ["search?query=RAC", "tracks/7AlA9/playback"]) {
+            expect((await request(app).get(`/api/audius/${path}`)
+                .set("Authorization", "Bearer other-fixture")).status).toBe(404);
+            expect((await request(app).get(`/api/audius/${path}`)
+                .set("Authorization", "Bearer private-fixture")).status).toBe(200);
+        }
+        expect(mockSearch).toHaveBeenCalledTimes(1);
+        expect(mockResolveStream).toHaveBeenCalledTimes(1);
     });
 
     it("requires authentication and returns disabled without calling the provider", async () => {
@@ -91,7 +112,7 @@ describe("opt-in authenticated Audius API", () => {
             streamUrl,
         });
         expect(response.headers.location).toBeUndefined();
-        expect(response.headers["cache-control"]).toBe("no-store");
+        expect(response.headers["cache-control"]).toBe("private, no-store");
         expect(JSON.stringify(response.body)).not.toContain("private-fixture");
         expect(mockResolveStream).toHaveBeenCalledWith(
             "7AlA9",
