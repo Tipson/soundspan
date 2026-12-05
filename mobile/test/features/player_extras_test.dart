@@ -164,20 +164,22 @@ void main() {
     fence: collectionFence,
     networkPolicy: const NetworkPolicy.online(),
   );
-  QueueSnapshot state(int id, {int generation = 1}) => QueueSnapshot(
-    fence: collectionFence,
-    entries: [
-      QueueEntry(
-        entryId: 'entry-$id',
-        track: collectionTrack(id),
-        context: const PlayContext(surface: PlaySurface.library),
-      ),
-    ],
-    currentEntryId: 'entry-$id',
-    lineage: 1,
-    generation: generation,
-    duration: const Duration(seconds: 180),
-  );
+  QueueSnapshot state(int id, {int generation = 1, int position = 0}) =>
+      QueueSnapshot(
+        fence: collectionFence,
+        entries: [
+          QueueEntry(
+            entryId: 'entry-$id',
+            track: collectionTrack(id),
+            context: const PlayContext(surface: PlaySurface.library),
+          ),
+        ],
+        currentEntryId: 'entry-$id',
+        lineage: 1,
+        generation: generation,
+        position: Duration(seconds: position),
+        duration: const Duration(seconds: 180),
+      );
   test('lyrics stale response cannot replace next occurrence and timestamp guards exact entry', () async {
     final first = Completer<ApiResponse>();
     transport = CollectionTransport(
@@ -369,6 +371,83 @@ void main() {
   );
   Future<void> mount(WidgetTester tester, Widget child) =>
       tester.pumpWidget(MaterialApp(theme: SoundspanTheme.dark(), home: child));
+
+  ApiResponse lyricLines(String prefix) => ApiResponse(200, {
+    'plainLyrics': null,
+    'syncedLyrics': List.generate(40, (index) {
+      final number = '${index + 1}'.padLeft(2, '0');
+      return '[00:$number.00] $prefix $number';
+    }).join('\n'),
+    'synced': true,
+    'source': 'lrclib',
+  });
+
+  testWidgets(
+    'opening synced lyrics follows the current line and retains seek',
+    (tester) async {
+      transport = CollectionTransport((_, _) => lyricLines('Строка'));
+      final playback = CollectionPlayback(state(1, position: 30));
+      final c = LyricsController(repository: lyricsRepo(), playback: playback);
+      addTearDown(c.dispose);
+      await mount(tester, LyricsSheet(controller: c));
+      await tester.pumpAndSettle();
+
+      final active = find.text('Строка 30').hitTestable();
+      expect(active, findsOneWidget);
+      await tester.tap(active);
+      await tester.pumpAndSettle();
+      expect(
+        (playback.commands.single as Seek).position,
+        const Duration(seconds: 30),
+      );
+
+      playback.value = state(1, position: 39);
+      await c.follow();
+      await tester.pumpAndSettle();
+      expect(find.text('Строка 39').hitTestable(), findsOneWidget);
+      expect(transport.requests, hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'manual lyrics scrolling pauses follow and a new track resets it',
+    (tester) async {
+      transport = CollectionTransport(
+        (request, _) =>
+            lyricLines(request.path.endsWith('local-1') ? 'Первый' : 'Второй'),
+      );
+      final playback = CollectionPlayback(state(1, position: 2));
+      final c = LyricsController(repository: lyricsRepo(), playback: playback);
+      addTearDown(c.dispose);
+      await mount(tester, LyricsSheet(controller: c));
+      await tester.pumpAndSettle();
+
+      await tester.drag(find.byType(Scrollable), const Offset(0, -250));
+      await tester.pumpAndSettle();
+      final resume = find.text('К активной строке');
+      expect(resume, findsOneWidget);
+
+      playback.value = state(1, position: 36);
+      await c.follow();
+      await tester.pumpAndSettle();
+      expect(find.text('Первый 36').hitTestable(), findsNothing);
+      await tester.tap(resume);
+      await tester.pumpAndSettle();
+      expect(find.text('Первый 36').hitTestable(), findsOneWidget);
+
+      await tester.drag(find.byType(Scrollable), const Offset(0, 200));
+      await tester.pumpAndSettle();
+      expect(resume, findsOneWidget);
+
+      playback.value = state(2, generation: 2, position: 29);
+      await c.follow();
+      await tester.pumpAndSettle();
+      expect(find.text('Второй 29').hitTestable(), findsOneWidget);
+      expect(resume, findsNothing);
+      expect(transport.requests, hasLength(2));
+    },
+  );
+
   testWidgets('lyrics sheet has no-track and offline terminal states', (
     tester,
   ) async {
@@ -1019,7 +1098,10 @@ void main() {
           );
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull, reason: '$size $child');
-          await tester.drag(find.byType(ListView).first, const Offset(0, -600));
+          await tester.drag(
+            find.byType(Scrollable).first,
+            const Offset(0, -600),
+          );
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull);
         }
