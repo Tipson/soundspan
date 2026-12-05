@@ -207,6 +207,16 @@ export function createYtMusicUnavailableRecoveryService(
             };
         } catch (error) {
             if (!isConfirmedUnavailable(error)) throw error;
+            // Confirmed 404 recovery stays on the original stream route, which
+            // can prove recording identity and keep the queue entry intact.
+            if (getHttpStatus(error) === 404) {
+                return {
+                    status: "no_candidate",
+                    originalVideoId: input.originalVideoId,
+                    replacement: null,
+                    persisted: false,
+                };
+            }
         }
 
         const excludedVideoIds = Array.from(

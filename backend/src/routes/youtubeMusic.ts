@@ -1085,6 +1085,11 @@ router.get(
  *         schema:
  *           type: string
  *         description: Requested stream quality (e.g. high, low)
+ *       - in: query
+ *         name: playbackSession
+ *         schema:
+ *           type: string
+ *         description: Pins the original or verified fallback audio for this playback attempt
  *     responses:
  *       200:
  *         description: Audio stream bytes piped from the YouTube Music sidecar
@@ -1123,14 +1128,15 @@ router.get(
                 req,
                 res,
                 (signal) =>
-                    acquireWithMusicSourceFallback(req, res, signal, (signal) =>
+                    acquireWithMusicSourceFallback(req, res, signal, (signal, verifiedVideoId, timeoutMs) =>
                         ytMusicService.getStreamProxy(
                             "__public__",
-                            videoId,
+                            verifiedVideoId ?? videoId,
                             quality,
                             rangeHeader,
                             {
                                 signal,
+                                ...(timeoutMs === undefined ? {} : { timeoutMs }),
                                 purpose:
                                     req.query.purpose === "preload"
                                         ? "preload"
@@ -1586,6 +1592,11 @@ router.get(
  *         name: quality
  *         schema:
  *           type: string
+ *       - in: query
+ *         name: playbackSession
+ *         schema:
+ *           type: string
+ *         description: Pins the original or verified fallback audio for this playback attempt
  *     responses:
  *       200:
  *         description: Audio stream bytes
@@ -1613,14 +1624,15 @@ router.get(
                 req,
                 res,
                 (signal) =>
-                    acquireWithMusicSourceFallback(req, res, signal, (signal) =>
+                    acquireWithMusicSourceFallback(req, res, signal, (signal, verifiedVideoId, timeoutMs) =>
                         ytMusicService.getStreamProxy(
                             "__public__",
-                            videoId,
+                            verifiedVideoId ?? videoId,
                             quality,
                             rangeHeader,
                             {
                                 signal,
+                                ...(timeoutMs === undefined ? {} : { timeoutMs }),
                                 purpose:
                                     req.query.purpose === "preload"
                                         ? "preload"

@@ -19,6 +19,7 @@ import {
     type YtMusicCatalogArtistResult,
 } from "../services/youtubeMusic";
 import { searchYtMusicDiscoveryCatalog } from "../services/ytMusicDiscoveryCatalog";
+import { unavailablePublicYouTubeIds } from "../services/youtubePlaybackAvailability";
 import { searchLikedRemoteTracks } from "../services/likedRemoteSearch";
 import type { YtMusicDiscoveryCatalogFilter } from "../services/ytMusicDiscoveryCatalog";
 import { getSystemSettings } from "../utils/systemSettings";
@@ -406,6 +407,32 @@ function rankDiscoverTracks(
                 first.index - second.index,
         )
         .map(({ track }) => track);
+}
+
+async function rankByPublicAudioAvailability<T extends { results: unknown[] }>(
+    payload: T,
+    knownUnavailable?: ReadonlySet<string>,
+): Promise<T> {
+    const rows = payload.results.map((row) => {
+        const videoId =
+            row && typeof row === "object" && "type" in row && row.type === "track" &&
+            "youtubeVideoId" in row && typeof row.youtubeVideoId === "string"
+                ? row.youtubeVideoId
+                : null;
+        return { row, videoId };
+    });
+    const unavailable = knownUnavailable ?? await unavailablePublicYouTubeIds(rows.flatMap(({ videoId }) => videoId ? [videoId] : []));
+    if (!unavailable.size) return payload;
+    const other: unknown[] = [];
+    const failed: unknown[] = [];
+    for (const { row, videoId } of rows) {
+        if (videoId && unavailable.has(videoId) && row && typeof row === "object") {
+            failed.push({ ...row, sourceUnavailable: true });
+        } else {
+            other.push(row);
+        }
+    }
+    return { ...payload, results: [...other, ...failed] };
 }
 
 function mergeDiscoverTracks(
@@ -989,6 +1016,10 @@ router.get("/genres", async (req, res) => {
  *                   type: array
  *                   items:
  *                     type: object
+ *                     properties:
+ *                       sourceUnavailable:
+ *                         type: boolean
+ *                         description: This recording recently returned HTTP 404 during public playback.
  *                 aliasInfo:
  *                   type: object
  *                   nullable: true
@@ -1062,13 +1093,17 @@ router.get("/discover", discoverMusicSearchLimiter, async (req, res) => {
                 logger.debug(
                     `[SEARCH DISCOVER] Cache hit for query="${query}" type=${type}`,
                 );
-                return res.json(JSON.parse(cached));
+                const payload = JSON.parse(cached);
+                if (payload && Array.isArray(payload.results)) {
+                    return res.json(await rankByPublicAudioAvailability(payload));
+                }
             }
         } catch (err) {
             logger.warn("[SEARCH DISCOVER] Redis read error:", err);
         }
 
         const results: any[] = [];
+        let unavailable = new Set<string>();
 
         // Resolve alias (sequential -- modifies the search query, cached 30 days)
         let searchQuery = query;
@@ -1249,9 +1284,17 @@ router.get("/discover", discoverMusicSearchLimiter, async (req, res) => {
             results.push(...filteredArtists);
         }
         if (resolved.tracks || ytMusicTracks.length > 0) {
+            unavailable = await unavailablePublicYouTubeIds(
+                ytMusicTracks.flatMap((track) => track.youtubeVideoId ? [track.youtubeVideoId] : []),
+            );
             const mergedTracks = mergeDiscoverTracks(
                 resolved.tracks || [],
-                ytMusicTracks,
+                unavailable.size
+                    ? [
+                        ...ytMusicTracks.filter((track) => !unavailable.has(track.youtubeVideoId ?? "")),
+                        ...ytMusicTracks.filter((track) => unavailable.has(track.youtubeVideoId ?? "")),
+                    ]
+                    : ytMusicTracks,
             );
             logger.debug(
                 `[SEARCH DISCOVER] Found ${mergedTracks.length} merged track results`,
@@ -1289,9 +1332,9 @@ router.get("/discover", discoverMusicSearchLimiter, async (req, res) => {
                 : {}),
         };
 
-        // A partial response is useful for this request, but caching it would
-        // hide the missing catalog source for the full 15-minute TTL.
-        if (!externalSearchFailed) {
+        // Avoid caching partial catalogs or a duplicate chosen due to a
+        // temporary availability signal.
+        if (!externalSearchFailed && !unavailable.size) {
             try {
                 const serialized = JSON.stringify(payload);
                 if (isSearchCacheEntryWithinLimit(serialized)) {
@@ -1302,7 +1345,7 @@ router.get("/discover", discoverMusicSearchLimiter, async (req, res) => {
             }
         }
 
-        res.json(payload);
+        res.json(await rankByPublicAudioAvailability(payload, unavailable));
     } catch (error) {
         logger.error("Discovery search error:", error);
         res.status(500).json({ error: "Discovery search failed" });

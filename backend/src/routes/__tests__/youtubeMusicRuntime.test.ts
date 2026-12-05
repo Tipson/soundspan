@@ -19,8 +19,12 @@ jest.mock("../../utils/logger", () => ({
         info: jest.fn(),
         warn: jest.fn(),
         error: jest.fn(),
+        child: jest.fn(() => ({ debug: jest.fn(), warn: jest.fn() })),
     },
 }));
+
+jest.mock("../../services/trackAudioVersions", () => ({}));
+jest.mock("../../utils/redis", () => ({ redisClient: { isReady: false } }));
 
 const ytMusicService = {
     isAvailable: jest.fn(),
