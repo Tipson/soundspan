@@ -81,6 +81,8 @@ export function mergeServiceCatalogResults(
         result[index] = { ...preferred, versions: [...versions, row] };
     }
     return result.sort(
-        (a, b) => Number(a.sourceUnavailable === true) - Number(b.sourceUnavailable === true),
+        (a, b) =>
+            Number(a.sourceUnavailable === true) -
+            Number(b.sourceUnavailable === true),
     );
 }

@@ -1146,21 +1146,27 @@ router.get(
                 req,
                 res,
                 (signal) =>
-                    acquireWithMusicSourceFallback(req, res, signal, (signal, verifiedVideoId, timeoutMs) =>
-                        ytMusicService.getStreamProxy(
-                            "__public__",
-                            verifiedVideoId ?? videoId,
-                            quality,
-                            rangeHeader,
-                            {
-                                signal,
-                                ...(timeoutMs === undefined ? {} : { timeoutMs }),
-                                purpose:
-                                    req.query.purpose === "preload"
-                                        ? "preload"
-                                        : "interactive",
-                            },
-                        ),
+                    acquireWithMusicSourceFallback(
+                        req,
+                        res,
+                        signal,
+                        (signal, verifiedVideoId, timeoutMs) =>
+                            ytMusicService.getStreamProxy(
+                                "__public__",
+                                verifiedVideoId ?? videoId,
+                                quality,
+                                rangeHeader,
+                                {
+                                    signal,
+                                    ...(timeoutMs === undefined
+                                        ? {}
+                                        : { timeoutMs }),
+                                    purpose:
+                                        req.query.purpose === "preload"
+                                            ? "preload"
+                                            : "interactive",
+                                },
+                            ),
                     ),
             );
             if (!proxyRes) return;
@@ -1660,21 +1666,27 @@ router.get(
                 req,
                 res,
                 (signal) =>
-                    acquireWithMusicSourceFallback(req, res, signal, (signal, verifiedVideoId, timeoutMs) =>
-                        ytMusicService.getStreamProxy(
-                            "__public__",
-                            verifiedVideoId ?? videoId,
-                            quality,
-                            rangeHeader,
-                            {
-                                signal,
-                                ...(timeoutMs === undefined ? {} : { timeoutMs }),
-                                purpose:
-                                    req.query.purpose === "preload"
-                                        ? "preload"
-                                        : "interactive",
-                            },
-                        ),
+                    acquireWithMusicSourceFallback(
+                        req,
+                        res,
+                        signal,
+                        (signal, verifiedVideoId, timeoutMs) =>
+                            ytMusicService.getStreamProxy(
+                                "__public__",
+                                verifiedVideoId ?? videoId,
+                                quality,
+                                rangeHeader,
+                                {
+                                    signal,
+                                    ...(timeoutMs === undefined
+                                        ? {}
+                                        : { timeoutMs }),
+                                    purpose:
+                                        req.query.purpose === "preload"
+                                            ? "preload"
+                                            : "interactive",
+                                },
+                            ),
                     ),
             );
             if (!proxyRes) return;

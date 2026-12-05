@@ -9,7 +9,10 @@ export type VerifiedStreamRecovery =
     | { publishedAudioId: string }
     | { youtubeVideoId: string };
 
-type ClientStreamRecovery = Exclude<VerifiedStreamRecovery, { youtubeVideoId: string }>;
+type ClientStreamRecovery = Exclude<
+    VerifiedStreamRecovery,
+    { youtubeVideoId: string }
+>;
 
 const log = logger.child("MusicSourceFallback");
 
@@ -37,7 +40,11 @@ interface Input<T> {
     sessionId?: string;
     range?: string;
     signal: AbortSignal;
-    original(signal: AbortSignal, verifiedVideoId?: string, timeoutMs?: number): Promise<T>;
+    original(
+        signal: AbortSignal,
+        verifiedVideoId?: string,
+        timeoutMs?: number,
+    ): Promise<T>;
 }
 
 const recoveryBudgetMs = 8_000;
@@ -47,14 +54,26 @@ async function acquireVerifiedRecovery<T>(
     recover: NonNullable<Dependencies["recoverNotFound"]>,
 ) {
     const deadline = performance.now() + recoveryBudgetMs;
-    const signal = AbortSignal.any([input.signal, AbortSignal.timeout(recoveryBudgetMs)]);
-    for await (const candidate of recover(input.userId, input.videoId, signal)) {
+    const signal = AbortSignal.any([
+        input.signal,
+        AbortSignal.timeout(recoveryBudgetMs),
+    ]);
+    for await (const candidate of recover(
+        input.userId,
+        input.videoId,
+        signal,
+    )) {
         signal.throwIfAborted();
-        if (!("youtubeVideoId" in candidate)) return { candidate, client: candidate };
+        if (!("youtubeVideoId" in candidate))
+            return { candidate, client: candidate };
         try {
             const timeout = Math.floor(deadline - performance.now());
             if (timeout <= 0) break;
-            const stream = await input.original(input.signal, candidate.youtubeVideoId, timeout);
+            const stream = await input.original(
+                input.signal,
+                candidate.youtubeVideoId,
+                timeout,
+            );
             return { candidate, client: { stream } };
         } catch {
             signal.throwIfAborted();
@@ -218,10 +237,23 @@ export function createMusicSourceFallback(deps: Dependencies) {
                                 // Keep the prepared candidate in reserve until a
                                 // confirmed 404 can choose a verified source.
                                 if (deps.recoverNotFound && !primaryFailure) {
-                                    if (deps.preparedAlternateDeadlineMs !== undefined) {
+                                    if (
+                                        deps.preparedAlternateDeadlineMs !==
+                                        undefined
+                                    ) {
                                         preparedAlternateTimer = setTimeout(
-                                            () => startup.abort(new MusicSourceError("unavailable")),
-                                            Math.max(0, startedAt + deps.preparedAlternateDeadlineMs - now()),
+                                            () =>
+                                                startup.abort(
+                                                    new MusicSourceError(
+                                                        "unavailable",
+                                                    ),
+                                                ),
+                                            Math.max(
+                                                0,
+                                                startedAt +
+                                                    deps.preparedAlternateDeadlineMs -
+                                                    now(),
+                                            ),
                                         ).unref();
                                     }
                                     waiting = [primary, cancelled];
@@ -247,7 +279,11 @@ export function createMusicSourceFallback(deps: Dependencies) {
                             try {
                                 const verified = await Promise.race([
                                     withTimeout(
-                                        () => acquireVerifiedRecovery(input, recoverNotFound),
+                                        () =>
+                                            acquireVerifiedRecovery(
+                                                input,
+                                                recoverNotFound,
+                                            ),
                                         recoveryBudgetMs,
                                         "verified recording recovery",
                                         log,
@@ -261,7 +297,9 @@ export function createMusicSourceFallback(deps: Dependencies) {
                                 }
                             } catch {
                                 input.signal.throwIfAborted();
-                                log.debug("Verified recovery could not be opened");
+                                log.debug(
+                                    "Verified recovery could not be opened",
+                                );
                             }
                             throw error;
                         }
@@ -270,9 +308,7 @@ export function createMusicSourceFallback(deps: Dependencies) {
                             ?.code;
                         if (
                             !primarySignal.aborted &&
-                            ![429, 500, 502, 503, 504].includes(
-                                status ?? 0,
-                            ) &&
+                            ![429, 500, 502, 503, 504].includes(status ?? 0) &&
                             ![
                                 "ECONNABORTED",
                                 "ECONNREFUSED",
@@ -289,7 +325,9 @@ export function createMusicSourceFallback(deps: Dependencies) {
                     }
                     input.signal.throwIfAborted();
                     bindings.set(key, {
-                        recovery: selectedRecovery ?? ("redirect" in result ? result : undefined),
+                        recovery:
+                            selectedRecovery ??
+                            ("redirect" in result ? result : undefined),
                         expires: now() + 3_600_000,
                     });
                     return result;

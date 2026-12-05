@@ -21,9 +21,16 @@ export async function readVerifiedYouTubeAliases(
         check,
     );
     if (!identity?.verifiedCanonicalKey) return [];
-    const coverage = await collectVerifiedCanonicalFeedbackAliases([identity], check);
+    const coverage = await collectVerifiedCanonicalFeedbackAliases(
+        [identity],
+        check,
+    );
     check();
-    return [...(coverage.referencesByCanonicalKey.get(identity.verifiedCanonicalKey) ?? [])];
+    return [
+        ...(coverage.referencesByCanonicalKey.get(
+            identity.verifiedCanonicalKey,
+        ) ?? []),
+    ];
 }
 
 /** Recover only an administrator publication or a durable, unambiguous recording alias. */
@@ -36,7 +43,10 @@ export async function* resolveVerifiedYouTubeRecovery(
     const check = () => signal.throwIfAborted();
     check();
     if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) return;
-    const publishedAudioId = await readPublishedTrackAudio({ source: "youtube", trackId: videoId });
+    const publishedAudioId = await readPublishedTrackAudio({
+        source: "youtube",
+        trackId: videoId,
+    });
     check();
     if (publishedAudioId) {
         yield { publishedAudioId };
@@ -51,12 +61,18 @@ export async function* resolveVerifiedYouTubeRecovery(
     if (youtubeIds.length) {
         const unavailable = await unavailablePublicYouTubeIds(youtubeIds);
         check();
-        for (const alternate of youtubeIds.filter((id) => !unavailable.has(id)).slice(0, 2)) {
+        for (const alternate of youtubeIds
+            .filter((id) => !unavailable.has(id))
+            .slice(0, 2)) {
             yield { youtubeVideoId: alternate };
         }
     }
 
-    const native = aliases.filter((alias) => /^(?:vk:-?\d{1,20}_\d{1,20}|yandex:\d{1,20})$/.test(alias)).slice(0, 2);
+    const native = aliases
+        .filter((alias) =>
+            /^(?:vk:-?\d{1,20}_\d{1,20}|yandex:\d{1,20})$/.test(alias),
+        )
+        .slice(0, 2);
     if (!native.length) return;
     const wanted = await readRecording(videoId);
     check();
@@ -65,7 +81,13 @@ export async function* resolveVerifiedYouTubeRecovery(
         const [source, trackId] = alias.split(":");
         const provider = source === "vk" ? "vk" : "yandex";
         try {
-            const lease = await musicSourceResolver.resolve(userId, wanted, signal, provider, trackId);
+            const lease = await musicSourceResolver.resolve(
+                userId,
+                wanted,
+                signal,
+                provider,
+                trackId,
+            );
             check();
             if (lease) yield { redirect: lease.streamPath };
         } catch {

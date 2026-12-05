@@ -20,7 +20,12 @@ async function recordAvailability(videoId: string, unavailable: boolean) {
     try {
         await withTimeout(
             async () => {
-                if (unavailable) await cache().setEx(key(videoId), unavailableTtlSeconds, "1");
+                if (unavailable)
+                    await cache().setEx(
+                        key(videoId),
+                        unavailableTtlSeconds,
+                        "1",
+                    );
                 else await cache().del(key(videoId));
             },
             cacheDeadlineMs,
@@ -54,7 +59,9 @@ export async function observePublicYouTubeAudio<T extends { status: number }>(
 export async function unavailablePublicYouTubeIds(
     videoIds: readonly string[],
 ): Promise<Set<string>> {
-    const ids = [...new Set(videoIds.filter((id) => videoIdPattern.test(id)))].slice(0, 1000);
+    const ids = [
+        ...new Set(videoIds.filter((id) => videoIdPattern.test(id))),
+    ].slice(0, 1000);
     if (!redisClient.isReady || !ids.length) return new Set();
     try {
         const values = await withTimeout(

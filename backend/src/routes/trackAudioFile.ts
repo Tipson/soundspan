@@ -8,7 +8,7 @@ export function sendTrackAudioFile(
     versionId: string,
     onError: (error: unknown) => void,
 ): void {
-    res.set({ "ETag": `"${versionId}"`, "Cache-Control": "private, no-store" });
+    res.set({ ETag: `"${versionId}"`, "Cache-Control": "private, no-store" });
     res.sendFile(
         `${versionId}.mp3`,
         { root: trackAudioDirectory(), cacheControl: false, dotfiles: "deny" },

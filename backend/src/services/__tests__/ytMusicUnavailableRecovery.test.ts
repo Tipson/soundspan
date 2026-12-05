@@ -105,7 +105,9 @@ describe("YT Music unavailable recovery", () => {
         const deps = makeDependencies();
         deps.getStreamInfo.mockRejectedValueOnce(makeUnavailable(404));
         const service = createYtMusicUnavailableRecoveryService(deps);
-        await expect(service.recover("user-1", baseInput)).resolves.toMatchObject({ status: "no_candidate", persisted: false });
+        await expect(
+            service.recover("user-1", baseInput),
+        ).resolves.toMatchObject({ status: "no_candidate", persisted: false });
         expect(deps.findPlayableAlternate).not.toHaveBeenCalled();
         expect(deps.persistPlaylistReplacement).not.toHaveBeenCalled();
     });

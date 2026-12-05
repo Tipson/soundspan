@@ -122,7 +122,10 @@ import {
 import { getSystemSettings } from "../../utils/systemSettings";
 import { ytMusicUnavailableRecoveryService } from "../../services/ytMusicUnavailableRecovery";
 import { resolveVerifiedYouTubeRecovery } from "../../services/musicSources/verifiedYouTubeRecovery";
-import { canStreamTrackAudio, trackAudioDirectory } from "../../services/trackAudioVersions";
+import {
+    canStreamTrackAudio,
+    trackAudioDirectory,
+} from "../../services/trackAudioVersions";
 jest.mock("../../config", () => ({ config: { nodeEnv: "test" } }));
 import router from "../youtubeMusic";
 import { createRouteTestApp } from "./helpers/createRouteTestApp";
@@ -378,18 +381,36 @@ describe("youtube music public stream routes integration", () => {
     });
 
     it("serves published audio on the original authenticated route for both ranges after a 404", async () => {
-        const directory = await mkdtemp(join(tmpdir(), "soundspan-verified-audio-"));
+        const directory = await mkdtemp(
+            join(tmpdir(), "soundspan-verified-audio-"),
+        );
         const publishedAudioId = "1ac07ed3-8dec-4eab-8c11-b9379e3e3db9";
         try {
-            await writeFile(join(directory, `${publishedAudioId}.mp3`), "01234567");
+            await writeFile(
+                join(directory, `${publishedAudioId}.mp3`),
+                "01234567",
+            );
             jest.mocked(trackAudioDirectory).mockReturnValue(directory);
             jest.mocked(canStreamTrackAudio).mockResolvedValue(true);
-            jest.mocked(resolveVerifiedYouTubeRecovery).mockImplementationOnce(async function* () { yield { publishedAudioId }; });
-            mockGetStreamProxy.mockRejectedValueOnce({ response: { status: 404 } });
+            jest.mocked(resolveVerifiedYouTubeRecovery).mockImplementationOnce(
+                async function* () {
+                    yield { publishedAudioId };
+                },
+            );
+            mockGetStreamProxy.mockRejectedValueOnce({
+                response: { status: 404 },
+            });
 
-            const route = "/api/ytmusic/stream-public/phlYc_LMyAY?playbackSession=12345678-1000-4321-8000-0123456789ab";
-            for (const [range, contentRange] of [["bytes=0-3", "bytes 0-3/8"], ["bytes=4-7", "bytes 4-7/8"]]) {
-                const res = await request(app).get(route).set(AUTH_HEADER, AUTH_VALUE).set("Range", range);
+            const route =
+                "/api/ytmusic/stream-public/phlYc_LMyAY?playbackSession=12345678-1000-4321-8000-0123456789ab";
+            for (const [range, contentRange] of [
+                ["bytes=0-3", "bytes 0-3/8"],
+                ["bytes=4-7", "bytes 4-7/8"],
+            ]) {
+                const res = await request(app)
+                    .get(route)
+                    .set(AUTH_HEADER, AUTH_VALUE)
+                    .set("Range", range);
                 expect(res.status).toBe(206);
                 expect(res.headers["content-type"]).toMatch(/^audio\/mpeg/);
                 expect(res.headers["content-range"]).toBe(contentRange);
@@ -397,13 +418,48 @@ describe("youtube music public stream routes integration", () => {
                 expect(res.headers.location).toBeUndefined();
             }
             expect(mockGetStreamProxy).toHaveBeenCalledTimes(1);
-            expect(canStreamTrackAudio).toHaveBeenNthCalledWith(2, publishedAudioId, false);
+            expect(canStreamTrackAudio).toHaveBeenNthCalledWith(
+                2,
+                publishedAudioId,
+                false,
+            );
+
+            const invalidRange = await request(app)
+                .get(route)
+                .set(AUTH_HEADER, AUTH_VALUE)
+                .set("Range", "bytes=50-60");
+            expect(invalidRange.status).toBe(416);
 
             jest.mocked(canStreamTrackAudio).mockResolvedValueOnce(false);
-            const withdrawn = await request(app).get(route).set(AUTH_HEADER, AUTH_VALUE).set("Range", "bytes=4-7");
+            const withdrawn = await request(app)
+                .get(route)
+                .set(AUTH_HEADER, AUTH_VALUE)
+                .set("Range", "bytes=4-7");
             expect(withdrawn.status).toBe(404);
+
+            await rm(join(directory, `${publishedAudioId}.mp3`));
+            const missingFile = await request(app)
+                .get(route)
+                .set(AUTH_HEADER, AUTH_VALUE)
+                .set("Range", "bytes=4-7");
+            expect(missingFile.status).toBe(404);
         } finally {
             await rm(directory, { recursive: true, force: true });
         }
+    });
+
+    it("does not recover a passive preload after an upstream 404", async () => {
+        mockGetStreamProxy.mockRejectedValueOnce({ response: { status: 404 } });
+
+        const res = await request(app)
+            .get(
+                "/api/ytmusic/stream-public/phlYc_LMyAY?purpose=preload&playbackSession=12345678-1000-4321-8000-0123456789ab",
+            )
+            .set(AUTH_HEADER, AUTH_VALUE)
+            .set("Range", "bytes=0-3");
+
+        expect(res.status).toBe(404);
+        expect(resolveVerifiedYouTubeRecovery).not.toHaveBeenCalled();
+        expect(canStreamTrackAudio).not.toHaveBeenCalled();
     });
 });

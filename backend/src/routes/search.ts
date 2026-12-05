@@ -415,18 +415,31 @@ async function rankByPublicAudioAvailability<T extends { results: unknown[] }>(
 ): Promise<T> {
     const rows = payload.results.map((row) => {
         const videoId =
-            row && typeof row === "object" && "type" in row && row.type === "track" &&
-            "youtubeVideoId" in row && typeof row.youtubeVideoId === "string"
+            row &&
+            typeof row === "object" &&
+            "type" in row &&
+            row.type === "track" &&
+            "youtubeVideoId" in row &&
+            typeof row.youtubeVideoId === "string"
                 ? row.youtubeVideoId
                 : null;
         return { row, videoId };
     });
-    const unavailable = knownUnavailable ?? await unavailablePublicYouTubeIds(rows.flatMap(({ videoId }) => videoId ? [videoId] : []));
+    const unavailable =
+        knownUnavailable ??
+        (await unavailablePublicYouTubeIds(
+            rows.flatMap(({ videoId }) => (videoId ? [videoId] : [])),
+        ));
     if (!unavailable.size) return payload;
     const other: unknown[] = [];
     const failed: unknown[] = [];
     for (const { row, videoId } of rows) {
-        if (videoId && unavailable.has(videoId) && row && typeof row === "object") {
+        if (
+            videoId &&
+            unavailable.has(videoId) &&
+            row &&
+            typeof row === "object"
+        ) {
             failed.push({ ...row, sourceUnavailable: true });
         } else {
             other.push(row);
@@ -1095,7 +1108,9 @@ router.get("/discover", discoverMusicSearchLimiter, async (req, res) => {
                 );
                 const payload = JSON.parse(cached);
                 if (payload && Array.isArray(payload.results)) {
-                    return res.json(await rankByPublicAudioAvailability(payload));
+                    return res.json(
+                        await rankByPublicAudioAvailability(payload),
+                    );
                 }
             }
         } catch (err) {
@@ -1285,15 +1300,22 @@ router.get("/discover", discoverMusicSearchLimiter, async (req, res) => {
         }
         if (resolved.tracks || ytMusicTracks.length > 0) {
             unavailable = await unavailablePublicYouTubeIds(
-                ytMusicTracks.flatMap((track) => track.youtubeVideoId ? [track.youtubeVideoId] : []),
+                ytMusicTracks.flatMap((track) =>
+                    track.youtubeVideoId ? [track.youtubeVideoId] : [],
+                ),
             );
             const mergedTracks = mergeDiscoverTracks(
                 resolved.tracks || [],
                 unavailable.size
                     ? [
-                        ...ytMusicTracks.filter((track) => !unavailable.has(track.youtubeVideoId ?? "")),
-                        ...ytMusicTracks.filter((track) => unavailable.has(track.youtubeVideoId ?? "")),
-                    ]
+                          ...ytMusicTracks.filter(
+                              (track) =>
+                                  !unavailable.has(track.youtubeVideoId ?? ""),
+                          ),
+                          ...ytMusicTracks.filter((track) =>
+                              unavailable.has(track.youtubeVideoId ?? ""),
+                          ),
+                      ]
                     : ytMusicTracks,
             );
             logger.debug(

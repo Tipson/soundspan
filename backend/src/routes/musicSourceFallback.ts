@@ -6,7 +6,10 @@ import { resolveVerifiedYouTubeRecovery } from "../services/musicSources/verifie
 import { canStreamTrackAudio } from "../services/trackAudioVersions";
 import { observePublicYouTubeAudio } from "../services/youtubePlaybackAvailability";
 import { logger } from "../utils/logger";
-import { sendInternalRouteError, sendRouteError } from "../utils/routeErrorResponse";
+import {
+    sendInternalRouteError,
+    sendRouteError,
+} from "../utils/routeErrorResponse";
 import { sendTrackAudioFile } from "./trackAudioFile";
 
 const log = logger.child("YouTubeStreamRecovery");
@@ -39,16 +42,26 @@ const fallback = createMusicSourceFallback({
         resolveVerifiedYouTubeRecovery(userId, videoId, signal, recording),
 });
 /** Recover before the first audio bytes while preserving the original queue identity. */
-export async function acquireWithMusicSourceFallback<T extends { status: number }>(
+export async function acquireWithMusicSourceFallback<
+    T extends { status: number },
+>(
     req: Request,
     res: Response,
     signal: AbortSignal,
-    original: (signal: AbortSignal, verifiedVideoId?: string, timeoutMs?: number) => Promise<T>,
+    original: (
+        signal: AbortSignal,
+        verifiedVideoId?: string,
+        timeoutMs?: number,
+    ) => Promise<T>,
 ): Promise<T | null> {
     // Preloads cannot establish availability or start alternate playback.
     if (req.query.purpose === "preload") return original(signal);
     const videoId = String(req.params.videoId);
-    const acquire = (attempt: AbortSignal, alternateId?: string, timeoutMs?: number) =>
+    const acquire = (
+        attempt: AbortSignal,
+        alternateId?: string,
+        timeoutMs?: number,
+    ) =>
         observePublicYouTubeAudio(alternateId ?? videoId, attempt, () =>
             original(attempt, alternateId, timeoutMs),
         );
@@ -65,7 +78,10 @@ export async function acquireWithMusicSourceFallback<T extends { status: number 
         original: acquire,
     });
     if ("publishedAudioId" in result) {
-        const accessible = await canStreamTrackAudio(result.publishedAudioId, false);
+        const accessible = await canStreamTrackAudio(
+            result.publishedAudioId,
+            false,
+        );
         if (signal.aborted || res.destroyed) return null;
         if (accessible) {
             sendTrackAudioFile(res, result.publishedAudioId, (error) => {

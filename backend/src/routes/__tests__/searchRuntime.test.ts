@@ -148,8 +148,12 @@ describe("search route runtime behavior", () => {
         jest.clearAllMocks();
         mockRedisGet.mockResolvedValue(null);
         mockRedisSetEx.mockResolvedValue("OK");
-        (redisClient.withCommandOptions as jest.Mock).mockReturnValue(redisClient);
-        mockRedisMGet.mockImplementation(async (keys: string[]) => keys.map(() => null));
+        (redisClient.withCommandOptions as jest.Mock).mockReturnValue(
+            redisClient,
+        );
+        mockRedisMGet.mockImplementation(async (keys: string[]) =>
+            keys.map(() => null),
+        );
         mockArtistFindMany.mockResolvedValue([]);
         mockArtistFindFirst.mockResolvedValue(null);
         mockSimilarArtistFindMany.mockResolvedValue([]);
@@ -548,19 +552,39 @@ describe("search route runtime behavior", () => {
     });
 
     it("moves a recently failed public track below available results even on a cache hit", async () => {
-        const unavailable = { type: "track", youtubeVideoId: "IyuJP9S68n0", name: "Exact song" };
-        const available = { type: "track", youtubeVideoId: "phlYc_LMyAY", name: "Another recording" };
-        const cached = JSON.stringify({ results: [unavailable, available], aliasInfo: null });
+        const unavailable = {
+            type: "track",
+            youtubeVideoId: "IyuJP9S68n0",
+            name: "Exact song",
+        };
+        const available = {
+            type: "track",
+            youtubeVideoId: "phlYc_LMyAY",
+            name: "Another recording",
+        };
+        const cached = JSON.stringify({
+            results: [unavailable, available],
+            aliasInfo: null,
+        });
         const req = { query: { q: "song", type: "music", limit: "20" } };
-        mockRedisGet.mockResolvedValueOnce(cached).mockResolvedValueOnce(cached);
-        mockRedisMGet.mockResolvedValueOnce(["1", null]).mockResolvedValueOnce([null, null]);
+        mockRedisGet
+            .mockResolvedValueOnce(cached)
+            .mockResolvedValueOnce(cached);
+        mockRedisMGet
+            .mockResolvedValueOnce(["1", null])
+            .mockResolvedValueOnce([null, null]);
 
         const failed = createRes();
         await discoverHandler(req, failed);
-        expect(failed.body.results[1]).toHaveProperty("sourceUnavailable", true);
-        expect(failed.body.results.map((track: { youtubeVideoId: string }) => track.youtubeVideoId)).toEqual([
-            available.youtubeVideoId, unavailable.youtubeVideoId,
-        ]);
+        expect(failed.body.results[1]).toHaveProperty(
+            "sourceUnavailable",
+            true,
+        );
+        expect(
+            failed.body.results.map(
+                (track: { youtubeVideoId: string }) => track.youtubeVideoId,
+            ),
+        ).toEqual([available.youtubeVideoId, unavailable.youtubeVideoId]);
 
         const recovered = createRes();
         await discoverHandler(req, recovered);
@@ -571,21 +595,30 @@ describe("search route runtime behavior", () => {
     it("keeps the available search result when the first matching catalog entry returned 404", async () => {
         const dead = "IyuJP9S68n0";
         const alive = "phlYc_LMyAY";
-        mockRedisMGet.mockImplementation(async (keys: string[]) => keys.map((key) => key.endsWith(dead) ? "1" : null));
-        mockYtMusicSearch.mockResolvedValueOnce({ results: [dead, alive].map((providerTrackId) => ({
-            source: "youtube",
-            provider: "ytmusic",
-            providerTrackId,
-            title: "Rare Song",
-            artistName: "Rare Artist",
-            albumTitle: "One Album",
-            durationSec: 180,
-            thumbnailUrl: null,
-            raw: {},
-        })) });
+        mockRedisMGet.mockImplementation(async (keys: string[]) =>
+            keys.map((key) => (key.endsWith(dead) ? "1" : null)),
+        );
+        mockYtMusicSearch.mockResolvedValueOnce({
+            results: [dead, alive].map((providerTrackId) => ({
+                source: "youtube",
+                provider: "ytmusic",
+                providerTrackId,
+                title: "Rare Song",
+                artistName: "Rare Artist",
+                albumTitle: "One Album",
+                durationSec: 180,
+                thumbnailUrl: null,
+                raw: {},
+            })),
+        });
         const res = createRes();
-        await discoverHandler({ query: { q: "rare song", type: "music", limit: "20" } }, res);
-        expect(res.body.results).toEqual([expect.objectContaining({ youtubeVideoId: alive })]);
+        await discoverHandler(
+            { query: { q: "rare song", type: "music", limit: "20" } },
+            res,
+        );
+        expect(res.body.results).toEqual([
+            expect.objectContaining({ youtubeVideoId: alive }),
+        ]);
         expect(mockRedisSetEx).not.toHaveBeenCalled();
     });
 
