@@ -26,7 +26,11 @@
 - Find possible original recordings on YouTube in the web full-version editor, with duration matching, whitespace-tolerant version labels, and available upload dates.
 - Show a private annual listening recap in web history with top tracks, artists, source totals, and measured listening time.
 - Open the full-version audio dialog above the web player so upload and close remain accessible.
+- Wrap long track and artist names in the mobile web player and keep playback controls reachable on short screens. Open the full player from its artwork or track details and honor reduced-motion preferences when switching between players.
+- Keep the current track while scrolling vertically in the mobile web player. Escape and Back return keyboard focus to the mini-player, where Space activates the focused control.
 
+- Show Profile, Listening, Offline, and Security on the mobile web Settings overview. Keep unsaved drafts when switching sections and fit the automatic volume-leveling label on narrow screens.
+- Show Profile, Listening, Offline, and Security on the mobile web Settings overview. Keep unsaved drafts when switching sections, restore heading focus on browser Back and Forward, and fit the automatic volume-leveling label on narrow screens.
 - Keep the current track version when a new audio draft is missing from storage. In the web dialog, stage or clear a newly selected file before publishing an older draft. Offer replacement only on exact catalog results and preload the Android administrator role.
 - Provide a writable alternate-audio volume for the API in hardened single-host deployments with a read-only music library.
 - Try the standard recording when a full version disappears during playback startup.
@@ -36,6 +40,7 @@
 - Explain known download delays and failures on Android and let listeners retry eligible visible downloads together. Preserve network rules and server retry delays.
 - Skip repeated checks for alternate audio on Android when the server lacks the endpoint. Cancel a pending native start when playback is paused and expose timing stages in debug logs.
 - Explain source restrictions (HTTP 451) in Android playback and downloads. Start the next track when listeners explicitly skip a playback failure, while preserving a manual pause on ordinary skips.
+- Explain that the selected audio recording is unavailable when Android playback receives HTTP 404.
 
 - Let administrators upload, preview, publish, and withdraw an MP3 alternative for a catalog track. Prefer the published audio in web and Android playback, with a standard-version option in the Android player.
 
