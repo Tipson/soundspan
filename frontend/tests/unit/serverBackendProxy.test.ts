@@ -353,6 +353,13 @@ test("createBackendProxy returns a middleware exposing websocket upgrade", () =>
 
 test("resolveProxyTimeoutMs applies route-specific first-byte defaults", () => {
     assert.equal(resolveProxyTimeoutMs("/api/library", {}), 20_000);
+    assert.equal(
+        resolveProxyTimeoutMs(
+            "/api/track-audio/youtube/9ZgbzS3NdP0/draft/sefon",
+            {},
+        ),
+        90_000,
+    );
     assert.equal(resolveProxyTimeoutMs("/api/import/preview", {}), 150_000);
     assert.equal(resolveProxyTimeoutMs("/api/import/preview/", {}), 150_000);
     assert.equal(

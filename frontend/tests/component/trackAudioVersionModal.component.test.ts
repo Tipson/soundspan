@@ -17,6 +17,18 @@ const first = "7ced2bb5-2299-43f9-b036-587cd5b50f27";
 const second = "19b2ace6-d28a-4d70-9cb5-44fce755a86e";
 const uploads: File[] = [];
 const publications: string[] = [];
+const importSefon = mock.fn(
+    (
+        _target: TrackAudioTarget,
+        _input: {
+            url: string;
+            duration: number;
+            expectedDraftId: string | null;
+        },
+        _signal: AbortSignal,
+    ): Promise<TrackAudioVersions> =>
+        Promise.resolve({ draftId: second, publishedId: null }),
+);
 const searchCandidates = mock.fn(
     (
         _target: TrackAudioTarget,
@@ -40,6 +52,7 @@ const importCandidate = mock.fn(
 beforeEach(() => {
     searchCandidates.mock.resetCalls();
     importCandidate.mock.resetCalls();
+    importSefon.mock.resetCalls();
 });
 
 mock.module("@/lib/api", {
@@ -51,6 +64,7 @@ mock.module("@/lib/api", {
             }),
             searchTrackAudioCandidates: searchCandidates,
             importYouTubeTrackAudio: importCandidate,
+            importSefonTrackAudio: importSefon,
             uploadTrackAudio: async (_target: TrackAudioTarget, file: File) => {
                 uploads.push(file);
                 return { draftId: second, publishedId: null };
@@ -173,6 +187,40 @@ const metadata = {
     trackArtist: "Исполнитель",
     trackDuration: 225,
 };
+
+test("a Sefon link creates a playable draft without publishing it", async (t) => {
+    await mountCandidateSearch(t);
+    const input = document.querySelector<HTMLInputElement>('input[type="url"]');
+    assert.ok(input);
+    const form = input.form;
+    assert.ok(form);
+    const url = "https://sefon.pro/mp3/12345-example-track/";
+    const publishCount = publications.length;
+    await React.act(async () => {
+        const setValue = Object.getOwnPropertyDescriptor(
+            HTMLInputElement.prototype,
+            "value",
+        )?.set;
+        assert.ok(setValue);
+        setValue.call(input, url);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        form.dispatchEvent(
+            new Event("submit", { bubbles: true, cancelable: true }),
+        );
+    });
+    assert.equal(importSefon.mock.callCount(), 1);
+    assert.deepEqual(importSefon.mock.calls[0].arguments.slice(0, 2), [
+        searchTarget,
+        { url, duration: 225, expectedDraftId: first },
+    ]);
+    assert.equal(
+        document
+            .querySelector('[aria-label="Прослушать черновик"]')
+            ?.getAttribute("src"),
+        `/api/track-audio/versions/${second}/stream`,
+    );
+    assert.equal(publications.length, publishCount);
+});
 
 async function mountCandidateSearch(
     t: TestContext,

@@ -25,6 +25,10 @@ import {
 } from "../services/trackAudioVersions";
 import { findTrackAudioCandidates } from "../services/trackAudioCandidates";
 import { loadYouTubeDraftMp3 } from "../services/trackAudioYoutube";
+import {
+    loadSefonDraftMp3,
+    sefonTrackPageSchema,
+} from "../services/trackAudioSefon";
 import { sendRouteError } from "../utils/routeErrorResponse";
 import { createStreamProxyRequestAbort } from "./streamProxyRequestAbort";
 import { sendTrackAudioFile } from "./trackAudioFile";
@@ -48,6 +52,9 @@ const youtubeDraftInput = z
         expectedDraftId: audioVersionIdSchema.nullable(),
     })
     .strict();
+const sefonDraftInput = youtubeDraftInput.omit({ videoId: true }).extend({
+    url: sefonTrackPageSchema,
+});
 const parseMp3 = raw({
     type: "audio/mpeg",
     limit: MAX_TRACK_AUDIO_DRAFT_BYTES,
@@ -72,6 +79,7 @@ function reportVersionError(res: Response, error: unknown) {
         import_busy: 429,
         version_changed: 409,
         version_file_missing: 409,
+        sefon_unavailable: 502,
         youtube_unavailable: 502,
     }[error.kind];
     return sendRouteError(res, status, error.kind);
@@ -318,6 +326,76 @@ router.post(
             if (lifetime.wasClientAborted()) return;
             if (deadline.aborted)
                 return sendRouteError(res, 504, "youtube_import_timeout");
+            return reportVersionError(res, error);
+        } finally {
+            lifetime.dispose();
+        }
+    }),
+);
+
+/**
+ * @openapi
+ * /api/track-audio/{source}/{trackId}/draft/sefon:
+ *   parameters:
+ *     - { in: path, name: source, required: true, schema: { type: string, enum: [library, youtube, vk, yandex] } }
+ *     - { in: path, name: trackId, required: true, schema: { type: string } }
+ *   post:
+ *     summary: Stage a private audio draft from a Sefon track page
+ *     tags: [Streaming]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [url, duration, expectedDraftId]
+ *             properties:
+ *               url: { type: string, maxLength: 512, description: HTTPS track page at sefon.pro/mp3/ }
+ *               duration: { type: number, minimum: 0, exclusiveMinimum: true, maximum: 3600 }
+ *               expectedDraftId: { type: string, format: uuid, nullable: true }
+ *     responses:
+ *       201: { description: Private draft staged for preview }
+ *       400: { description: Invalid track or Sefon track page }
+ *       401: { description: Authentication required }
+ *       403: { description: Administrator required }
+ *       404: { description: Track not found }
+ *       409: { description: Draft changed during import }
+ *       422: { description: Unsupported audio format, size or duration }
+ *       429: { description: Import capacity reached }
+ *       502: { description: Sefon audio unavailable }
+ *       504: { description: Import deadline elapsed }
+ */
+router.post(
+    "/:source/:trackId/draft/sefon",
+    adminSurfaceLimiter,
+    requireAuth,
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+        const target = trackAudioTargetSchema.safeParse(req.params);
+        const input = sefonDraftInput.safeParse(req.body);
+        if (!target.success || !input.success)
+            return sendRouteError(
+                res,
+                400,
+                "Invalid track or Sefon track page",
+            );
+        const { url, duration, expectedDraftId } = input.data;
+        const lifetime = createStreamProxyRequestAbort(req, res);
+        const deadline = AbortSignal.timeout(30_000);
+        const signal = AbortSignal.any([lifetime.signal, deadline]);
+        try {
+            const versions = await stageTrackAudio(
+                target.data,
+                () => loadSefonDraftMp3(url, signal),
+                signal,
+                { duration, draftId: expectedDraftId },
+            );
+            if (!lifetime.wasClientAborted())
+                return res.status(201).json(versions);
+        } catch (error) {
+            if (lifetime.wasClientAborted()) return;
+            if (deadline.aborted)
+                return sendRouteError(res, 504, "sefon_import_timeout");
             return reportVersionError(res, error);
         } finally {
             lifetime.dispose();
