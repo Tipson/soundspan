@@ -29,10 +29,12 @@ jest.mock("../../utils/logger", () => ({
         info: jest.fn(),
         warn: jest.fn(),
         error: jest.fn(),
+        child: jest.fn(() => ({ debug: jest.fn(), warn: jest.fn() })),
     },
 }));
 
 jest.mock("../../config", () => ({ config: { nodeEnv: "test" } }));
+jest.mock("../../services/trackAudioVersions", () => ({}));
 
 const ytMusicService = {
     isAvailable: jest.fn(),

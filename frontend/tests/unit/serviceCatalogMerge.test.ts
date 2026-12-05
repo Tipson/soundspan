@@ -75,3 +75,13 @@ test("artist and album rows are preserved and input arrays are not mutated", () 
     assert.equal(result[1].versions?.length, 2);
     assert.equal(JSON.stringify(input), before);
 });
+
+test("known unavailable search rows stay below unrelated playable sources after merging", () => {
+    const unavailable = { ...youtube, sourceUnavailable: true as const };
+    const results = mergeServiceCatalogResults(
+        [unavailable],
+        [{ ...vk, title: "Different recording" }],
+    );
+    assert.equal(results[0].musicSourceRecording?.id, vk.id);
+    assert.deepEqual(results[1], unavailable);
+});

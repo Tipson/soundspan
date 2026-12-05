@@ -120,6 +120,8 @@ export interface DiscoverResult {
     streamSource?: "tidal" | "youtube";
     tidalTrackId?: number;
     youtubeVideoId?: string;
+    /** A recent public audio request for this exact source returned 404. */
+    sourceUnavailable?: true;
     duration?: number | null;
     browseId?: string;
     year?: string | null;

@@ -66,7 +66,7 @@ describe("YT Music unavailable recovery sidecar status boundary", () => {
         jest.clearAllMocks();
     });
 
-    it("starts alternate search when the sidecar returns exact HTTP 404", async () => {
+    it("leaves a confirmed HTTP 404 to verified stream recovery", async () => {
         mockClient.get.mockRejectedValueOnce({ response: { status: 404 } });
         const dependencies = createBoundaryDependencies();
         const service = createYtMusicUnavailableRecoveryService(dependencies);
@@ -85,7 +85,7 @@ describe("YT Music unavailable recovery sidecar status boundary", () => {
                 timeout: 15_000,
             },
         );
-        expect(dependencies.findPlayableAlternate).toHaveBeenCalledTimes(1);
+        expect(dependencies.findPlayableAlternate).not.toHaveBeenCalled();
     });
 
     it("rethrows transient HTTP 502 without starting alternate search", async () => {

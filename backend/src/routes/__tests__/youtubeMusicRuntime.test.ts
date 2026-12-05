@@ -19,8 +19,12 @@ jest.mock("../../utils/logger", () => ({
         info: jest.fn(),
         warn: jest.fn(),
         error: jest.fn(),
+        child: jest.fn(() => ({ debug: jest.fn(), warn: jest.fn() })),
     },
 }));
+
+jest.mock("../../services/trackAudioVersions", () => ({}));
+jest.mock("../../utils/redis", () => ({ redisClient: { isReady: false } }));
 
 const ytMusicService = {
     isAvailable: jest.fn(),
@@ -1103,6 +1107,39 @@ describe("youtube music route runtime behavior", () => {
             expect(authenticatedRes.body).toEqual(body);
             expect(publicRes.statusCode).toBe(status);
             expect(publicRes.body).toEqual(body);
+        },
+    );
+
+    it.each([
+        [503, "90", "90"],
+        [429, "30", "30"],
+        [503, "900", "900"],
+        [503, "901", undefined],
+        [503, "90, 120", undefined],
+        [429, "10 seconds", undefined],
+        [503, "9999999999999", undefined],
+        [503, ["90", "120"], undefined],
+        [502, "90", undefined],
+    ])(
+        "handles sidecar Retry-After on status %s with value %j",
+        async (status, header, expected) => {
+            for (const handler of [streamHandler, publicStreamHandler]) {
+                ytMusicService.getStreamProxy.mockRejectedValueOnce({
+                    response: { status, headers: { "retry-after": header } },
+                });
+                const req = {
+                    user: { id: "user-1" },
+                    params: { videoId: "vid-1" },
+                    query: {},
+                    headers: {},
+                };
+                const res = createRes();
+
+                await handler(req, res);
+
+                expect(res.statusCode).toBe(status);
+                expect(res.headers["Retry-After"]).toBe(expected);
+            }
         },
     );
 
