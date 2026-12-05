@@ -9,6 +9,9 @@ jest.mock("axios", () => ({
 jest.mock("../outboundUrlSafety", () => ({
     retainOutboundLookupGuard: () => () => undefined,
 }));
+jest.mock("../../config", () => ({
+    config: { sefonHttpsProxy: "http://proxy.test:8080" },
+}));
 jest.mock("../trackAudioVersions", () => ({
     MAX_TRACK_AUDIO_DRAFT_BYTES: 16 * 1024 * 1024,
     TrackAudioError: class extends Error {
@@ -20,6 +23,8 @@ jest.mock("../trackAudioVersions", () => ({
 
 const page = "https://sefon.pro/mp3/12345-example-track/";
 const file = "/api/mp3_download/direct/12345/sample-key/";
+const cdn =
+    "https://cdn2.sefon.pro/download/sample-signature/1796546631/639/sample.mp3";
 const signal = new AbortController().signal;
 
 function upstream(
@@ -27,13 +32,56 @@ function upstream(
     type: string,
     value: string,
     length?: number,
+    location?: string,
 ) {
     jest.mocked(axios.request).mockResolvedValueOnce({
         status,
-        headers: { "content-type": type, "content-length": length },
+        headers: { "content-type": type, "content-length": length, location },
         data: Readable.from([Buffer.from(value)]),
     });
 }
+
+test("reads the browser's download link and follows the exact provider CDN once", async () => {
+    const key = "1234567890";
+    const encoded = Array.from(key).reduce(
+        (value, digit) => value.split(digit).reverse().join(digit),
+        Buffer.from(file).toString("base64"),
+    );
+    upstream(
+        200,
+        "text/html",
+        `<a class="download url_protected" data-mp3_id="12345" data-key="${key}" href="#${encoded}">Download</a>`,
+    );
+    upstream(302, "text/html", "", undefined, cdn);
+    upstream(200, "application/octet-stream", "sample-mp3");
+    await expect(loadSefonDraftMp3(page, signal)).resolves.toEqual(
+        Buffer.from("sample-mp3"),
+    );
+    expect(axios.request).toHaveBeenNthCalledWith(
+        3,
+        expect.objectContaining({
+            url: cdn,
+            maxRedirects: 0,
+            proxy: false,
+            httpsAgent: expect.anything(),
+        }),
+    );
+});
+
+test("rejects a redirect outside the provider CDN", async () => {
+    upstream(200, "text/html", `<a href="${file}">Download</a>`);
+    upstream(
+        302,
+        "text/html",
+        "",
+        undefined,
+        cdn.replace("cdn2.sefon.pro", "unrelated.example"),
+    );
+    await expect(loadSefonDraftMp3(page, signal)).rejects.toMatchObject({
+        kind: "sefon_unavailable",
+    });
+    expect(axios.request).toHaveBeenCalledTimes(2);
+});
 
 test.each([file, `https://sefon.pro${file}`])(
     "reads the exact page and its same-track download link %s",

@@ -546,6 +546,17 @@ const envSchema = z
                 "AUDIUS_HTTPS_PROXY must be an HTTP(S) proxy URL",
             )
             .optional(),
+        SEFON_HTTPS_PROXY: z
+            .string()
+            .trim()
+            .refine(
+                (value) =>
+                    !value ||
+                    (URL.canParse(value) &&
+                        ["http:", "https:"].includes(new URL(value).protocol)),
+                "SEFON_HTTPS_PROXY must be an HTTP(S) proxy URL",
+            )
+            .optional(),
         REMOTE_ANALYSIS_DAILY_BUDGET: remoteAnalysisDailyBudgetEnvSchema,
         REMOTE_ANALYSIS_CONCURRENCY: remoteAnalysisConcurrencyEnvSchema,
         LOUDNESS_BACKFILL_BATCH_SIZE: loudnessBackfillBatchSizeEnvSchema,
@@ -984,6 +995,7 @@ export const config = {
     },
 
     audiusHttpsProxy: process.env.AUDIUS_HTTPS_PROXY?.trim() || undefined,
+    sefonHttpsProxy: process.env.SEFON_HTTPS_PROXY?.trim() || undefined,
     federation: {
         // SystemSettings has no instance-name field today. Container/host name
         // is the established deployment identity fallback for federation v1.

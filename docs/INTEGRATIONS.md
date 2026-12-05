@@ -331,7 +331,9 @@ existing draft and published audio.
 
 For Sefon, paste a `https://sefon.pro/mp3/…` track page into
 **Ссылка на трек в Sefon**. The API server must be able to reach Sefon over
-HTTPS and receive the page's same-site MP3 download. The server checks the MP3
+HTTPS and receive the linked MP3 from the same site or its supported CDN.
+Set `SEFON_HTTPS_PROXY` to route only these requests through a trusted HTTP(S)
+CONNECT proxy. The server checks the MP3
 format, size and duration before staging it. Preview the draft and publish it
 with the same controls used for a YouTube draft.
 

@@ -707,6 +707,7 @@ When `deploymentMode=individual` and `backendWorker.enabled=true`, the chart inj
 | `FEATURE_AUDIUS` | `config.features.audius` | No | App default: `false`. Enables Audius for all authenticated accounts. |
 | `AUDIUS_PREVIEW_USER_ID` | `config.audius.previewUserId` | No | Unset by default. Enables Audius for one authenticated account while global access is off. |
 | `AUDIUS_HTTPS_PROXY` | `config.audius.httpsProxy` | No | Unset by default. Trusted Audius-only HTTP(S) CONNECT proxy. Use `envFrom` when the URL contains credentials. |
+| `SEFON_HTTPS_PROXY` | `config.sefon.httpsProxy` | No | Unset by default. Trusted HTTP(S) CONNECT proxy for Sefon imports. Use `envFrom` for credentials. |
 | `FEDERATION_ENABLED` | `config.features.federation` | No | `false` |
 | `SCAN_FILE_CONCURRENCY` | `config.scanFileConcurrency` | No | App default: `3` (chart leaves unset unless configured) |
 | `CATALOG_PERSISTENCE` | `config.catalogPersistence` | No | App default: `true` (chart leaves unset unless configured) |
