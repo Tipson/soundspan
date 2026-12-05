@@ -31,6 +31,7 @@ const ENV_CATEGORIES = {
     OpenAI: ["OPENAI_API_KEY"],
     Audiobookshelf: ["AUDIOBOOKSHELF_URL", "AUDIOBOOKSHELF_API_KEY"],
     Audius: ["FEATURE_AUDIUS", "AUDIUS_PREVIEW_USER_ID", "AUDIUS_HTTPS_PROXY"],
+    Sefon: ["SEFON_HTTPS_PROXY"],
     "Play Accounting": ["PLAY_CREATION_MODE", "PLAY_CREATION_COHORT_USER_IDS"],
     "Docker Paths": ["MUSIC_PATH", "DOWNLOAD_PATH", "MOBILE_RELEASE_ROOT"],
     "Recommendations & Remote Analysis": [

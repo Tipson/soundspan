@@ -46,6 +46,7 @@ export class TrackAudioError extends Error {
             | "duration_mismatch"
             | "import_busy"
             | "track_not_found"
+            | "sefon_unavailable"
             | "youtube_unavailable"
             | "version_changed"
             | "version_file_missing",

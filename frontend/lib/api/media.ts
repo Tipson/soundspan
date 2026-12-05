@@ -116,6 +116,28 @@ export function WithMedia<TBase extends ApiClientConstructor>(Base: TBase) {
             );
         }
 
+        /** Stage a Sefon track page for preview and separate publication. */
+        importSefonTrackAudio(
+            target: TrackAudioTarget,
+            selection: {
+                url: string;
+                duration: number;
+                expectedDraftId: string | null;
+            },
+            signal: AbortSignal,
+        ) {
+            return this.request<TrackAudioVersions>(
+                `${trackAudioEndpoint(target)}/draft/sefon`,
+                {
+                    method: "POST",
+                    body: JSON.stringify(selection),
+                    signal,
+                    timeoutMs: 40_000,
+                    retryOnTimeout: false,
+                },
+            );
+        }
+
         /** Stage one MP3 for listening before publication. */
         uploadTrackAudio(
             target: TrackAudioTarget,

@@ -21,6 +21,7 @@
 
 ## Unreleased
 
+- Import an MP3 from a Sefon track page into the web administrator's full-version draft for preview and separate publication.
 - Pin `filelock` 4.3.3 in the Vibe provider and AIO runtime dependency locks.
 - Allow private Audius preview for one Soundspan account and play its tracks through a dedicated outbound proxy when configured.
 - Keep lyrics for distinct songs with non-Latin titles separate. Check the title, artist and known duration before using lyrics from LRCLIB.
