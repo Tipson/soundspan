@@ -535,11 +535,17 @@ const envSchema = z
         REMOTE_ANALYSIS_ENABLED: booleanEnvSchema,
         FEATURE_AUDIUS: booleanEnvSchema,
         AUDIUS_PREVIEW_USER_ID: z.string().trim().max(128).optional(),
-        AUDIUS_HTTPS_PROXY: z.string().trim().refine(
-            (value) => !value || (URL.canParse(value) &&
-                ["http:", "https:"].includes(new URL(value).protocol)),
-            "AUDIUS_HTTPS_PROXY must be an HTTP(S) proxy URL",
-        ).optional(),
+        AUDIUS_HTTPS_PROXY: z
+            .string()
+            .trim()
+            .refine(
+                (value) =>
+                    !value ||
+                    (URL.canParse(value) &&
+                        ["http:", "https:"].includes(new URL(value).protocol)),
+                "AUDIUS_HTTPS_PROXY must be an HTTP(S) proxy URL",
+            )
+            .optional(),
         REMOTE_ANALYSIS_DAILY_BUDGET: remoteAnalysisDailyBudgetEnvSchema,
         REMOTE_ANALYSIS_CONCURRENCY: remoteAnalysisConcurrencyEnvSchema,
         LOUDNESS_BACKFILL_BATCH_SIZE: loudnessBackfillBatchSizeEnvSchema,
@@ -966,7 +972,8 @@ export const config = {
         requests: parseEnvBool(process.env.FEATURE_REQUESTS, true),
         // Independent Audius catalog; never an automatic playback fallback.
         audius: parseEnvBool(process.env.FEATURE_AUDIUS, false),
-        audiusPreviewUserId: process.env.AUDIUS_PREVIEW_USER_ID?.trim() || undefined,
+        audiusPreviewUserId:
+            process.env.AUDIUS_PREVIEW_USER_ID?.trim() || undefined,
     },
 
     requests: {

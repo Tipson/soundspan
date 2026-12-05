@@ -11,11 +11,12 @@ jest.mock("../../services/audius", () => ({
 jest.mock("../../config", () => ({ config: { features: { audius: false } } }));
 jest.mock("../../middleware/auth", () => ({
     requireAuth: (req: Request, res: Response, next: NextFunction) => {
-        const account = req.headers.authorization === "Bearer private-fixture"
-            ? "user-1"
-            : req.headers.authorization === "Bearer other-fixture"
-              ? "user-2"
-              : undefined;
+        const account =
+            req.headers.authorization === "Bearer private-fixture"
+                ? "user-1"
+                : req.headers.authorization === "Bearer other-fixture"
+                  ? "user-2"
+                  : undefined;
         if (!account)
             return res.status(401).json({ error: "Not authenticated" });
         req.user = { id: account, username: "fixture", role: "user" };
@@ -44,12 +45,24 @@ describe("opt-in authenticated Audius API", () => {
         config.features.audius = false;
         Object.assign(config.features, { audiusPreviewUserId: "user-1" });
         mockSearch.mockResolvedValueOnce([]);
-        mockResolveStream.mockResolvedValueOnce("https://creatornode.audius.co/media");
+        mockResolveStream.mockResolvedValueOnce(
+            "https://creatornode.audius.co/media",
+        );
         for (const path of ["search?query=RAC", "tracks/7AlA9/playback"]) {
-            expect((await request(app).get(`/api/audius/${path}`)
-                .set("Authorization", "Bearer other-fixture")).status).toBe(404);
-            expect((await request(app).get(`/api/audius/${path}`)
-                .set("Authorization", "Bearer private-fixture")).status).toBe(200);
+            expect(
+                (
+                    await request(app)
+                        .get(`/api/audius/${path}`)
+                        .set("Authorization", "Bearer other-fixture")
+                ).status,
+            ).toBe(404);
+            expect(
+                (
+                    await request(app)
+                        .get(`/api/audius/${path}`)
+                        .set("Authorization", "Bearer private-fixture")
+                ).status,
+            ).toBe(200);
         }
         expect(mockSearch).toHaveBeenCalledTimes(1);
         expect(mockResolveStream).toHaveBeenCalledTimes(1);

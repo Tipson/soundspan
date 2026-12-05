@@ -12,7 +12,10 @@ import {
 
 /** Use a dedicated authenticated HTTPS tunnel only for validated Audius destinations. */
 export const audiusHttpsAgent = config.audiusHttpsProxy
-    ? new Agent({ keepAlive: true, proxyEnv: { HTTPS_PROXY: config.audiusHttpsProxy } })
+    ? new Agent({
+          keepAlive: true,
+          proxyEnv: { HTTPS_PROXY: config.audiusHttpsProxy },
+      })
     : undefined;
 
 /** Sanitized unsupported transport result; never contains signed URLs or raw headers. */

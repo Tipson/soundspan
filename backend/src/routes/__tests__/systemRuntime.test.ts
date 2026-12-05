@@ -93,11 +93,17 @@ describe("system routes runtime", () => {
     it("advertises Audius privately to the configured preview account", async () => {
         Object.assign(config.features, { audiusPreviewUserId: "preview-1" });
         mockGetFeatures.mockResolvedValue({});
-        for (const [id, audius] of [["other", false], ["preview-1", true]] as const) {
+        for (const [id, audius] of [
+            ["other", false],
+            ["preview-1", true],
+        ] as const) {
             const res = createRes();
             await getFeatures({ user: { id } } as any, res);
             expect(res.body.audius).toBe(audius);
-            expect(res.setHeader).toHaveBeenCalledWith("Cache-Control", "private, no-store");
+            expect(res.setHeader).toHaveBeenCalledWith(
+                "Cache-Control",
+                "private, no-store",
+            );
         }
     });
 
