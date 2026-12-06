@@ -22,6 +22,7 @@ import '../features/shares/share_models.dart';
 import '../features/shares/share_sheet.dart';
 import '../features/history/history_controller.dart';
 import '../features/history/history_repository.dart';
+import '../features/history/year_recap.dart';
 import '../features/history/history_screen.dart';
 import '../features/home/home_models.dart';
 import '../features/home/home_screen.dart';
@@ -256,6 +257,9 @@ class _OwnerShellState extends State<OwnerShell>
         .currentState
         ?.popUntil((route) => route.isFirst);
   }
+
+  void _openYearRecap() =>
+      _launch(const AppDestination(AppRouteKind.yearRecap), overlay: true);
 
   void _launch(AppDestination destination, {bool overlay = false}) =>
       _report(_open(destination, overlay: overlay));
@@ -946,6 +950,15 @@ class _OwnerShellState extends State<OwnerShell>
             onDownload: (tracks) => _download(tracks, sourceContext: context),
             onRadio: (track) => _openRadio(RadioSeed.track(track)),
           );
+        case AppRouteKind.yearRecap:
+          final repository = HistoryRepository(
+            transport: owner.transport,
+            authority: owner.authority,
+            fence: s.fence,
+            networkPolicy: owner.policy,
+          );
+          retire(repository.dispose);
+          return YearRecapScreen(load: repository.yearRecap);
         case AppRouteKind.history:
           final c = HistoryController(
             repository: HistoryRepository(
@@ -958,6 +971,7 @@ class _OwnerShellState extends State<OwnerShell>
           );
           retire(c.dispose);
           return HistoryScreen(
+            onOpenYearRecap: _openYearRecap,
             controller: c,
             onTrackActions: (track, target) =>
                 _extrasActions(track, target, sourceContext: context),
@@ -977,6 +991,7 @@ class _OwnerShellState extends State<OwnerShell>
           return switch (destination.id) {
             'updates' => _appUpdatePage(retire),
             'profile' => OwnerProfileScreen(
+              onOpenYearRecap: _openYearRecap,
               session: s,
               pickAvatar: s.settings.canUpload ? widget.pickAvatar : null,
               onAccount: () =>
@@ -1300,6 +1315,7 @@ class _OwnerShellState extends State<OwnerShell>
             ),
             destinations: {
               AppTab.home: (_) => HomeScreen(
+                onOpenYearRecap: _openYearRecap,
                 controller: s.home,
                 visibility: _visibility.home,
                 onOpenWave: () => s.router.selectTab(AppTab.wave),

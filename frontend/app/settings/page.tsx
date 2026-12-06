@@ -9,6 +9,7 @@ import { GradientSpinner } from "@/components/ui/GradientSpinner";
 import { useInlineStatus } from "@/components/ui/InlineStatus";
 import { SettingsSaveDock } from "@/features/settings/components/SettingsSaveDock";
 import { UserSettingsLayout } from "@/features/settings/components/UserSettingsLayout";
+import { YearListeningRecap } from "@/features/history/components/YearListeningRecap";
 import { ru } from "@/lib/i18n/ru";
 
 // Section components
@@ -105,6 +106,7 @@ function UserSettingsForm() {
             sections={{
                 profile: (
                     <>
+                        <YearListeningRecap />
                         <AccountSection
                             settings={userSettings}
                             onUpdate={updateUserSettings}

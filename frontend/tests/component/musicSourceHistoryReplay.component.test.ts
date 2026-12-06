@@ -24,9 +24,6 @@ const trackLists: Array<{
 }> = [];
 let readHistory = async () => history;
 mock.module("next/navigation", { namedExports: { useRouter: () => router } });
-mock.module("lucide-react", {
-    namedExports: { AlertCircle: Icon, History: Icon, ListMusic: Icon },
-});
 mock.module("@/components/ui/Button", { namedExports: { Button: Wrapper } });
 mock.module("@/components/ui/EmptyState", {
     namedExports: {
@@ -137,14 +134,17 @@ for (const provider of ["vk", "yandex"] as const) {
                 await new Promise<void>((done) => setImmediate(done));
             });
             assert.match(container.textContent ?? "", /История прослушиваний/);
+            assert.ok(
+                container.querySelector('button[aria-haspopup="dialog"]'),
+            );
             assert.match(container.textContent ?? "", /Недавно слушали \(2\)/);
             assert.ok(
                 container.querySelector('[data-consumer-surface="history"]'),
             );
             await React.act(async () =>
-                (
-                    container.querySelectorAll("button")[1] as HTMLButtonElement
-                ).click(),
+                Array.from(container.querySelectorAll("button"))
+                    .filter((button) => button.textContent === "Song")[1]
+                    .click(),
             );
             assert.equal(queues.length, 1);
             assert.equal(queues[0].index, 1);
