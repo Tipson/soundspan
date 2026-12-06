@@ -1,6 +1,7 @@
 "use client";
 
 import { LoadingScreen } from "@/components/ui/LoadingScreen";
+import { YearListeningRecap } from "@/features/history/components/YearListeningRecap";
 import { HomeMadeForYou } from "@/features/home/components/HomeMadeForYou";
 import { HomeListeningDashboard } from "@/features/home/components/HomeListeningDashboard";
 import { HomeWaveHero } from "@/features/home/components/HomeWaveHero";
@@ -106,6 +107,8 @@ function OnlineHomePage() {
                             isLoading={isPersonalizedLoading}
                         />
                     </div>
+
+                    <YearListeningRecap />
 
                     {isPersonalizedLoading && !personalizedFeed && (
                         <section
