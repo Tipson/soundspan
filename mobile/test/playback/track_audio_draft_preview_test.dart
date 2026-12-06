@@ -41,7 +41,7 @@ void main() {
     final operation = playTrackAudioDraft(
       media: ResolvedMedia(
         ref: const LibraryTrackRef('before'),
-        purpose: ResolvePurpose.preview,
+        purpose: ResolvePurpose.playback,
         fence: fence,
         uri: fence.owner.serverOrigin.resolve(
           '/api/track-audio/versions/$id/stream',

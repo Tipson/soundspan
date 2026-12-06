@@ -125,7 +125,7 @@ final class TrackAudioAdmin {
     final id = _versionId(draftId);
     final media = ResolvedMedia(
       ref: ref,
-      purpose: ResolvePurpose.preview,
+      purpose: ResolvePurpose.playback,
       fence: fence,
       uri: fence.owner.serverOrigin.resolve(
         '/api/track-audio/versions/$id/stream',

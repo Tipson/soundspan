@@ -20,7 +20,7 @@ Future<void> playTrackAudioDraft({
   required void Function(Duration) onPosition,
   @visibleForTesting AudioPlayer Function()? createPlayer,
 }) async {
-  if (media.purpose != ResolvePurpose.preview) throw invalidMedia;
+  if (media.draftAudioVersionId == null) throw invalidMedia;
   final authority = gateway.authority;
   final fence = media.fence;
   final ownerEvents = authority.changes.listen((_) {

@@ -47,11 +47,10 @@ final class RedirectPolicy {
       throw invalidMedia;
     }
     final draftId = media.draftAudioVersionId;
-    if (media.purpose == ResolvePurpose.preview
-        ? draftId == null ||
-              media.publishedAudioVersionId != null ||
-              media.renewableUri != null
-        : draftId != null) {
+    if (draftId != null &&
+        (media.purpose != ResolvePurpose.playback ||
+            media.publishedAudioVersionId != null ||
+            media.renewableUri != null)) {
       throw invalidMedia;
     }
     final versionId = draftId ?? media.publishedAudioVersionId;

@@ -5,7 +5,7 @@ import '../core/model/owner_key.dart';
 import '../core/model/track_ref.dart';
 import '../core/network/request_cancellation.dart';
 
-enum ResolvePurpose { playback, preload, download, preview }
+enum ResolvePurpose { playback, preload, download }
 
 /// Ephemeral transport state. Never put this object in queue persistence or
 /// player metadata; the player receives only a revocable MediaHandle.
