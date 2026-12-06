@@ -21,7 +21,11 @@
 
 ## Unreleased
 
-- Import an MP3 from a Sefon track page into the web administrator's full-version draft for preview and separate publication.
+- Preserve Sefon search titles and artist names when inline markup contains quoted angle brackets.
+- Load more tracks automatically near the end of an Android playlist and offer retry when a page fails.
+- Let Android administrators open audio replacement from playlist rows.
+- Automatically find Sefon recordings by track title and artist in the web and Android editors. Stage the selected recording for preview and separate publication. Keep the web editor tied to the selected track as the queue advances.
+- Group web administration into playback, library, access, and diagnostics with a direct route to search for tracks to edit.
 - Pin `filelock` 4.3.3 in the Vibe provider and AIO runtime dependency locks.
 - Allow private Audius preview for one Soundspan account and play its tracks through a dedicated outbound proxy when configured.
 - Keep lyrics for distinct songs with non-Latin titles separate. Check the title, artist and known duration before using lyrics from LRCLIB.

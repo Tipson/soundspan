@@ -9,6 +9,7 @@ import { asyncHandler } from "../middleware/asyncHandler";
 import {
     adminSurfaceLimiter,
     apiLimiter,
+    sefonSearchLimiter,
     streamingLimiter,
     ytMusicSearchLimiter,
 } from "../middleware/rateLimiter";
@@ -27,6 +28,7 @@ import { findTrackAudioCandidates } from "../services/trackAudioCandidates";
 import { loadYouTubeDraftMp3 } from "../services/trackAudioYoutube";
 import {
     loadSefonDraftMp3,
+    searchSefonTrackAudioCandidates,
     sefonTrackPageSchema,
 } from "../services/trackAudioSefon";
 import { sendRouteError } from "../utils/routeErrorResponse";
@@ -205,6 +207,76 @@ router.get(
             if (!lifetime.wasClientAborted()) return res.json(result);
         } catch (error) {
             if (!lifetime.wasClientAborted()) throw error;
+        } finally {
+            lifetime.dispose();
+        }
+    }),
+);
+
+/**
+ * @openapi
+ * /api/track-audio/{source}/{trackId}/candidates/sefon:
+ *   parameters:
+ *     - { in: path, name: source, required: true, schema: { type: string, enum: [library, youtube, vk, yandex] } }
+ *     - { in: path, name: trackId, required: true, schema: { type: string } }
+ *     - { in: query, name: title, required: true, schema: { type: string, minLength: 1, maxLength: 300 } }
+ *     - { in: query, name: artist, required: true, schema: { type: string, minLength: 1, maxLength: 300 } }
+ *     - { in: query, name: duration, required: true, schema: { type: number, minimum: 0, exclusiveMinimum: true, maximum: 3600 } }
+ *   get:
+ *     summary: Find Sefon track pages for administrator audition
+ *     tags: [Streaming]
+ *     responses:
+ *       200:
+ *         description: Up to eight candidate pages from Sefon
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               required: [candidates]
+ *               properties:
+ *                 candidates:
+ *                   type: array
+ *                   maxItems: 8
+ *                   items:
+ *                     type: object
+ *                     required: [url, title, artist, duration]
+ *                     properties:
+ *                       url: { type: string, format: uri, maxLength: 512 }
+ *                       title: { type: string, maxLength: 300 }
+ *                       artist: { type: string, maxLength: 300 }
+ *                       duration: { type: number, nullable: true, minimum: 0, exclusiveMinimum: true, maximum: 3600 }
+ *       400: { description: Invalid track identity or search metadata }
+ *       401: { description: Authentication required }
+ *       403: { description: Administrator required }
+ *       429: { description: Search capacity or request limit reached }
+ *       502: { description: Sefon search unavailable }
+ *       504: { description: Search deadline elapsed }
+ */
+router.get(
+    "/:source/:trackId/candidates/sefon",
+    adminSurfaceLimiter,
+    requireAuth,
+    requireAdmin,
+    sefonSearchLimiter,
+    asyncHandler(async (req, res) => {
+        const target = trackAudioTargetSchema.safeParse(req.params);
+        const search = candidateQuery.safeParse(req.query);
+        if (!target.success || !search.success)
+            return sendRouteError(res, 400, "Invalid track search");
+        const lifetime = createStreamProxyRequestAbort(req, res);
+        const deadline = AbortSignal.timeout(8_000);
+        const signal = AbortSignal.any([lifetime.signal, deadline]);
+        try {
+            const candidates = await searchSefonTrackAudioCandidates(
+                search.data,
+                signal,
+            );
+            if (!lifetime.wasClientAborted()) return res.json({ candidates });
+        } catch (error) {
+            if (lifetime.wasClientAborted()) return;
+            if (deadline.aborted)
+                return sendRouteError(res, 504, "sefon_search_timeout");
+            return reportVersionError(res, error);
         } finally {
             lifetime.dispose();
         }

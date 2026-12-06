@@ -17,6 +17,20 @@ const first = "7ced2bb5-2299-43f9-b036-587cd5b50f27";
 const second = "19b2ace6-d28a-4d70-9cb5-44fce755a86e";
 const uploads: File[] = [];
 const publications: string[] = [];
+const searchSefon = mock.fn(
+    (
+        _target: TrackAudioTarget,
+        _query: TrackAudioCandidateQuery,
+        _signal: AbortSignal,
+    ): Promise<{
+        candidates: {
+            url: string;
+            title: string;
+            artist: string;
+            duration: number | null;
+        }[];
+    }> => Promise.resolve({ candidates: [] }),
+);
 const importSefon = mock.fn(
     (
         _target: TrackAudioTarget,
@@ -50,6 +64,7 @@ const importCandidate = mock.fn(
         Promise.resolve({ draftId: second, publishedId: null }),
 );
 beforeEach(() => {
+    searchSefon.mock.resetCalls();
     searchCandidates.mock.resetCalls();
     importCandidate.mock.resetCalls();
     importSefon.mock.resetCalls();
@@ -63,6 +78,7 @@ mock.module("@/lib/api", {
                 publishedId: null,
             }),
             searchTrackAudioCandidates: searchCandidates,
+            searchSefonTrackAudioCandidates: searchSefon,
             importYouTubeTrackAudio: importCandidate,
             importSefonTrackAudio: importSefon,
             uploadTrackAudio: async (_target: TrackAudioTarget, file: File) => {
@@ -188,25 +204,47 @@ const metadata = {
     trackDuration: 225,
 };
 
-test("a Sefon link creates a playable draft without publishing it", async (t) => {
-    await mountCandidateSearch(t);
-    const input = document.querySelector<HTMLInputElement>('input[type="url"]');
-    assert.ok(input);
-    const form = input.form;
-    assert.ok(form);
+test("the editor searches Sefon automatically and stages only the chosen recording", async (t) => {
     const url = "https://sefon.pro/mp3/12345-example-track/";
+    searchSefon.mock.mockImplementationOnce(async () => ({
+        candidates: [
+            {
+                url: "https://sefon.pro/mp3/133-other-version/",
+                title: "Другая запись",
+                artist: "Исполнитель",
+                duration: 230,
+            },
+            {
+                url,
+                title: "Песня с Sefon",
+                artist: "Исполнитель",
+                duration: 227,
+            },
+        ],
+    }));
+    await mountCandidateSearch(t);
     const publishCount = publications.length;
+    assert.equal(searchSefon.mock.callCount(), 1);
+    assert.deepEqual(searchSefon.mock.calls[0].arguments.slice(0, 2), [
+        searchTarget,
+        {
+            title: metadata.trackName,
+            artist: metadata.trackArtist,
+            duration: 225,
+        },
+    ]);
+    const sefon = document.querySelector('section[aria-label="Sefon"]');
+    assert.ok(sefon);
+    assert.match(sefon.textContent ?? "", /Песня с Sefon/);
+    assert.match(sefon.textContent ?? "", /Исполнитель · 3:47/);
+    assert.equal(document.querySelector('input[type="url"]'), null);
+    assert.equal(importSefon.mock.callCount(), 0);
+    const selection = sefon.querySelector<HTMLButtonElement>(
+        'button[aria-label="Заменить черновик: Песня с Sefon, Исполнитель"]',
+    );
+    assert.ok(selection);
     await React.act(async () => {
-        const setValue = Object.getOwnPropertyDescriptor(
-            HTMLInputElement.prototype,
-            "value",
-        )?.set;
-        assert.ok(setValue);
-        setValue.call(input, url);
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-        form.dispatchEvent(
-            new Event("submit", { bubbles: true, cancelable: true }),
-        );
+        selection.click();
     });
     assert.equal(importSefon.mock.callCount(), 1);
     assert.deepEqual(importSefon.mock.calls[0].arguments.slice(0, 2), [
@@ -220,6 +258,70 @@ test("a Sefon link creates a playable draft without publishing it", async (t) =>
         `/api/track-audio/versions/${second}/stream`,
     );
     assert.equal(publications.length, publishCount);
+});
+
+test("a failed Sefon selection announces the error next to the results", async (t) => {
+    searchSefon.mock.mockImplementationOnce(async () => ({
+        candidates: [
+            {
+                url: "https://sefon.pro/mp3/133-other-version/",
+                title: "Другая запись",
+                artist: "Исполнитель",
+                duration: 230,
+            },
+        ],
+    }));
+    importSefon.mock.mockImplementationOnce(async () => {
+        throw Object.assign(new Error("version_changed"), { status: 409 });
+    });
+    await mountCandidateSearch(t);
+    const sefon = document.querySelector('section[aria-label="Sefon"]');
+    assert.ok(sefon);
+    await React.act(async () =>
+        buttonByText("Заменить черновик", sefon).click(),
+    );
+    const alert = sefon.querySelector('[role="alert"]');
+    assert.match(alert?.textContent ?? "", /Черновик уже изменился/);
+    assert.equal(document.activeElement, alert);
+    assert.equal(
+        document
+            .querySelector('[aria-label="Прослушать черновик"]')
+            ?.getAttribute("src"),
+        `/api/track-audio/versions/${first}/stream`,
+    );
+});
+
+test("Sefon search distinguishes a temporary outage from empty results", async (t) => {
+    searchSefon.mock.mockImplementationOnce(async () => {
+        throw new Error("catalog unavailable");
+    });
+    await mountCandidateSearch(t);
+    const sefon = document.querySelector('section[aria-label="Sefon"]');
+    assert.ok(sefon);
+    assert.match(
+        sefon.querySelector('[role="alert"]')?.textContent ?? "",
+        /Sefon/,
+    );
+    await React.act(async () => buttonByText("Повторить поиск", sefon).click());
+    assert.equal(searchSefon.mock.callCount(), 2);
+    assert.match(
+        sefon.querySelector('[role="status"]')?.textContent ?? "",
+        /Записи не найдены/,
+    );
+    assert.equal(importSefon.mock.callCount(), 0);
+});
+
+test("closing the editor cancels an in-flight Sefon search", async (t) => {
+    const response = Promise.withResolvers<{ candidates: [] }>();
+    searchSefon.mock.mockImplementationOnce(() => response.promise);
+    const { close } = await mountCandidateSearch(t);
+    const request = searchSefon.mock.calls[0]?.arguments[2];
+    assert.ok(request);
+    assert.equal(request.aborted, false);
+    await close();
+    assert.equal(request.aborted, true);
+    await React.act(async () => response.resolve({ candidates: [] }));
+    assert.equal(importSefon.mock.callCount(), 0);
 });
 
 async function mountCandidateSearch(
@@ -390,9 +492,13 @@ test("YouTube import stages the selected result and only publishes via the draft
     assert.equal(input.disabled, true);
     assert.equal(useCandidate.disabled, true);
     assert.equal(buttonByText("Опубликовать для всех").disabled, true);
-    assert.match(
-        document.querySelector('[role="status"]')?.textContent ?? "",
-        /YouTube/,
+    assert.ok(
+        Array.from(document.querySelectorAll('[role="status"]')).some(
+            (status) =>
+                status.textContent?.includes(
+                    "Готовим черновик из записи YouTube",
+                ),
+        ),
     );
 
     await React.act(async () =>

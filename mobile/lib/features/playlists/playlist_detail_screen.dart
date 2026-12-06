@@ -7,6 +7,7 @@ import '../../design_system/design_system.dart';
 import '../library/library_models.dart';
 import '../likes/preference_controller.dart';
 import '../likes/likes_models.dart';
+import '../search/catalog_actions.dart';
 import 'playlist_controller.dart';
 import 'playlist_editor_sheet.dart';
 import 'playlist_models.dart';
@@ -26,6 +27,7 @@ class PlaylistDetailScreen extends StatefulWidget {
     this.onDownload,
     this.onShare,
     this.onRadio,
+    this.trackActions = const CatalogActions(),
     this.smartShuffle,
     this.autoLoad = true,
   });
@@ -37,6 +39,7 @@ class PlaylistDetailScreen extends StatefulWidget {
   final Future<List<Track>?> Function()? onPickTracks;
   final FutureOr<void> Function(PlaylistSummary playlist)? onShare;
   final FutureOr<void> Function(String playlistId)? onRadio;
+  final CatalogActions trackActions;
   final bool autoLoad;
   final PlaylistSmartShuffle? smartShuffle;
   @override
@@ -44,11 +47,14 @@ class PlaylistDetailScreen extends StatefulWidget {
 }
 
 class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
+  static const _nextPageDistance = 320.0;
+  final _scroll = ScrollController();
   String? _failure;
   bool _playing = false;
   @override
   void initState() {
     super.initState();
+    _scroll.addListener(_onScroll);
     _load();
   }
 
@@ -57,6 +63,34 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
       unawaited(widget.controller.open(widget.playlistId!));
     }
   }
+
+  void _onScroll() {
+    final c = widget.controller;
+    _prefetch(c, c.state.detail);
+  }
+
+  void _prefetch(PlaylistController c, PlaylistDetail? detail) {
+    if (!mounted || widget.controller != c || !_scroll.hasClients) return;
+    final state = c.state;
+    final position = _scroll.position;
+    if (identical(state.detail, detail) &&
+        _canPrefetch(state) &&
+        position.hasContentDimensions &&
+        position.extentAfter <= _nextPageDistance &&
+        (ModalRoute.isCurrentOf(context) ?? true)) {
+      unawaited(c.loadMore());
+    }
+  }
+
+  bool _canPrefetch(PlaylistState state) =>
+      state.detail?.hasMore == true &&
+      !state.loading &&
+      !state.loadingMore &&
+      !state.busy &&
+      !state.uncertain &&
+      !state.deleted &&
+      state.failure == null &&
+      state.loadMoreFailure == null;
 
   @override
   void didUpdateWidget(PlaylistDetailScreen old) {
@@ -123,11 +157,31 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
     if (d == null) return;
     final enqueue = widget.onEnqueue;
     final download = widget.onDownload;
+    final manageAudio = widget.trackActions.manageAudio;
+    final route = ModalRoute.of(context);
+    bool current() =>
+        widget.controller == c &&
+        c.isCurrent &&
+        c.state.detail?.playlist.id == d.playlist.id &&
+        (route?.isCurrent ?? true);
+    final canManageAudio =
+        !item.pending &&
+        manageAudio != null &&
+        await widget.trackActions.canManageAudio?.call(item.track, c.fence) ==
+            true;
+    if (!mounted || !current()) return;
     Future<void> run(FutureOr<void> Function() action) => _run(c, () async {
-      if (c.state.detail?.playlist.id != d.playlist.id) return;
+      if (!current()) return;
       await action();
     });
     await MusicActionSheet.show(context, [
+      if (canManageAudio)
+        MusicAction(
+          id: 'audio-replace',
+          label: 'Заменить аудио',
+          icon: Icons.audio_file_outlined,
+          onSelected: () => run(() => manageAudio(item.track, c.fence)),
+        ),
       if (item.track.playable)
         MusicAction(
           id: 'play',
@@ -561,6 +615,7 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
   @override
   void dispose() {
     widget.smartShuffle?.cancel();
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -580,6 +635,10 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
       final smart = widget.smartShuffle;
       final state = c.state;
       final d = state.detail;
+      if (_canPrefetch(state)) {
+        // A newly loaded page may be shorter than the viewport.
+        WidgetsBinding.instance.addPostFrameCallback((_) => _prefetch(c, d));
+      }
       final playable = d?.items.any((e) => e.track.playable) ?? false;
       final title = d?.playlist.name ?? 'Плейлист';
       final largeText = MediaQuery.textScalerOf(context).scale(16) > 20.8;
@@ -735,6 +794,7 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 960),
                 child: CustomScrollView(
+                  controller: _scroll,
                   key: PageStorageKey(
                     'playlist:${d?.playlist.id ?? widget.playlistId}',
                   ),
@@ -755,15 +815,19 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
                               itemBuilder: (context, index) =>
                                   _row(c, d.items[index]),
                             ),
-                            if (d.hasMore)
+                            if (state.loadingMore)
+                              const SliverToBoxAdapter(
+                                child: MusicLoadingState(
+                                  label: 'Загружаем ещё треки',
+                                  rows: 1,
+                                ),
+                              )
+                            else if (state.loadMoreFailure case final failure?)
                               SliverToBoxAdapter(
-                                child: Padding(
-                                  padding: const EdgeInsets.only(top: 20),
-                                  child: MusicButton(
-                                    label: 'Загрузить ещё',
-                                    busy: state.loadingMore,
-                                    onPressed: c.loadMore,
-                                  ),
+                                child: MusicErrorState(
+                                  title: 'Не удалось загрузить ещё треки',
+                                  message: failure.message,
+                                  onRetry: c.loadMore,
                                 ),
                               ),
                           ],

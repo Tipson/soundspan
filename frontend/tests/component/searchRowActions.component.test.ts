@@ -67,7 +67,11 @@ mock.module("@/lib/audio-playback-context", {
 });
 
 mock.module("@/lib/auth-context", {
-    namedExports: { useAuth: () => ({ user: { role: state.role } }) },
+    namedExports: {
+        useAuth: () => ({
+            user: { id: "search-fixture-user", role: state.role },
+        }),
+    },
 });
 
 mock.module("@/lib/api", {

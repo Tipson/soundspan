@@ -11,7 +11,11 @@ import { musicSourceCatalog } from "../../services/musicSources/runtime";
 import { youtubeDownloadService } from "../../services/youtubeDownload";
 import { ytMusicService } from "../../services/youtubeMusic";
 import { loadYouTubeDraftMp3 } from "../../services/trackAudioYoutube";
-import { loadSefonDraftMp3 } from "../../services/trackAudioSefon";
+import {
+    loadSefonDraftMp3,
+    searchSefonTrackAudioCandidates,
+} from "../../services/trackAudioSefon";
+import { TrackAudioError } from "../../services/trackAudioVersions";
 import router from "../trackAudio";
 
 jest.mock("../../middleware/auth", () => ({
@@ -42,6 +46,7 @@ jest.mock("../../config", () => ({ config: { music: { musicPath: "" } } }));
 jest.mock("../../middleware/rateLimiter", () => ({
     apiLimiter: allow,
     adminSurfaceLimiter: allow,
+    sefonSearchLimiter: allow,
     streamingLimiter: allow,
     ytMusicSearchLimiter: allow,
 }));
@@ -74,6 +79,7 @@ jest.mock("../../services/musicSources/runtime", () => ({
 jest.mock("../../services/trackAudioSefon", () => ({
     ...jest.requireActual("../../services/trackAudioSefon"),
     loadSefonDraftMp3: jest.fn(),
+    searchSefonTrackAudioCandidates: jest.fn(),
 }));
 jest.mock("../../utils/systemSettings", () => ({
     getSystemSettings: jest.fn(),
@@ -118,10 +124,77 @@ const youtubeDraft = (body: Record<string, unknown> = {}) =>
             ...body,
         });
 const sefonUrl = "https://sefon.pro/mp3/12345-example-track/";
+const sefonSearch = () =>
+    request(app).get(`${base}/candidates/sefon`).query(candidateSearch);
 const sefonDraft = (body: Record<string, unknown> = {}) =>
     request(app)
         .post(`${base}/draft/sefon`)
         .send({ url: sefonUrl, duration: 13, expectedDraftId: null, ...body });
+
+test("only an administrator can search Sefon and valid results contain a track-page URL", async () => {
+    const result = {
+        url: sefonUrl,
+        title: candidateSearch.title,
+        artist: candidateSearch.artist,
+        duration: null,
+    };
+    const search = jest.mocked(searchSefonTrackAudioCandidates);
+    search.mockResolvedValue([result]);
+    await sefonSearch().expect(401);
+    await sefonSearch().set("x-user", "listener").expect(403);
+    await sefonSearch()
+        .query({ url: "https://sefon.pro/somewhere-else" })
+        .set("x-user", "admin")
+        .expect(400);
+    expect(search).not.toHaveBeenCalled();
+    await sefonSearch()
+        .set("x-user", "admin")
+        .expect("Cache-Control", "private, no-store")
+        .expect(200, { candidates: [result] });
+    expect(search).toHaveBeenCalledWith(
+        candidateSearch,
+        expect.any(AbortSignal),
+    );
+    expect(loadSefonDraftMp3).not.toHaveBeenCalled();
+    expect(prisma.trackAudioVersion.upsert).not.toHaveBeenCalled();
+});
+
+test.each([
+    ["sefon_unavailable", 502],
+    ["import_busy", 429],
+] as const)(
+    "returns %s instead of an empty successful Sefon result",
+    async (kind, status) => {
+        jest.mocked(searchSefonTrackAudioCandidates).mockRejectedValue(
+            new TrackAudioError(kind),
+        );
+        await sefonSearch()
+            .set("x-user", "admin")
+            .expect(status, { error: kind });
+    },
+);
+
+test("distinguishes a Sefon search deadline from provider failure", async () => {
+    const deadline = AbortSignal.abort(
+        new DOMException("deadline", "TimeoutError"),
+    );
+    const timeout = jest
+        .spyOn(AbortSignal, "timeout")
+        .mockReturnValueOnce(deadline);
+    jest.mocked(searchSefonTrackAudioCandidates).mockImplementationOnce(
+        async (_query, signal) => {
+            signal.throwIfAborted();
+            return [];
+        },
+    );
+    try {
+        await sefonSearch()
+            .set("x-user", "admin")
+            .expect(504, { error: "sefon_search_timeout" });
+    } finally {
+        timeout.mockRestore();
+    }
+});
 
 test("only administrators can stage a Sefon track and its preview stays private", async () => {
     jest.mocked(loadSefonDraftMp3).mockResolvedValue(file);
