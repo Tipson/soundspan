@@ -3,10 +3,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:soundspan/core/network/api_transport.dart';
 import 'package:soundspan/core/network/network_policy.dart';
 import 'package:soundspan/features/history/history_repository.dart';
+import 'package:soundspan/features/history/year_recap.dart';
 
 import '../support/collection_fixtures.dart';
-
-import 'package:soundspan/features/history/year_recap.dart';
 
 Map<String, Object?> report(int year, {int plays = 3}) => {
   'year': year,
@@ -94,6 +93,7 @@ void main() {
       await tester.tap(find.byTooltip('Далее'));
       await tester.pumpAndSettle();
     }
+    expect(find.text('На первом месте — Мой артист'), findsOneWidget);
     await tester.tap(find.text('Смотреть снова'));
     await tester.pumpAndSettle();
     expect(find.text('Твой год\nв музыке'), findsOneWidget);

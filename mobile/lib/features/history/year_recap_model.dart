@@ -1,6 +1,11 @@
 import '../library/library_models.dart';
 
-typedef RecapRank = ({String name, String? detail, int plays});
+typedef RecapRank = ({
+  String name,
+  String? detail,
+  int plays,
+  num? listenedSeconds,
+});
 
 /// Account listening report for a UTC calendar year.
 class YearRecap {
@@ -30,6 +35,9 @@ class YearRecap {
             name: collectionString(row[name]),
             detail: detail == null ? null : row[detail] as String?,
             plays: collectionCount(row['plays']),
+            listenedSeconds: row['listenedSeconds'] == null
+                ? null
+                : _seconds(row['listenedSeconds']),
           );
         }),
       );

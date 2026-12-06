@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import 'year_recap_model.dart';
@@ -209,7 +211,14 @@ class _YearRecapScreenState extends State<YearRecapScreen> {
 
   Widget _story(YearRecap recap) {
     final slides = [
-      _RecapSlide('ИТОГИ ГОДА', 'Твой год\nв музыке', '${recap.year}', _lime),
+      _RecapSlide(
+        'ИТОГИ ГОДА',
+        'Твой год\nв музыке',
+        '${recap.playCount}',
+        _lime,
+        description: _playNoun(recap.playCount),
+        art: _RecapArt.vinyl,
+      ),
       _RecapSlide(
         'ПРОСЛУШИВАНИЯ',
         'Время в музыке',
@@ -217,9 +226,10 @@ class _YearRecapScreenState extends State<YearRecapScreen> {
             ? '${recap.playCount}'
             : _duration(recap.listenedSeconds),
         _coral,
+        art: _RecapArt.waveform,
         description: recap.measuredPlayCount == 0
-            ? '${recap.playCount} прослушиваний. Данных о длительности нет.'
-            : '${recap.playCount} прослушиваний. Время учтено для ${recap.measuredPlayCount} из ${recap.playCount}.',
+            ? '${recap.playCount} ${_playNoun(recap.playCount)}. Данных о длительности нет.'
+            : '${recap.playCount} ${_playNoun(recap.playCount)}. Время учтено для ${recap.measuredPlayCount} из ${recap.playCount}.',
       ),
       _RecapSlide(
         'ИСПОЛНИТЕЛИ',
@@ -238,7 +248,11 @@ class _YearRecapScreenState extends State<YearRecapScreen> {
           for (final row in recap.sources)
             (
               name: _sourceNames[row.name] ?? row.name,
-              detail: row.detail,
+              detail: switch (row.listenedSeconds) {
+                final seconds? when seconds > 0 => _duration(seconds),
+                _ => null,
+              },
+              listenedSeconds: row.listenedSeconds,
               plays: row.plays,
             ),
         ],
@@ -246,8 +260,12 @@ class _YearRecapScreenState extends State<YearRecapScreen> {
       _RecapSlide(
         'SOUNDSPAN',
         'До встречи\nв музыке',
-        '${recap.year}',
+        null,
         _lavender,
+        description: recap.artists.isEmpty
+            ? '${recap.playCount} ${_playNoun(recap.playCount)} за год'
+            : 'На первом месте — ${recap.artists.first.name}',
+        art: _RecapArt.orbits,
       ),
     ];
     return Column(
@@ -347,12 +365,14 @@ class _RecapSlide extends StatelessWidget {
     this.accent, {
     this.description,
     this.ranks,
+    this.art,
   });
 
   final String label, title;
   final String? feature, description;
   final Color accent;
   final List<RecapRank>? ranks;
+  final _RecapArt? art;
 
   @override
   Widget build(BuildContext context) => ClipRRect(
@@ -369,20 +389,6 @@ class _RecapSlide extends StatelessWidget {
                 Color.alphaBlend(accent.withValues(alpha: .13), _night),
                 _night,
               ],
-            ),
-          ),
-        ),
-        Positioned(
-          top: -38,
-          right: -52,
-          child: IgnorePointer(
-            child: Transform.rotate(
-              angle: -.38,
-              child: Icon(
-                Icons.blur_circular_rounded,
-                size: 208,
-                color: accent.withValues(alpha: .18),
-              ),
             ),
           ),
         ),
@@ -432,6 +438,16 @@ class _RecapSlide extends StatelessWidget {
                 style: const TextStyle(color: Colors.white, fontSize: 16),
               ),
             ],
+            if (art case final artwork?)
+              Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 380),
+                  child: AspectRatio(
+                    aspectRatio: 1.08,
+                    child: CustomPaint(painter: _RecapArtwork(artwork, accent)),
+                  ),
+                ),
+              ),
             if (ranks case final rows?) ...[
               const SizedBox(height: 12),
               if (rows.isEmpty)
@@ -478,7 +494,7 @@ class _RecapSlide extends StatelessWidget {
                       ),
                       const SizedBox(width: 8),
                       Semantics(
-                        label: '${row.plays} прослушиваний',
+                        label: '${row.plays} ',
                         excludeSemantics: true,
                         child: Text(
                           '${row.plays}',
@@ -494,4 +510,135 @@ class _RecapSlide extends StatelessWidget {
       ],
     ),
   );
+}
+
+String _playNoun(int count) {
+  final lastTwo = count % 100;
+  if (lastTwo >= 11 && lastTwo <= 14) return 'прослушиваний';
+  return switch (count % 10) {
+    1 => 'прослушивание',
+    2 || 3 || 4 => 'прослушивания',
+    _ => 'прослушиваний',
+  };
+}
+
+enum _RecapArt { vinyl, waveform, orbits }
+
+class _RecapArtwork extends CustomPainter {
+  const _RecapArtwork(this.art, this.accent);
+
+  final _RecapArt art;
+  final Color accent;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final scale = size.shortestSide / 200;
+    canvas.translate(size.width / 2, size.height / 2);
+    canvas.scale(scale);
+    final ink = Paint()..isAntiAlias = true;
+    switch (art) {
+      case _RecapArt.vinyl:
+        const center = Offset(8, 2);
+        canvas.drawCircle(center, 74, ink..color = const Color(0xff211d47));
+        ink
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.1;
+        for (var groove = 26; groove <= 74; groove += 4) {
+          canvas.drawCircle(
+            center,
+            groove.toDouble(),
+            ink..color = accent.withValues(alpha: .36),
+          );
+        }
+        canvas.drawArc(
+          Rect.fromCircle(center: center, radius: 76),
+          .22,
+          2.8,
+          false,
+          ink
+            ..color = accent
+            ..strokeWidth = 4,
+        );
+        canvas.drawOval(
+          Rect.fromCenter(center: center, width: 184, height: 54),
+          ink
+            ..color = _coral
+            ..strokeWidth = 1.4,
+        );
+        ink.style = PaintingStyle.fill;
+        canvas.drawCircle(center, 22, ink..color = accent);
+        canvas.drawCircle(center, 3, ink..color = _night);
+        _spark(canvas, const Offset(-80, -42), 8, _coral);
+        _spark(canvas, const Offset(80, 46), 10, accent);
+      case _RecapArt.waveform:
+        ink.strokeCap = StrokeCap.round;
+        for (var bar = 0; bar < 25; bar++) {
+          final x = (bar - 12) * 7.0;
+          final wave = math.sin(bar * 1.4).abs();
+          final height = (10 + 64 * wave) * (1 - (x.abs() / 120));
+          final color = bar.isEven ? accent : _lavender;
+          canvas.drawLine(
+            Offset(x, -height),
+            Offset(x, height),
+            ink
+              ..color = color.withValues(alpha: .9)
+              ..strokeWidth = 3.5,
+          );
+        }
+        _spark(canvas, const Offset(66, -53), 10, _lime);
+        _spark(canvas, const Offset(-62, 54), 7, accent);
+      case _RecapArt.orbits:
+        ink
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.4;
+        for (var orbit = 0; orbit < 8; orbit++) {
+          canvas.save();
+          canvas.rotate(orbit * math.pi / 8);
+          canvas.drawOval(
+            Rect.fromCenter(center: Offset.zero, width: 174, height: 52),
+            ink
+              ..color = (orbit.isEven ? accent : _coral).withValues(alpha: .65),
+          );
+          canvas.restore();
+        }
+        _spark(canvas, Offset.zero, 24, _lime);
+        _spark(canvas, const Offset(-64, 51), 8, accent);
+        _spark(canvas, const Offset(73, -45), 10, _coral);
+    }
+  }
+
+  void _spark(Canvas canvas, Offset center, double radius, Color color) {
+    final path = Path()
+      ..moveTo(center.dx, center.dy - radius)
+      ..quadraticBezierTo(
+        center.dx + 2,
+        center.dy - 2,
+        center.dx + radius,
+        center.dy,
+      )
+      ..quadraticBezierTo(
+        center.dx + 2,
+        center.dy + 2,
+        center.dx,
+        center.dy + radius,
+      )
+      ..quadraticBezierTo(
+        center.dx - 2,
+        center.dy + 2,
+        center.dx - radius,
+        center.dy,
+      )
+      ..quadraticBezierTo(
+        center.dx - 2,
+        center.dy - 2,
+        center.dx,
+        center.dy - radius,
+      )
+      ..close();
+    canvas.drawPath(path, Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(_RecapArtwork oldDelegate) =>
+      art != oldDelegate.art || accent != oldDelegate.accent;
 }
