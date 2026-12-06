@@ -17,9 +17,11 @@ const podcast = {
 
 mock.module("lucide-react", {
     namedExports: {
+        AlertCircle: Icon,
         ArrowLeft: Icon,
         Book: Icon,
         CheckCircle: Icon,
+        ChevronRight: Icon,
         Clock: Icon,
         Link2: Icon,
         ListTree: Icon,
@@ -247,24 +249,6 @@ mock.module("@/components/ui/PeerBadge", {
     },
 });
 
-mock.module("@/features/settings/components/ui", {
-    namedExports: {
-        SettingsLayout: ({
-            children,
-            title,
-        }: {
-            children: React.ReactNode;
-            title: string;
-        }) =>
-            React.createElement(
-                "main",
-                { "data-settings-layout": true },
-                title,
-                children,
-            ),
-    },
-});
-
 mock.module("@/features/settings/hooks/useSystemSettings", {
     namedExports: {
         useSystemSettings: () => ({
@@ -339,7 +323,8 @@ test("admin keeps its save action and states inside the routed stage", async () 
     const html = renderToStaticMarkup(React.createElement(AdminPage));
 
     assert.match(html, /data-routed-surface="admin"/);
-    assert.match(html, /data-settings-layout="true"/);
+    assert.match(html, /aria-label="Группы администрирования"/);
+    assert.match(html, /aria-label="Подразделы администрирования"/);
     assert.match(html, /data-admin-save="true"[^>]*min-h-12/);
     assert.match(html, /data-admin-save="true"[^>]*bg-brand/);
 });
