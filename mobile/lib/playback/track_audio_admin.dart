@@ -49,6 +49,61 @@ final class TrackAudioAdminState {
   );
 }
 
+/// One Sefon candidate that can be staged as an administrator draft.
+final class SefonTrackCandidate {
+  const SefonTrackCandidate({
+    required this.title,
+    required this.artist,
+    required this.url,
+    this.duration,
+  });
+
+  final String title;
+  final String artist;
+  final String url;
+  final Duration? duration;
+
+  factory SefonTrackCandidate._fromJson(Object? data) {
+    if (data case {
+      'title': final String title,
+      'artist': final String artist,
+      'url': final String url,
+      'duration': final duration,
+    }) {
+      final page = Uri.tryParse(url);
+      if (title.trim().isNotEmpty &&
+          artist.trim().isNotEmpty &&
+          url.length <= 512 &&
+          page != null &&
+          page.scheme == 'https' &&
+          page.host == 'sefon.pro' &&
+          page.port == 443 &&
+          page.userInfo.isEmpty &&
+          page.path.startsWith('/mp3/') &&
+          (duration == null ||
+              duration is num && duration.isFinite && duration > 0)) {
+        return SefonTrackCandidate(
+          title: title,
+          artist: artist,
+          url: url,
+          duration: duration is num
+              ? Duration(
+                  milliseconds: (duration * Duration.millisecondsPerSecond)
+                      .round(),
+                )
+              : null,
+        );
+      }
+    }
+    throw _invalidSefonSearch;
+  }
+}
+
+const _invalidSefonSearch = AppFailure(
+  code: 'invalid_sefon_search',
+  message: 'Некорректный ответ поиска Sefon',
+);
+
 /// Manages alternate audio for exact tracks using the server's administrator role.
 final class TrackAudioAdmin {
   const TrackAudioAdmin({required this.transport, required this.authority});
@@ -94,6 +149,36 @@ final class TrackAudioAdmin {
     ),
     fence,
   );
+
+  /// Finds Sefon candidates for the selected catalog recording.
+  Future<List<SefonTrackCandidate>> searchSefon(
+    TrackAudioTarget target,
+    SessionFence fence, {
+    required String title,
+    required String artist,
+    required Duration duration,
+    RequestCancellation? cancellation,
+  }) async {
+    final response = await _request(
+      ApiRequest(
+        origin: fence.owner.serverOrigin,
+        method: ApiMethod.get,
+        path: '${target.apiPath}/candidates/sefon',
+        query: {
+          'title': title,
+          'artist': artist,
+          'duration': (duration.inMilliseconds / Duration.millisecondsPerSecond)
+              .toString(),
+        },
+        cancellation: cancellation,
+      ),
+      fence,
+    );
+    if (response.data case {'candidates': final List candidates}) {
+      return List.unmodifiable(candidates.map(SefonTrackCandidate._fromJson));
+    }
+    throw _invalidSefonSearch;
+  }
 
   /// Stages a Sefon track page on the server without publishing the draft.
   Future<TrackAudioAdminState> importSefon(
@@ -172,14 +257,17 @@ final class TrackAudioAdmin {
   Future<TrackAudioAdminState> _send(
     ApiRequest request,
     SessionFence fence,
-  ) async {
+  ) async =>
+      TrackAudioAdminState._fromJson((await _request(request, fence)).data);
+
+  Future<ApiResponse> _request(ApiRequest request, SessionFence fence) async {
     await authority.assertCurrent(fence);
     request.cancellation?.check();
     final response = await transport.send(request, fence: fence);
     await authority.assertCurrent(fence);
     request.cancellation?.check();
     response.requireSuccess();
-    return TrackAudioAdminState._fromJson(response.data);
+    return response;
   }
 
   static String _versionId(String id) {

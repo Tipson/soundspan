@@ -28,6 +28,7 @@ abstract final class TrackAudioAdminSheet {
     required Future<TrackAudioAdminState> Function() load,
     required Future<({String name, Uint8List bytes})?> Function() pickFile,
     required Future<TrackAudioAdminState> Function(Uint8List) upload,
+    required Future<List<SefonTrackCandidate>> Function()? searchSefon,
     required Future<TrackAudioAdminState> Function(String, String?)?
     importSefon,
     required PlayTrackAudioDraft playDraft,
@@ -52,6 +53,7 @@ abstract final class TrackAudioAdminSheet {
       load: load,
       pickFile: pickFile,
       upload: upload,
+      searchSefon: searchSefon,
       importSefon: importSefon,
       playDraft: playDraft,
       publish: publish,
@@ -68,6 +70,7 @@ class _TrackAudioAdminBody extends StatefulWidget {
     required this.load,
     required this.pickFile,
     required this.upload,
+    required this.searchSefon,
     required this.importSefon,
     required this.playDraft,
     required this.publish,
@@ -80,6 +83,7 @@ class _TrackAudioAdminBody extends StatefulWidget {
   final Future<TrackAudioAdminState> Function() load;
   final Future<_SelectedAudio?> Function() pickFile;
   final Future<TrackAudioAdminState> Function(Uint8List) upload;
+  final Future<List<SefonTrackCandidate>> Function()? searchSefon;
   final Future<TrackAudioAdminState> Function(String, String?)? importSefon;
   final PlayTrackAudioDraft playDraft;
   final Future<TrackAudioAdminState> Function(String) publish, withdraw;
@@ -100,7 +104,10 @@ class _TrackAudioAdminBodyState extends State<_TrackAudioAdminBody> {
   TrackAudioAdminState? _versions;
   _SelectedAudio? _file;
   String? _progress, _error;
-  final _sefonLink = TextEditingController();
+  List<SefonTrackCandidate>? _sefonCandidates;
+  String? _sefonSearchError;
+  bool _searchingSefon = false;
+  final _draftAnchor = GlobalKey();
   MediaCancellation? _preview;
   int? _previewSeconds;
   late final AppLifecycleListener _lifecycle;
@@ -117,7 +124,6 @@ class _TrackAudioAdminBodyState extends State<_TrackAudioAdminBody> {
     _lifecycle.dispose();
     widget.onDispose?.call();
     _preview?.cancel();
-    _sefonLink.dispose();
     super.dispose();
   }
 
@@ -153,18 +159,51 @@ class _TrackAudioAdminBodyState extends State<_TrackAudioAdminBody> {
     return false;
   }
 
-  Future<void> _refresh() => _run(
-    'Проверяем версии…',
-    widget.load,
-    (versions) => _versions = versions,
-    (error) => _error = switch (error) {
-      AppFailure(statusCode: 404) =>
-        'Эта версия сервера не поддерживает замену аудио.',
-      AppFailure(statusCode: 401 || 403) => _adminRequired,
-      AppFailure(code: 'offline_mode') => _offline,
-      _ => 'Не удалось проверить версии трека.',
-    },
-  );
+  Future<void> _refresh() async {
+    await _run(
+      'Проверяем версии…',
+      widget.load,
+      (versions) => _versions = versions,
+      (error) => _error = switch (error) {
+        AppFailure(statusCode: 404) =>
+          'Эта версия сервера не поддерживает замену аудио.',
+        AppFailure(statusCode: 401 || 403) => _adminRequired,
+        AppFailure(code: 'offline_mode') => _offline,
+        _ => 'Не удалось проверить версии трека.',
+      },
+    );
+    if (_versions != null &&
+        _sefonCandidates == null &&
+        _sefonSearchError == null) {
+      unawaited(_searchSefon());
+    }
+  }
+
+  Future<void> _searchSefon() async {
+    final search = widget.searchSefon;
+    if (search == null || _searchingSefon || !_checkSession()) return;
+    setState(() {
+      _searchingSefon = true;
+      _sefonSearchError = null;
+    });
+    try {
+      final candidates = await search();
+      if (_checkSession()) setState(() => _sefonCandidates = candidates);
+    } catch (error) {
+      if (!_checkSession()) return;
+      setState(() {
+        _sefonSearchError = switch (error) {
+          AppFailure(statusCode: 401 || 403) => _adminRequired,
+          AppFailure(statusCode: 404) =>
+            'Эта версия сервера не поддерживает поиск в Sefon.',
+          AppFailure(code: 'offline_mode') => _offline,
+          _ => 'Не удалось найти записи в Sefon.',
+        };
+      });
+    } finally {
+      if (mounted) setState(() => _searchingSefon = false);
+    }
+  }
 
   Future<void> _choose() => _run(
     'Выбираем файл…',
@@ -217,25 +256,27 @@ class _TrackAudioAdminBodyState extends State<_TrackAudioAdminBody> {
 
   Future<void> _importFromSefon(
     Future<TrackAudioAdminState> Function(String, String?) importSefon,
+    SefonTrackCandidate candidate,
     String? expectedDraftId,
   ) async {
-    final link = _sefonLink.text.trim();
-    if (link.isEmpty) return;
-    FocusScope.of(context).unfocus();
     await _run(
       'Получаем запись с Sefon…',
       () {
         _stopPreview();
-        return importSefon(link, expectedDraftId);
+        return importSefon(candidate.url, expectedDraftId);
       },
       (versions) {
         _versions = versions;
-        _sefonLink.clear();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          final anchor = _draftAnchor.currentContext;
+          if (anchor == null || !widget.isCurrent()) return;
+          unawaited(Scrollable.ensureVisible(anchor));
+        });
       },
       (error) {
         _error = switch (error) {
           AppFailure(statusCode: 400) =>
-            'Вставьте HTTPS-ссылку на страницу трека на sefon.pro.',
+            'Эта запись Sefon недоступна для импорта. Выберите другую.',
           AppFailure(statusCode: 401 || 403) => _adminRequired,
           AppFailure(statusCode: 409) =>
             'Черновик изменился. Обновите версии перед повторным импортом.',
@@ -245,7 +286,7 @@ class _TrackAudioAdminBodyState extends State<_TrackAudioAdminBody> {
             'Подождите, пока закончится подготовка другого черновика.',
           AppFailure(statusCode: 504) || AppFailure(code: 'network_timeout') => 'Импорт занял слишком много времени. Обновите версии и проверьте черновик.',
           AppFailure(code: 'offline_mode') => _offline,
-          _ => 'Не удалось получить запись с Sefon. Проверьте ссылку и повторите попытку.',
+          _ => 'Не удалось получить запись с Sefon. Повторите попытку.',
         };
         if (error is AppFailure &&
             (const {401, 403, 409, 504}.contains(error.statusCode) ||
@@ -307,7 +348,7 @@ class _TrackAudioAdminBodyState extends State<_TrackAudioAdminBody> {
     final draft = versions?.draftId;
     final published = versions?.publishedId;
     final importSefon = widget.importSefon;
-    final hasLink = _sefonLink.text.trim().isNotEmpty;
+    final candidates = _sefonCandidates;
     final previewing = _preview != null;
     final previewSeconds = _previewSeconds;
 
@@ -373,34 +414,9 @@ class _TrackAudioAdminBodyState extends State<_TrackAudioAdminBody> {
                           : 'Без цензуры · опубликовано',
                     ),
                   ),
-                  if (importSefon != null) ...[
-                    TextField(
-                      controller: _sefonLink,
-                      enabled: !busy && file == null,
-                      keyboardType: TextInputType.url,
-                      textInputAction: TextInputAction.done,
-                      autocorrect: false,
-                      maxLength: 512,
-                      onChanged: (_) => setState(() {}),
-                      decoration: const InputDecoration(
-                        labelText: 'Ссылка на трек в Sefon',
-                        hintText: 'https://sefon.pro/mp3/…',
-                        counterText: '',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    OutlinedButton(
-                      onPressed: busy || file != null || !hasLink
-                          ? null
-                          : () => _importFromSefon(importSefon, draft),
-                      child: const Text('Импортировать из Sefon'),
-                    ),
-                  ] else
-                    const Text(
-                      'Для импорта из Sefon нужна длительность трека до 1 часа.',
-                    ),
                   if (draft != null) ...[
                     Semantics(
+                      key: _draftAnchor,
                       liveRegion: true,
                       child: const Text('Черновик готов'),
                     ),
@@ -430,10 +446,8 @@ class _TrackAudioAdminBodyState extends State<_TrackAudioAdminBody> {
                       label: 'Опубликовать для всех',
                       disabledReason: file != null
                           ? 'Загрузите выбранный файл или сбросьте выбор.'
-                          : hasLink
-                          ? 'Импортируйте запись из Sefon или очистите ссылку.'
                           : null,
-                      onPressed: busy || file != null || hasLink
+                      onPressed: busy || file != null
                           ? null
                           : () => _change(
                               () => widget.publish(draft),
@@ -442,6 +456,44 @@ class _TrackAudioAdminBodyState extends State<_TrackAudioAdminBody> {
                             ),
                     ),
                   ],
+                  if (importSefon != null && widget.searchSefon != null) ...[
+                    Semantics(
+                      header: true,
+                      child: Text(
+                        'Записи в Sefon',
+                        style: theme.textTheme.titleMedium,
+                      ),
+                    ),
+                    if (_searchingSefon)
+                      Semantics(
+                        liveRegion: true,
+                        child: const Text('Ищем записи в Sefon…'),
+                      ),
+                    if (_sefonSearchError case final error?) ...[
+                      Semantics(liveRegion: true, child: Text(error)),
+                      OutlinedButton(
+                        onPressed: _searchSefon,
+                        child: const Text('Повторить поиск Sefon'),
+                      ),
+                    ],
+                    if (candidates != null && candidates.isEmpty)
+                      const Text('В Sefon ничего не найдено.'),
+                    if (candidates != null)
+                      for (final candidate in candidates)
+                        _SefonCandidateButton(
+                          candidate: candidate,
+                          onPressed: busy || file != null
+                              ? null
+                              : () => _importFromSefon(
+                                  importSefon,
+                                  candidate,
+                                  draft,
+                                ),
+                        ),
+                  ] else
+                    const Text(
+                      'Для поиска в Sefon нужна длительность трека до 1 часа.',
+                    ),
                   Text(file?.name ?? 'Аудиофайл MP3 до 16 МиБ'),
                   if (file != null)
                     TextButton(
@@ -451,7 +503,7 @@ class _TrackAudioAdminBodyState extends State<_TrackAudioAdminBody> {
                       child: const Text('Сбросить выбор файла'),
                     ),
                   OutlinedButton(
-                    onPressed: busy || hasLink ? null : _choose,
+                    onPressed: busy ? null : _choose,
                     child: const Text('Выбрать MP3'),
                   ),
                   MusicButton(
@@ -480,6 +532,39 @@ class _TrackAudioAdminBodyState extends State<_TrackAudioAdminBody> {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _SefonCandidateButton extends StatelessWidget {
+  const _SefonCandidateButton({
+    required this.candidate,
+    required this.onPressed,
+  });
+
+  final SefonTrackCandidate candidate;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final duration = candidate.duration;
+    return OutlinedButton(
+      onPressed: onPressed,
+      style: OutlinedButton.styleFrom(padding: const EdgeInsets.all(12)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(candidate.title, style: Theme.of(context).textTheme.titleSmall),
+          Text(
+            [
+              candidate.artist,
+              if (duration != null)
+                '${duration.inMinutes}:${(duration.inSeconds % 60).toString().padLeft(2, '0')}',
+            ].join(' · '),
+          ),
+          const Text('В черновик'),
+        ],
       ),
     );
   }

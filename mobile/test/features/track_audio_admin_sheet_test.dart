@@ -16,15 +16,26 @@ const _choose = 'Выбрать MP3';
 const _upload = 'Загрузить черновик';
 const _publish = 'Опубликовать для всех';
 const _withdraw = 'Снять с публикации';
-const _import = 'Импортировать из Sefon';
+const _import = 'В черновик';
 const _preview = 'Прослушать черновик';
 const _stop = 'Остановить предпрослушивание';
 const _sefonLink = 'https://sefon.pro/mp3/123-song/';
+const _candidate = SefonTrackCandidate(
+  title: 'Полная запись',
+  artist: 'Исполнитель',
+  url: _sefonLink,
+);
+const _otherCandidate = SefonTrackCandidate(
+  title: 'Другая запись',
+  artist: 'Другой исполнитель',
+  url: 'https://sefon.pro/mp3/456-other/',
+);
 
 Future<void> _open(
   WidgetTester tester, {
   Future<TrackAudioAdminState> Function()? load,
   Future<TrackAudioAdminState> Function(Uint8List)? upload,
+  Future<List<SefonTrackCandidate>> Function()? searchSefon,
   Future<TrackAudioAdminState> Function(String, String?)? importSefon,
   Future<void> Function(String, MediaCancellation, ValueChanged<Duration>)?
   playDraft,
@@ -50,6 +61,7 @@ Future<void> _open(
               trackTitle: 'Очень длинное название любимой песни',
               load: load ?? () async => _empty,
               upload: upload ?? (_) async => _draft,
+              searchSefon: searchSefon ?? () async => [_candidate],
               importSefon: importSefon ?? (_, _) async => _draft,
               playDraft: playDraft ?? (_, _, _) async {},
               publish: publish ?? (_) async => _published,
@@ -113,12 +125,12 @@ void main() {
     expect(find.text(_withdraw), findsNothing);
   });
 
-  testWidgets('Sefon stages a private draft, previews, then publishes it', (
+  testWidgets('automatically finds Sefon and stages a selected private draft', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(320, 620));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    addTearDown(tester.view.resetViewInsets);
+    var searches = 0;
     final calls = <Object>[];
     final playbackDone = Completer<void>();
     await _open(
@@ -127,6 +139,10 @@ void main() {
         draftId: 'old-draft',
         publishedId: 'old-publication',
       ),
+      searchSefon: () async {
+        searches++;
+        return [_otherCandidate, _candidate];
+      },
       importSefon: (url, expectedDraftId) async {
         calls.add((url, expectedDraftId));
         return const TrackAudioAdminState(
@@ -149,20 +165,13 @@ void main() {
       },
     );
 
-    final link = find.byType(TextField);
-    final import = find.text(_import);
-    await tester.ensureVisible(link);
-    await tester.enterText(link, _sefonLink);
-    tester.view.viewInsets = FakeViewPadding(
-      bottom: 250 * tester.view.devicePixelRatio,
-    );
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(import);
-    await tester.pumpAndSettle();
-    expect(tester.getBottomRight(import).dy, lessThan(370));
-    await _tap(tester, _import);
-    tester.view.resetViewInsets();
-    await tester.pumpAndSettle();
+    expect(searches, 1);
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text(_candidate.title), findsOneWidget);
+    expect(find.text(_candidate.artist), findsOneWidget);
+    expect(find.text(_otherCandidate.title), findsOneWidget);
+    expect(calls, isEmpty);
+    await _tap(tester, _candidate.title);
     expect(calls, [(_sefonLink, 'old-draft')]);
     expect(find.text('Без цензуры · опубликовано'), findsOneWidget);
     await _tap(tester, _preview);
@@ -177,6 +186,32 @@ void main() {
       'publish draft-1',
     ]);
     expect(find.text(_preview), findsNothing);
+  });
+
+  testWidgets('Sefon search failure leaves MP3 upload usable and can retry', (
+    tester,
+  ) async {
+    var searches = 0;
+    await _open(
+      tester,
+      searchSefon: () async {
+        if (++searches == 1) {
+          throw const AppFailure(
+            code: 'search_unavailable',
+            message: 'Unavailable',
+            statusCode: 502,
+          );
+        }
+        return [];
+      },
+      pickFile: () async => (name: 'full.mp3', bytes: Uint8List(1)),
+    );
+
+    await _tap(tester, _choose);
+    expect(find.text('full.mp3'), findsOneWidget);
+    await _tap(tester, 'Повторить поиск Sefon');
+    expect(find.text('В Sefon ничего не найдено.'), findsOneWidget);
+    expect(searches, 2);
   });
 
   testWidgets('closing the sheet cancels a preview that is still starting', (

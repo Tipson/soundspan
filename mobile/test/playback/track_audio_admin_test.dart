@@ -173,12 +173,33 @@ void main() {
     final calls = <(String, String)>[];
     final server = await FakeTlsServer.start((request) async {
       calls.add((request.method, request.uri.path));
-      expect(request.uri.hasQuery, isFalse);
+      if (request.uri.path != '$path/candidates/sefon') {
+        expect(request.uri.hasQuery, isFalse);
+      }
       expect(request.headers.value('authorization'), 'Bearer initial');
       if (request.uri.path == streamPath) {
         request.response.headers.contentType = ContentType('audio', 'mpeg');
         request.response.contentLength = mp3.length;
         request.response.add(mp3);
+      } else if (request.uri.path == '$path/candidates/sefon') {
+        expect(request.uri.queryParameters, {
+          'title': 'Название',
+          'artist': 'Исполнитель',
+          'duration': '120.0',
+        });
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(
+          jsonEncode({
+            'candidates': [
+              {
+                'url': url,
+                'title': 'Название',
+                'artist': 'Исполнитель',
+                'duration': 121.5,
+              },
+            ],
+          }),
+        );
       } else {
         expect(request.uri.path, '$path/draft/sefon');
         final body = await utf8.decoder.bind(request).join();
@@ -213,10 +234,22 @@ void main() {
       authority: authority,
       transport: DartApiTransport(authority: authority, client: client),
     );
-    final result = await admin.importSefon(
-      TrackAudioTarget.fromRef(track)!,
+    final target = TrackAudioTarget.fromRef(track)!;
+    final candidates = await admin.searchSefon(
+      target,
       fence,
-      url: url,
+      title: 'Название',
+      artist: 'Исполнитель',
+      duration: const Duration(minutes: 2),
+    );
+    expect(candidates.single.url, url);
+    expect(candidates.single.title, 'Название');
+    expect(candidates.single.artist, 'Исполнитель');
+    expect(candidates.single.duration, const Duration(milliseconds: 121500));
+    final result = await admin.importSefon(
+      target,
+      fence,
+      url: candidates.single.url,
       duration: const Duration(minutes: 2),
       expectedDraftId: otherId,
     );
@@ -232,7 +265,11 @@ void main() {
     final revoked = await (await decoder.getUrl(handle.uri)).close();
     expect(revoked.statusCode, 404);
     await revoked.drain<void>();
-    expect(calls, [('POST', '$path/draft/sefon'), ('GET', streamPath)]);
+    expect(calls, [
+      ('GET', '$path/candidates/sefon'),
+      ('POST', '$path/draft/sefon'),
+      ('GET', streamPath),
+    ]);
   });
 
   test('role failures and stale IDs surface without retries and malformed state fails closed', () async {

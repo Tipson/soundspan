@@ -632,6 +632,7 @@ class _OwnerShellState extends State<OwnerShell>
     final admin = session.trackAudioAdmin;
     final fence = session.fence;
     final duration = track.duration;
+    final canImportSefon = TrackAudioAdmin.canImportSefon(duration);
     try {
       await TrackAudioAdminSheet.show(
         context,
@@ -645,7 +646,19 @@ class _OwnerShellState extends State<OwnerShell>
         upload: (bytes) => request(
           () => admin.upload(target, fence, bytes, cancellation: cancellation),
         ),
-        importSefon: TrackAudioAdmin.canImportSefon(duration)
+        searchSefon: canImportSefon
+            ? () => request(
+                () => admin.searchSefon(
+                  target,
+                  fence,
+                  title: track.title,
+                  artist: track.artist,
+                  duration: duration!,
+                  cancellation: cancellation,
+                ),
+              )
+            : null,
+        importSefon: canImportSefon
             ? (url, draftId) => request(
                 () => admin.importSefon(
                   target,
