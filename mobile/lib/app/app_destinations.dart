@@ -24,6 +24,7 @@ enum AppRouteKind {
   mix,
   liked,
   history,
+  yearRecap,
   account,
   settings,
   taste,

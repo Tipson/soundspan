@@ -1,6 +1,10 @@
 # Listening history
 
-The annual recap opens from the web listening history and uses the private
-`GET /api/plays/year-recap` endpoint. The report covers an account's music
-plays in a UTC calendar year. The top tracks and artists are ordered by play
-count. Listening time includes only plays with measured duration.
+The home page, settings profile, and listening history open the same silent
+annual recap. Listeners can switch years in the recap and browse slides with
+the progress controls, arrow keys, or a horizontal swipe.
+
+The recap uses the private `GET /api/plays/year-recap` endpoint. The report
+covers an account's music plays in a UTC calendar year. Tracks and artists
+are ranked by play count. Listening time includes only plays with measured
+duration.

@@ -7,6 +7,7 @@ import 'package:flutter/rendering.dart'
 
 import '../../core/model/app_failure.dart';
 import '../../design_system/design_system.dart';
+import '../history/year_recap.dart';
 import '../library/library_models.dart';
 import 'home_controller.dart';
 import 'home_models.dart';
@@ -21,6 +22,7 @@ class HomeScreen extends StatefulWidget {
     required this.onPlay,
     this.onOpenProfile,
     this.onOpenHistory,
+    this.onOpenYearRecap,
     this.onOpenDownloads,
     this.onOpenTastes,
     this.onStartWave,
@@ -40,6 +42,7 @@ class HomeScreen extends StatefulWidget {
       onOpenTastes,
       onStartWave,
       onConfigureWave;
+  final VoidCallback? onOpenYearRecap;
   final ScrollController? scrollController;
   final Future<bool> Function()? onContinueElsewhere;
   final bool autoLoad;
@@ -399,6 +402,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       });
       final sections = <Widget>[
         _hero(context),
+        if (widget.onOpenYearRecap case final open?)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+            child: YearRecapCard(onOpen: open),
+          ),
         if (widget.onContinueElsewhere != null && widget.controller.online)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
