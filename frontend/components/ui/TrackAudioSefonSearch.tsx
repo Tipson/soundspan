@@ -60,7 +60,8 @@ export function TrackAudioSefonSearch({
                             setState({ status: "ready", result });
                     },
                     () => {
-                        if (!request.signal.aborted) setState({ status: "error" });
+                        if (!request.signal.aborted)
+                            setState({ status: "error" });
                     },
                 );
         });
