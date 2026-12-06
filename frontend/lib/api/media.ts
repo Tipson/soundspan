@@ -38,6 +38,26 @@ const trackAudioCandidatesSchema = z.object({
 /** Search results and any catalogs that could not answer the request. */
 export type TrackAudioCandidates = z.infer<typeof trackAudioCandidatesSchema>;
 
+const sefonTrackAudioCandidatesSchema = z.object({
+    candidates: z.array(
+        z.object({
+            url: z
+                .string()
+                .regex(
+                    /^https:\/\/sefon\.pro\/mp3\/[1-9]\d{0,14}-[a-z0-9-]{1,240}\/?$/,
+                ),
+            title: z.string(),
+            artist: z.string(),
+            duration: z.number().positive().nullable(),
+        }),
+    ),
+});
+
+/** Recordings found on Sefon for an administrator's track. */
+export type SefonTrackAudioCandidates = z.infer<
+    typeof sefonTrackAudioCandidatesSchema
+>;
+
 function trackAudioEndpoint(target: TrackAudioTarget): string {
     return `/track-audio/${target.source}/${encodeURIComponent(target.trackId)}`;
 }
@@ -92,6 +112,29 @@ export function WithMedia<TBase extends ApiClientConstructor>(Base: TBase) {
                 { signal, retryOnTimeout: false },
             );
             return trackAudioCandidatesSchema.parse(response);
+        }
+
+        /** Find Sefon recordings using the title and artist of the edited track. */
+        async searchSefonTrackAudioCandidates(
+            target: TrackAudioTarget,
+            { title, artist, duration }: TrackAudioCandidateQuery,
+            signal: AbortSignal,
+        ): Promise<SefonTrackAudioCandidates> {
+            const params = new URLSearchParams({
+                title,
+                artist,
+                duration: String(duration),
+            });
+            const response = await this.request<unknown>(
+                `${trackAudioEndpoint(target)}/candidates/sefon?${params}`,
+                {
+                    signal,
+                    timeoutMs: 15_000,
+                    retryOnTimeout: false,
+                    silent404: true,
+                },
+            );
+            return sefonTrackAudioCandidatesSchema.parse(response);
         }
 
         /** Stage the selected YouTube recording for listening before publication. */

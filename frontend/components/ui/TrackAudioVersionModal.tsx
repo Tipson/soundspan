@@ -12,6 +12,7 @@ import {
 import { Button } from "./Button";
 import { Modal } from "./Modal";
 import { TrackAudioCandidateSearch } from "./TrackAudioCandidateSearch";
+import { TrackAudioSefonSearch } from "./TrackAudioSefonSearch";
 
 interface Props {
     target: TrackAudioTarget;
@@ -35,14 +36,14 @@ function youtubeImportError(error: unknown) {
 
 function sefonImportError(error: unknown) {
     if (hasApiErrorStatus(error, 400))
-        return "Вставьте HTTPS-ссылку на страницу трека на sefon.pro.";
+        return "Результат Sefon устарел. Откройте редактор заново и выберите запись.";
     if (hasApiErrorStatus(error, 409))
         return "Черновик уже изменился. Откройте окно заново и проверьте его.";
     if (hasApiErrorStatus(error, 422))
         return "Запись не подошла по формату, размеру или длительности.";
     if (hasApiErrorStatus(error, 429))
         return "Подождите, пока закончится подготовка другого черновика, и повторите попытку.";
-    return "Не удалось получить MP3 с Sefon. Проверьте ссылку и повторите попытку.";
+    return "Не удалось получить запись с Sefon. Повторите попытку или выберите другую запись.";
 }
 
 /** Manage one alternate recording without changing the selected catalog row. */
@@ -59,8 +60,20 @@ export function TrackAudioVersionModal({
     const draftPreview = useRef<HTMLAudioElement>(null);
     const focusNewDraft = useRef(false);
     const fileId = useId();
-    const sefonUrlId = useId();
     const { source, trackId } = target;
+    const candidateQuery = {
+        title: trackName.trim(),
+        artist: trackArtist.trim(),
+        duration: trackDuration,
+    };
+    const candidateKey = JSON.stringify([source, trackId, candidateQuery]);
+    const canSearchSefon =
+        candidateQuery.title.length > 0 &&
+        candidateQuery.title.length <= 300 &&
+        candidateQuery.artist.length > 0 &&
+        candidateQuery.artist.length <= 300 &&
+        trackDuration > 0 &&
+        trackDuration <= 3600;
     const [versions, setVersions] = useState<TrackAudioVersions | null>(null);
     const [file, setFile] = useState<File | null>(null);
     const [operation, setOperation] = useState<
@@ -68,6 +81,7 @@ export function TrackAudioVersionModal({
     >(null);
     const busy = operation !== null;
     const [error, setError] = useState("");
+    const [sefonError, setSefonError] = useState("");
     const [loadRevision, setLoadRevision] = useState(0);
 
     useEffect(() => {
@@ -100,6 +114,7 @@ export function TrackAudioVersionModal({
         saving.current = current;
         setOperation(options.kind ?? "save");
         setError("");
+        setSefonError("");
         try {
             const result = await operation(current);
             if (!current.aborted) {
@@ -108,7 +123,7 @@ export function TrackAudioVersionModal({
             }
         } catch (error) {
             if (!current.aborted)
-                setError(
+                (options.kind === "sefon" ? setSefonError : setError)(
                     typeof failure === "string" ? failure : failure(error),
                 );
         } finally {
@@ -137,6 +152,39 @@ export function TrackAudioVersionModal({
         <Modal isOpen onClose={onClose} title="Полная версия трека">
             <div className="space-y-4">
                 <p className="break-words font-semibold">{trackName}</p>
+                {versions && canSearchSefon && (
+                    <TrackAudioSefonSearch
+                        key={candidateKey}
+                        target={target}
+                        query={candidateQuery}
+                        saveDisabled={busy || file !== null}
+                        hasDraft={versions.draftId !== null}
+                        importing={operation === "sefon"}
+                        importError={sefonError}
+                        onSelect={(url) => {
+                            if (file !== null) return;
+                            void update(
+                                (signal) =>
+                                    api.importSefonTrackAudio(
+                                        target,
+                                        {
+                                            url,
+                                            duration: trackDuration,
+                                            expectedDraftId: versions.draftId,
+                                        },
+                                        signal,
+                                    ),
+                                sefonImportError,
+                                {
+                                    kind: "sefon",
+                                    onSuccess: () => {
+                                        focusNewDraft.current = true;
+                                    },
+                                },
+                            );
+                        }}
+                    />
+                )}
                 {versions && (
                     <form
                         className="space-y-2"
@@ -187,56 +235,6 @@ export function TrackAudioVersionModal({
                                 Сбросить выбор файла
                             </Button>
                         )}
-                    </form>
-                )}
-                {versions && trackDuration > 0 && trackDuration <= 3600 && (
-                    <form
-                        className="space-y-2"
-                        onSubmit={(event) => {
-                            event.preventDefault();
-                            if (file !== null) return;
-                            const form = event.currentTarget;
-                            const url = new FormData(form).get("sefonUrl");
-                            if (typeof url !== "string" || !url.trim()) return;
-                            void update(
-                                (signal) =>
-                                    api.importSefonTrackAudio(
-                                        target,
-                                        {
-                                            url: url.trim(),
-                                            duration: trackDuration,
-                                            expectedDraftId: versions.draftId,
-                                        },
-                                        signal,
-                                    ),
-                                sefonImportError,
-                                {
-                                    kind: "sefon",
-                                    onSuccess: () => {
-                                        form.reset();
-                                        focusNewDraft.current = true;
-                                    },
-                                },
-                            );
-                        }}
-                    >
-                        <label htmlFor={sefonUrlId} className="block">
-                            Ссылка на трек в Sefon
-                        </label>
-                        <input
-                            id={sefonUrlId}
-                            name="sefonUrl"
-                            type="url"
-                            required
-                            maxLength={512}
-                            disabled={busy || file !== null}
-                            className="block w-full min-w-0 rounded-lg border border-line-strong bg-surface px-3 py-2 text-content"
-                        />
-                        <Button type="submit" disabled={busy || file !== null}>
-                            {versions.draftId
-                                ? "Заменить черновик из Sefon"
-                                : "Импортировать из Sefon"}
-                        </Button>
                     </form>
                 )}
                 {versions && (
@@ -345,13 +343,11 @@ export function TrackAudioVersionModal({
                         </Button>
                     </section>
                 )}
-                {busy && (
+                {busy && operation !== "sefon" && (
                     <p role="status">
                         {operation === "youtube"
                             ? "Готовим черновик из записи YouTube…"
-                            : operation === "sefon"
-                              ? "Получаем запись с Sefon…"
-                              : "Сохраняем изменения…"}
+                            : "Сохраняем изменения…"}
                     </p>
                 )}
                 {!versions && !error && <p role="status">Проверяем версии…</p>}

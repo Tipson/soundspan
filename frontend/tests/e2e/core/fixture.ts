@@ -315,6 +315,14 @@ export const test = base.extend<{ app: CoreApp }>({
                 }
                 if (method === "GET" && TRACK_AUDIO_LOOKUP_PATH.test(path))
                     return json({ publishedId: null });
+                if (
+                    method === "GET" &&
+                    path.endsWith("/candidates/sefon") &&
+                    TRACK_AUDIO_LOOKUP_PATH.test(
+                        path.slice(0, -"/candidates/sefon".length),
+                    )
+                )
+                    return json({ candidates: [] });
                 if (key === "GET /api/playback-state") return json(null);
                 if (key === "GET /api/ytmusic/status")
                     return json({

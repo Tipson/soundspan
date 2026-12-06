@@ -10,6 +10,9 @@ const VERSION_ID = "7ced2bb5-2299-43f9-b036-587cd5b50f27";
 const TARGET_PATH = `/api/track-audio/library/${TRACKS[0].id}`;
 const VERSION_PATH = `/api/track-audio/versions/${VERSION_ID}/stream`;
 const CANDIDATE_URL = "https://www.youtube.com/watch?v=a1B2c3D4efG";
+const SEFON_URL = "https://sefon.pro/mp3/125-test-recording/";
+const SEFON_VERSION = "19b2ace6-d28a-4d70-9cb5-44fce755a86e";
+const SEFON_STREAM = `/api/track-audio/versions/${SEFON_VERSION}/stream`;
 const CANDIDATE_TITLE =
     "Длинное название концертной записи на русском языке с уточнением исходной версии";
 const at = (path: string) => (url: URL) =>
@@ -196,8 +199,36 @@ test("an administrator can stage and publish audio from the track menu", async (
     const upload = Buffer.from("core-fixture-track-audio");
     const originalTitle = "Опиум Для Никого";
     let writes = 0;
+    let sefonSearches = 0;
     await disableDownloads(page);
     const candidateRequests = await modelCandidateSearch(page, originalTitle);
+    await page.route(at(`${TARGET_PATH}/candidates/sefon`), async (route) => {
+        sefonSearches += 1;
+        const request = route.request();
+        expect(request.method()).toBe("GET");
+        expect(request.headers().authorization).toBe(
+            "Bearer core-regression-token",
+        );
+        expect(Object.fromEntries(new URL(request.url()).searchParams)).toEqual(
+            {
+                title: TRACKS[0].title,
+                artist: TRACKS[0].artist.name,
+                duration: String(TRACKS[0].duration),
+            },
+        );
+        await route.fulfill({
+            json: {
+                candidates: [
+                    {
+                        url: SEFON_URL,
+                        title: "Тестовая запись Sefon",
+                        artist: TRACKS[0].artist.name,
+                        duration: TRACKS[0].duration,
+                    },
+                ],
+            },
+        });
+    });
     await page.context().route(CANDIDATE_URL, (route) =>
         route.fulfill({
             contentType: "text/html",
@@ -221,14 +252,31 @@ test("an administrator can stage and publish audio from the track menu", async (
             json: { draftId: VERSION_ID, publishedId: null },
         });
     });
+    await page.route(at(`${TARGET_PATH}/draft/sefon`), async (route) => {
+        writes += 1;
+        expect(route.request().method()).toBe("POST");
+        expect(route.request().postDataJSON()).toEqual({
+            url: SEFON_URL,
+            duration: TRACKS[0].duration,
+            expectedDraftId: VERSION_ID,
+        });
+        await route.fulfill({
+            status: 201,
+            json: { draftId: SEFON_VERSION, publishedId: null },
+        });
+    });
+    const sefonAudio = createSyntheticWav(45);
+    await page.route(at(SEFON_STREAM), (route) =>
+        fulfillAudioRange(route, sefonAudio),
+    );
     await page.route(at(`${TARGET_PATH}/publish`), async (route) => {
         writes += 1;
         expect(route.request().method()).toBe("POST");
         expect(route.request().postDataJSON()).toEqual({
-            versionId: VERSION_ID,
+            versionId: SEFON_VERSION,
         });
         await route.fulfill({
-            json: { draftId: null, publishedId: VERSION_ID },
+            json: { draftId: null, publishedId: SEFON_VERSION },
         });
     });
     await login(page);
@@ -248,6 +296,26 @@ test("an administrator can stage and publish audio from the track menu", async (
         .getByRole("menuitem", { name: "Полная версия трека", exact: true })
         .click();
     const dialog = page.getByRole("dialog", { name: "Полная версия трека" });
+    await expect(
+        dialog.getByText(TRACKS[0].title, { exact: true }),
+    ).toBeVisible();
+    await expect(dialog.getByText("Тестовая запись Sefon")).toBeVisible();
+    expect(sefonSearches).toBe(1);
+    await expect(dialog.locator('input[type="url"]')).toHaveCount(0);
+    await page.evaluate((id) => {
+        const elements =
+            (window as Window & { __coreAudio?: HTMLAudioElement[] })
+                .__coreAudio ?? [];
+        const playing = elements.find(
+            (element) => !element.paused && element.src.includes(id),
+        );
+        if (!playing)
+            throw new Error(
+                "Expected the selected catalog recording to be playing",
+            );
+        playing.currentTime = playing.duration - 0.1;
+    }, TRACKS[0].id);
+    await expectPlaying(page, TRACKS[1].id);
     await expect(
         dialog.getByText(TRACKS[0].title, { exact: true }),
     ).toBeVisible();
@@ -286,12 +354,29 @@ test("an administrator can stage and publish audio from the track menu", async (
         "src",
         VERSION_PATH,
     );
+    await dialog
+        .getByRole("button", {
+            name: /^Заменить черновик: Тестовая запись Sefon/,
+        })
+        .click();
+    const preview = dialog.getByLabel("Прослушать черновик");
+    await expect(preview).toHaveAttribute("src", SEFON_STREAM);
+    await expect(preview).toBeFocused();
+    await preview.evaluate((element: HTMLAudioElement) => element.play());
+    await expect
+        .poll(() =>
+            preview.evaluate(
+                (element: HTMLAudioElement) => element.currentTime,
+            ),
+        )
+        .toBeGreaterThan(0.1);
+    expect(writes).toBe(2);
     await dialog.getByRole("button", { name: "Опубликовать для всех" }).click();
     await expect(dialog.getByLabel("Прослушать черновик")).toHaveCount(0);
     await expect(
         dialog.getByLabel("Прослушать опубликованную версию"),
-    ).toHaveAttribute("src", VERSION_PATH);
-    expect(writes).toBe(2);
+    ).toHaveAttribute("src", SEFON_STREAM);
+    expect(writes).toBe(3);
     await dialog
         .getByRole("button", { name: "Закрыть", exact: true })
         .press("Space");

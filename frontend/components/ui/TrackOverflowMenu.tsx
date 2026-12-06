@@ -53,7 +53,10 @@ import { getDeviceDownloadSourceUrl } from "@/features/device-offline/sourceUrl"
 import { pluralRu, ru } from "@/lib/i18n/ru";
 import { audiusTrackSchema } from "@/lib/audio/audiusPlayback";
 import { useAuth } from "@/lib/auth-context";
-import { trackAudioTarget } from "@/lib/audio/trackAudioVersions";
+import {
+    trackAudioTarget,
+    type TrackAudioTarget,
+} from "@/lib/audio/trackAudioVersions";
 import { TrackAudioVersionModal } from "./TrackAudioVersionModal";
 
 interface TrackOverflowMenuProps {
@@ -108,7 +111,13 @@ export function TrackOverflowMenu({
     useDismissibleLayer(isOpen, () => setIsOpen(false), 200);
     const [isPlaylistSelectorOpen, setIsPlaylistSelectorOpen] = useState(false);
     const [isShareModalOpen, setIsShareModalOpen] = useState(false);
-    const [isAudioModalOpen, setIsAudioModalOpen] = useState(false);
+    const [audioEditor, setAudioEditor] = useState<{
+        ownerId: string;
+        target: TrackAudioTarget;
+        trackName: string;
+        trackArtist: string;
+        trackDuration: number;
+    } | null>(null);
     const menuRef = useRef<HTMLDivElement | null>(null);
     const triggerRef = useRef<HTMLButtonElement | null>(null);
     const popupRef = useRef<HTMLDivElement | null>(null);
@@ -129,10 +138,10 @@ export function TrackOverflowMenu({
     const isActionable = normalizedActionTrack !== null;
     const actionTrack = normalizedActionTrack ?? track;
     const canPersist = isActionable && !isPlaybackOnlyTrack(actionTrack);
+    const adminId =
+        allowTrackAudioManagement && user?.role === "admin" ? user.id : null;
     const audioTarget =
-        allowTrackAudioManagement && user?.role === "admin" && isActionable
-            ? trackAudioTarget(actionTrack)
-            : null;
+        adminId && isActionable ? trackAudioTarget(actionTrack) : null;
     const canAddToPlaylist = isActionable && canAddTrackToPlaylist(actionTrack);
     const canDownload =
         canPersist ||
@@ -689,12 +698,19 @@ export function TrackOverflowMenu({
                                     />
                                 )}
 
-                            {audioTarget && (
+                            {audioTarget && adminId && (
                                 <MenuButton
                                     onClick={() => {
                                         triggerRef.current?.focus();
                                         setIsOpen(false);
-                                        setIsAudioModalOpen(true);
+                                        setAudioEditor({
+                                            ownerId: adminId,
+                                            target: audioTarget,
+                                            trackName: actionTrack.title,
+                                            trackArtist:
+                                                actionTrack.artist?.name ?? "",
+                                            trackDuration: actionTrack.duration,
+                                        });
                                     }}
                                     icon={<AudioWaveform className="h-4 w-4" />}
                                     label="Полная версия трека"
@@ -718,14 +734,13 @@ export function TrackOverflowMenu({
                 resourceId={track.id}
                 resourceName={track.title}
             />
-            {isAudioModalOpen && audioTarget && (
+            {audioEditor && audioEditor.ownerId === adminId && (
                 <TrackAudioVersionModal
-                    key={`${audioTarget.source}:${audioTarget.trackId}`}
-                    target={audioTarget}
-                    trackName={actionTrack.title}
-                    trackArtist={actionTrack.artist?.name ?? ""}
-                    trackDuration={actionTrack.duration}
-                    onClose={() => setIsAudioModalOpen(false)}
+                    target={audioEditor.target}
+                    trackName={audioEditor.trackName}
+                    trackArtist={audioEditor.trackArtist}
+                    trackDuration={audioEditor.trackDuration}
+                    onClose={() => setAudioEditor(null)}
                 />
             )}
         </>
