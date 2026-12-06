@@ -62,8 +62,12 @@ function hasClass(attrs: Map<string, string>, name: string): boolean {
 }
 
 function plainText(html: string): string {
-    return html
-        .replace(/<[^<>]*>/g, "")
+    // Collect text from the original markup before decoding character references.
+    const text = Array.from(
+        html.matchAll(/<\/?[a-z](?:[^<>"']|"[^"]*"|'[^']*')*>|([^<]+|<)/gi),
+        ([, chunk]) => chunk ?? "",
+    ).join("");
+    return text
         .replace(
             /&(?:#(\d{1,7})|#x([a-f0-9]{1,6})|(amp|apos|gt|lt|nbsp|quot));/gi,
             (entity, decimal?: string, hex?: string, named?: string) => {

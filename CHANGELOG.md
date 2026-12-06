@@ -21,6 +21,7 @@
 
 ## Unreleased
 
+- Preserve Sefon search titles and artist names when inline markup contains quoted angle brackets.
 - Load more tracks automatically near the end of an Android playlist and offer retry when a page fails.
 - Let Android administrators open audio replacement from playlist rows.
 - Automatically find Sefon recordings by track title and artist in the web and Android editors. Stage the selected recording for preview and separate publication. Keep the web editor tied to the selected track as the queue advances.

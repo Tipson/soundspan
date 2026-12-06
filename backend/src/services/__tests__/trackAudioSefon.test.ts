@@ -136,6 +136,22 @@ test("reads exact candidate pages, decoded names and duration from Sefon's publi
     expect(get).toHaveBeenCalledTimes(1);
 });
 
+test("reads Sefon metadata through inline markup with a quoted angle bracket", async () => {
+    upstream(
+        200,
+        "text/html",
+        searchPage(searchRow(42, '<strong title="a > b">Нужен</strong> Xanax')),
+    );
+    await expect(
+        searchSefonTrackAudioCandidates(searchQuery, signal),
+    ).resolves.toEqual([
+        {
+            url: "https://sefon.pro/mp3/42-recording/",
+            ...searchQuery,
+        },
+    ]);
+});
+
 test("filters unrelated titles and artists even when durations match", async () => {
     upstream(
         200,
