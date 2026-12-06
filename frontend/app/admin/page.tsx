@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useAuth } from "@/lib/auth-context";
 import { createFrontendLogger } from "@/lib/logger";
 import { RestartModal } from "@/components/ui/RestartModal";
@@ -11,11 +12,12 @@ import { GradientSpinner } from "@/components/ui/GradientSpinner";
 import { LoadingScreen } from "@/components/ui/LoadingScreen";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { InlineStatus, useInlineStatus } from "@/components/ui/InlineStatus";
-import { SettingsLayout } from "@/features/settings/components/ui";
+import { SettingsSection } from "@/features/settings/components/ui/SettingsSection";
 import { useFeatures } from "@/lib/features-context";
 import { getPersonalStreamingAdminSidebarItems } from "@/features/settings/personalStreamingAdminSections";
 import { adminActivityRu } from "@/lib/i18n/adminActivityRu";
 import { AlertCircle } from "lucide-react";
+import { AdminLayout } from "./AdminLayout";
 
 function renderSectionFallback() {
     return (
@@ -121,7 +123,10 @@ export default function AdminPage() {
     >({});
     const saveStatus = useInlineStatus();
     const sidebarItems = useMemo(
-        () => getPersonalStreamingAdminSidebarItems(federation),
+        () => [
+            ...getPersonalStreamingAdminSidebarItems(federation),
+            { id: "track-audio", label: "Полные версии треков" },
+        ],
         [federation],
     );
 
@@ -144,24 +149,6 @@ export default function AdminPage() {
             router.replace("/settings");
         }
     }, [authLoading, isAuthenticated, isAdmin, router]);
-
-    // Handle initial hash for section scrolling
-    useEffect(() => {
-        if (typeof window !== "undefined") {
-            const hash = window.location.hash.substring(1);
-            if (hash) {
-                setTimeout(() => {
-                    const element = document.getElementById(hash);
-                    if (element) {
-                        element.scrollIntoView({
-                            behavior: "smooth",
-                            block: "start",
-                        });
-                    }
-                }, 100);
-            }
-        }
-    }, []);
 
     const handleSaveAll = useCallback(async () => {
         if (!systemSettings) return;
@@ -232,75 +219,91 @@ export default function AdminPage() {
 
     return (
         <div data-routed-surface="admin" className="min-h-screen bg-surface">
-            <SettingsLayout
-                sidebarItems={sidebarItems}
-                isAdmin={true}
-                title={adminActivityRu.admin.title}
-            >
-                <PlaybackSourcesSection
-                    settings={systemSettings}
-                    onUpdate={updateSystemSettings}
-                />
-
-                <YouTubeMusicAdminSection
-                    settings={systemSettings}
-                    onUpdate={updateSystemSettings}
-                />
-
-                <AIServicesSection
-                    settings={systemSettings}
-                    onUpdate={updateSystemSettings}
-                    onTest={handleTestService}
-                    isTesting={
-                        testingServices.openai ||
-                        testingServices.fanart ||
-                        false
-                    }
-                />
-
-                <RecommendationTraceSection />
-
-                <CacheSection
-                    settings={systemSettings}
-                    onUpdate={updateSystemSettings}
-                />
-
-                <QueueDashboardSection />
-
-                <LibrarySafetySection
-                    settings={systemSettings}
-                    onUpdate={updateSystemSettings}
-                />
-
-                <TestApplicationsSection />
-                <UserManagementSection />
-
-                {federation && (
-                    <FederationSection
-                        settings={systemSettings}
-                        onUpdateSettings={updateSystemSettings}
-                    />
-                )}
-
-                {/* Save Button - Fixed at bottom */}
-                <div className="sticky bottom-0 border-t border-line bg-surface/95 pb-8 pt-5 backdrop-blur-sm">
-                    <div className="relative">
+            <AdminLayout
+                items={sidebarItems}
+                sections={{
+                    "playback-sources": (
+                        <PlaybackSourcesSection
+                            settings={systemSettings}
+                            onUpdate={updateSystemSettings}
+                        />
+                    ),
+                    "youtube-music-admin": (
+                        <YouTubeMusicAdminSection
+                            settings={systemSettings}
+                            onUpdate={updateSystemSettings}
+                        />
+                    ),
+                    "ai-services": (
+                        <AIServicesSection
+                            settings={systemSettings}
+                            onUpdate={updateSystemSettings}
+                            onTest={handleTestService}
+                            isTesting={
+                                testingServices.openai ||
+                                testingServices.fanart ||
+                                false
+                            }
+                        />
+                    ),
+                    "recommendation-trace": <RecommendationTraceSection />,
+                    cache: (
+                        <CacheSection
+                            settings={systemSettings}
+                            onUpdate={updateSystemSettings}
+                        />
+                    ),
+                    "queue-dashboard": <QueueDashboardSection />,
+                    "library-safety": (
+                        <LibrarySafetySection
+                            settings={systemSettings}
+                            onUpdate={updateSystemSettings}
+                        />
+                    ),
+                    "test-applications": <TestApplicationsSection />,
+                    users: <UserManagementSection />,
+                    federation: (
+                        <FederationSection
+                            settings={systemSettings}
+                            onUpdateSettings={updateSystemSettings}
+                        />
+                    ),
+                    "track-audio": (
+                        <SettingsSection
+                            id="track-audio"
+                            title="Полные версии треков"
+                            description="Найдите запись в каталоге и выберите «Заменить аудио» в меню трека. Там можно загрузить черновик, прослушать его и опубликовать."
+                        >
+                            <Link
+                                href="/search"
+                                className="inline-flex min-h-11 items-center rounded-xl bg-brand px-4 py-2 text-sm font-semibold text-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-light"
+                            >
+                                Найти трек
+                            </Link>
+                        </SettingsSection>
+                    ),
+                }}
+                saveDock={
+                    <div className="sticky bottom-[calc(var(--app-bottom-nav-height)+var(--app-mini-player-height)+var(--safe-area-bottom)+0.75rem)] z-10 space-y-2 border-t border-line bg-surface/95 py-4 backdrop-blur-sm min-[1025px]:bottom-0">
+                        <InlineStatus
+                            {...saveStatus.props}
+                            className="max-w-full break-words"
+                        />
                         <button
+                            type="button"
                             data-admin-save="true"
                             onClick={handleSaveAll}
                             disabled={isSaving}
+                            aria-busy={isSaving}
                             className="min-h-12 w-full rounded-xl bg-brand px-4 py-3 font-semibold text-surface transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-light disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none"
                         >
                             {isSaving
                                 ? adminActivityRu.admin.saving
                                 : adminActivityRu.admin.save}
                         </button>
-                        <div className="absolute -bottom-6 left-1/2 -translate-x-1/2 rounded-full bg-surface/90 px-3 py-0.5 backdrop-blur-sm">
-                            <InlineStatus {...saveStatus.props} />
-                        </div>
                     </div>
-                </div>
-            </SettingsLayout>
+                }
+            />
 
             <RestartModal
                 isOpen={showRestartModal}

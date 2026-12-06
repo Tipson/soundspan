@@ -77,6 +77,9 @@ final class DartJsonHttpClient implements JsonHttpClient {
   final DateTime Function() _now;
   final NetworkPolicy networkPolicy;
   final _active = <_JsonOperation>{};
+  static final _sefonDraftPath = RegExp(
+    r'^/api/track-audio/(library|youtube|vk|yandex)/[^/]+/draft/sefon$',
+  );
   bool _closed = false;
   Future<void>? _closing;
 
@@ -137,10 +140,14 @@ final class DartJsonHttpClient implements JsonHttpClient {
     // Each operation owns its sockets; timeout must abort I/O, not merely stop
     // awaiting a still-active mutating request or an unbounded response stream.
     try {
-      // Match the web client's upload deadline without extending ordinary API calls.
-      final deadline = request.trackAudioDraftBody == null
-          ? timeout
-          : const Duration(seconds: 95);
+      // Match the web client's draft deadlines without extending ordinary calls.
+      final deadline = switch (request) {
+        ApiRequest(trackAudioDraftBody: _?) => const Duration(seconds: 95),
+        ApiRequest(method: ApiMethod.post, :final path)
+            when _sefonDraftPath.hasMatch(path) =>
+          const Duration(seconds: 40),
+        _ => timeout,
+      };
       Future<ApiResponse> execute() =>
           _send(operation, request, accessToken).timeout(deadline);
       final response = await (request.cancellation?.run(execute) ?? execute());

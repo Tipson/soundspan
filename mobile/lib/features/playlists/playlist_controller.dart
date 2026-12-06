@@ -19,6 +19,7 @@ final class PlaylistState {
     this.busy = false,
     this.uncertain = false,
     this.failure,
+    this.loadMoreFailure,
     this.stale = false,
     this.deleted = false,
     this.pendingIntent,
@@ -28,6 +29,9 @@ final class PlaylistState {
   final PlaylistDetail? detail;
   final bool loading, loadingMore, busy, uncertain, stale, deleted;
   final AppFailure? failure;
+
+  /// Failure of a continuation request while the loaded rows remain usable.
+  final AppFailure? loadMoreFailure;
   final String? pendingIntent;
   final bool reconciled;
 }
@@ -67,6 +71,7 @@ final class PlaylistController extends ChangeNotifier {
     bool? busy,
     bool? uncertain,
     AppFailure? failure,
+    AppFailure? loadMoreFailure,
     bool? deleted,
     String? pendingIntent,
     bool? reconciled,
@@ -80,6 +85,7 @@ final class PlaylistController extends ChangeNotifier {
       busy: busy ?? _state.busy,
       uncertain: uncertain ?? _state.uncertain,
       failure: failure,
+      loadMoreFailure: loadMoreFailure,
       deleted: deleted ?? _state.deleted,
       pendingIntent: pendingIntent ?? _state.pendingIntent,
       reconciled: reconciled ?? _state.reconciled,
@@ -152,7 +158,7 @@ final class PlaylistController extends ChangeNotifier {
       if (!isCurrent || generation != _generation) return;
       final keys = before.items.map((e) => e.id).toSet();
       if (page.items.any((e) => !keys.add(e.id)) ||
-          (page.nextCursor != null && !_cursors.add(page.nextCursor!))) {
+          _cursors.contains(page.nextCursor)) {
         throw collectionFailure(StateError('repeated page'));
       }
       final items = [...before.items, ...page.items];
@@ -160,6 +166,7 @@ final class PlaylistController extends ChangeNotifier {
           (!page.hasMore && items.length != page.total)) {
         throw collectionFailure(StateError('inconsistent page'));
       }
+      if (page.nextCursor != null) _cursors.add(page.nextCursor!);
       _emit(
         detail: PlaylistDetail(
           playlist: page.playlist,
@@ -171,7 +178,7 @@ final class PlaylistController extends ChangeNotifier {
       );
     } catch (e) {
       if (isCurrent && generation == _generation) {
-        _emit(failure: collectionFailure(e));
+        _emit(loadMoreFailure: collectionFailure(e));
       }
     }
   }

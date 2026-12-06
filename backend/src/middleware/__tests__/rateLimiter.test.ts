@@ -83,7 +83,6 @@ describe("rateLimiter middleware config", () => {
     it("creates each limiter with the documented window and max values", async () => {
         const mod = await loadRateLimiterModule();
 
-        expect(mockRateLimit).toHaveBeenCalledTimes(20);
         expect(mod.apiLimiter).toBeDefined();
         expect(mod.internalCanonicalIdentityLimiter).toBeDefined();
         expect(mod.adminSurfaceLimiter).toBeDefined();
@@ -100,6 +99,7 @@ describe("rateLimiter middleware config", () => {
         expect(mod.lyricsLimiter).toBeDefined();
         expect(mod.lyricsMutationLimiter).toBeDefined();
         expect(mod.musicBrainzArtistSearchLimiter).toBeDefined();
+        expect(mod.sefonSearchLimiter).toBeDefined();
         expect(mod.ytMusicSearchLimiter).toBeDefined();
         expect(mod.ytMusicStreamLimiter).toBeDefined();
         expect(mod.webhookLimiter).toBeDefined();
@@ -158,6 +158,7 @@ describe("rateLimiter middleware config", () => {
                 windowMs: 60_000,
                 max: 20,
             },
+            { exportName: "sefonSearchLimiter", windowMs: 60_000, max: 30 },
             { exportName: "ytMusicSearchLimiter", windowMs: 60_000, max: 30 },
             {
                 exportName: "ytMusicStreamLimiter",
@@ -172,6 +173,7 @@ describe("rateLimiter middleware config", () => {
             },
         ];
 
+        expect(mockRateLimit).toHaveBeenCalledTimes(expectedConfigs.length);
         for (const config of expectedConfigs) {
             expect(getOptions(mod, config.exportName)).toEqual(
                 expect.objectContaining({
@@ -202,6 +204,7 @@ describe("rateLimiter middleware config", () => {
         ["cover-art-surface", "coverArtLimiter"],
         ["streaming-surface", "streamingLimiter"],
         ["musicbrainz-artist-search", "musicBrainzArtistSearchLimiter"],
+        ["sefon-search", "sefonSearchLimiter"],
         ["webhook", "webhookLimiter"],
         ["federation-peer", "federationPeerLimiter"],
     ])("uses the namespaced shared store for %s", async (name, exportName) => {
@@ -219,6 +222,7 @@ describe("rateLimiter middleware config", () => {
         "cover-art-surface",
         "streaming-surface",
         "musicbrainz-artist-search",
+        "sefon-search",
         "webhook",
     ])("uses the memory fallback for the %s credential guard", async (name) => {
         await loadRateLimiterModule();
@@ -266,18 +270,18 @@ describe("rateLimiter middleware config", () => {
         expect(keyGenerator({ ip: "10.0.0.1" })).toBe("unresolved-peer");
     });
 
-    it("keys MusicBrainz artist search limits by authenticated account", async () => {
-        const mod = await loadRateLimiterModule();
-        const keyGenerator = getOptions(
-            mod,
-            "musicBrainzArtistSearchLimiter",
-        ).keyGenerator!;
+    it.each(["musicBrainzArtistSearchLimiter", "sefonSearchLimiter"])(
+        "keys %s by authenticated account",
+        async (exportName) => {
+            const mod = await loadRateLimiterModule();
+            const keyGenerator = getOptions(mod, exportName).keyGenerator!;
 
-        expect(
-            keyGenerator({ ip: "10.0.0.1", user: { id: "account-1" } }),
-        ).toBe("account-1");
-        expect(keyGenerator({ ip: "10.0.0.1" })).toBe("unresolved-account");
-    });
+            expect(
+                keyGenerator({ ip: "10.0.0.1", user: { id: "account-1" } }),
+            ).toBe("account-1");
+            expect(keyGenerator({ ip: "10.0.0.1" })).toBe("unresolved-account");
+        },
+    );
 
     it("counts only uncached YouTube Music stream starts per account", async () => {
         const mod = await loadRateLimiterModule();
