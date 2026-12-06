@@ -21,6 +21,8 @@
 
 ## Unreleased
 
+- Load more tracks automatically near the end of an Android playlist and offer retry when a page fails.
+- Let Android administrators open audio replacement from playlist rows, import an MP3 draft from a Sefon track page, preview it, and publish it separately.
 - Import an MP3 from a Sefon track page into the web administrator's full-version draft for preview and separate publication.
 - Pin `filelock` 4.3.3 in the Vibe provider and AIO runtime dependency locks.
 - Allow private Audius preview for one Soundspan account and play its tracks through a dedicated outbound proxy when configured.
