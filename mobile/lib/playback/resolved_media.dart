@@ -5,7 +5,7 @@ import '../core/model/owner_key.dart';
 import '../core/model/track_ref.dart';
 import '../core/network/request_cancellation.dart';
 
-enum ResolvePurpose { playback, preload, download }
+enum ResolvePurpose { playback, preload, download, preview }
 
 /// Ephemeral transport state. Never put this object in queue persistence or
 /// player metadata; the player receives only a revocable MediaHandle.
@@ -17,6 +17,7 @@ final class ResolvedMedia {
     required this.uri,
     this.renewableUri,
     this.publishedAudioVersionId,
+    this.draftAudioVersionId,
   });
   final TrackRef ref;
   final ResolvePurpose purpose;
@@ -24,6 +25,7 @@ final class ResolvedMedia {
   final Uri uri;
   final Uri? renewableUri;
   final String? publishedAudioVersionId;
+  final String? draftAudioVersionId;
   @override
   String toString() => 'ResolvedMedia(<private>)';
 }

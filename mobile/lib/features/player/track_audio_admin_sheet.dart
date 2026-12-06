@@ -6,9 +6,17 @@ import 'package:flutter/material.dart';
 import '../../core/model/app_failure.dart';
 import '../../design_system/music_controls.dart';
 import '../../design_system/tokens.dart';
+import '../../playback/resolved_media.dart';
 import '../../playback/track_audio_admin.dart';
 
 typedef _SelectedAudio = ({String name, Uint8List bytes});
+
+/// A pending preview lasts until playback finishes or cancellation stops it.
+typedef PlayTrackAudioDraft = Future<void> Function(
+  String draftId,
+  MediaCancellation cancellation,
+  ValueChanged<Duration> onPosition,
+);
 
 /// Manages the full version of one track captured by the player action.
 abstract final class TrackAudioAdminSheet {
@@ -20,6 +28,9 @@ abstract final class TrackAudioAdminSheet {
     required Future<TrackAudioAdminState> Function() load,
     required Future<({String name, Uint8List bytes})?> Function() pickFile,
     required Future<TrackAudioAdminState> Function(Uint8List) upload,
+    required Future<TrackAudioAdminState> Function(String, String?)?
+    importSefon,
+    required PlayTrackAudioDraft playDraft,
     required Future<TrackAudioAdminState> Function(String) publish,
     required Future<TrackAudioAdminState> Function(String) withdraw,
     required bool Function() isCurrent,
@@ -41,6 +52,8 @@ abstract final class TrackAudioAdminSheet {
       load: load,
       pickFile: pickFile,
       upload: upload,
+      importSefon: importSefon,
+      playDraft: playDraft,
       publish: publish,
       withdraw: withdraw,
       isCurrent: isCurrent,
@@ -55,6 +68,8 @@ class _TrackAudioAdminBody extends StatefulWidget {
     required this.load,
     required this.pickFile,
     required this.upload,
+    required this.importSefon,
+    required this.playDraft,
     required this.publish,
     required this.withdraw,
     required this.isCurrent,
@@ -65,6 +80,8 @@ class _TrackAudioAdminBody extends StatefulWidget {
   final Future<TrackAudioAdminState> Function() load;
   final Future<_SelectedAudio?> Function() pickFile;
   final Future<TrackAudioAdminState> Function(Uint8List) upload;
+  final Future<TrackAudioAdminState> Function(String, String?)? importSefon;
+  final PlayTrackAudioDraft playDraft;
   final Future<TrackAudioAdminState> Function(String) publish, withdraw;
   final bool Function() isCurrent;
   final VoidCallback? onDispose;
@@ -83,16 +100,24 @@ class _TrackAudioAdminBodyState extends State<_TrackAudioAdminBody> {
   TrackAudioAdminState? _versions;
   _SelectedAudio? _file;
   String? _progress, _error;
+  final _sefonLink = TextEditingController();
+  MediaCancellation? _preview;
+  int? _previewSeconds;
+  late final AppLifecycleListener _lifecycle;
 
   @override
   void initState() {
     super.initState();
+    _lifecycle = AppLifecycleListener(onHide: _stopPreview);
     unawaited(_refresh());
   }
 
   @override
   void dispose() {
+    _lifecycle.dispose();
     widget.onDispose?.call();
+    _preview?.cancel();
+    _sefonLink.dispose();
     super.dispose();
   }
 
@@ -120,6 +145,7 @@ class _TrackAudioAdminBodyState extends State<_TrackAudioAdminBody> {
   bool _checkSession() {
     if (!mounted) return false;
     if (widget.isCurrent()) return true;
+    _preview?.cancel();
     setState(() {
       _versions = null;
       _file = null;
@@ -166,7 +192,10 @@ class _TrackAudioAdminBodyState extends State<_TrackAudioAdminBody> {
     String failure,
   ) => _run(
     progress,
-    operation,
+    () {
+      _stopPreview();
+      return operation();
+    },
     (versions) {
       _versions = versions;
       _file = null;
@@ -186,6 +215,88 @@ class _TrackAudioAdminBodyState extends State<_TrackAudioAdminBody> {
     },
   );
 
+  Future<void> _importFromSefon(
+    Future<TrackAudioAdminState> Function(String, String?) importSefon,
+    String? expectedDraftId,
+  ) async {
+    final link = _sefonLink.text.trim();
+    if (link.isEmpty) return;
+    FocusScope.of(context).unfocus();
+    await _run(
+      'Получаем запись с Sefon…',
+      () {
+        _stopPreview();
+        return importSefon(link, expectedDraftId);
+      },
+      (versions) {
+        _versions = versions;
+        _sefonLink.clear();
+      },
+      (error) {
+        _error = switch (error) {
+          AppFailure(statusCode: 400) =>
+            'Вставьте HTTPS-ссылку на страницу трека на sefon.pro.',
+          AppFailure(statusCode: 401 || 403) => _adminRequired,
+          AppFailure(statusCode: 409) =>
+            'Черновик изменился. Обновите версии перед повторным импортом.',
+          AppFailure(statusCode: 422) =>
+            'Запись не подошла по формату, размеру или длительности.',
+          AppFailure(statusCode: 429) =>
+            'Подождите, пока закончится подготовка другого черновика.',
+          AppFailure(statusCode: 504) || AppFailure(code: 'network_timeout') => 'Импорт занял слишком много времени. Обновите версии и проверьте черновик.',
+          AppFailure(code: 'offline_mode') => _offline,
+          _ => 'Не удалось получить запись с Sefon. Проверьте ссылку и повторите попытку.',
+        };
+        if (error is AppFailure &&
+            (const {401, 403, 409, 504}.contains(error.statusCode) ||
+                error.code == 'network_timeout')) {
+          _versions = null;
+        }
+      },
+    );
+  }
+
+  Future<void> _playPreview(String draftId) async {
+    if (_preview != null || !_checkSession()) return;
+    final cancellation = MediaCancellation();
+    setState(() {
+      _preview = cancellation;
+      _previewSeconds = null;
+      _error = null;
+    });
+    try {
+      await widget.playDraft(draftId, cancellation, (position) {
+        if (!mounted || cancellation.isCancelled) return;
+        if (position.inSeconds == _previewSeconds) return;
+        setState(() => _previewSeconds = position.inSeconds);
+      });
+    } catch (error) {
+      if (!cancellation.isCancelled && _checkSession()) {
+        setState(() {
+          _error = switch (error) {
+            AppFailure(statusCode: 401 || 403) => _adminRequired,
+            AppFailure(statusCode: 404) =>
+              'Черновик недоступен. Обновите версии и попробуйте снова.',
+            AppFailure(code: 'offline_mode') => _offline,
+            _ => 'Не удалось прослушать черновик. Попробуйте снова.',
+          };
+          if (error is AppFailure && error.statusCode == 404) _versions = null;
+        });
+      }
+    } finally {
+      if (mounted && identical(_preview, cancellation)) {
+        setState(() => _preview = null);
+      }
+    }
+  }
+
+  void _stopPreview() {
+    final active = _preview;
+    if (active == null || active.isCancelled) return;
+    active.cancel();
+    setState(() {});
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -195,9 +306,14 @@ class _TrackAudioAdminBodyState extends State<_TrackAudioAdminBody> {
     final versions = _versions;
     final draft = versions?.draftId;
     final published = versions?.publishedId;
+    final importSefon = widget.importSefon;
+    final hasLink = _sefonLink.text.trim().isNotEmpty;
+    final previewing = _preview != null;
+    final previewSeconds = _previewSeconds;
 
     return SafeArea(
       top: false,
+      minimum: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
       child: ConstrainedBox(
         constraints: BoxConstraints(
           maxHeight: MediaQuery.sizeOf(context).height * 0.85,
@@ -257,6 +373,75 @@ class _TrackAudioAdminBodyState extends State<_TrackAudioAdminBody> {
                           : 'Без цензуры · опубликовано',
                     ),
                   ),
+                  if (importSefon != null) ...[
+                    TextField(
+                      controller: _sefonLink,
+                      enabled: !busy && file == null,
+                      keyboardType: TextInputType.url,
+                      textInputAction: TextInputAction.done,
+                      autocorrect: false,
+                      maxLength: 512,
+                      onChanged: (_) => setState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'Ссылка на трек в Sefon',
+                        hintText: 'https://sefon.pro/mp3/…',
+                        counterText: '',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    OutlinedButton(
+                      onPressed: busy || file != null || !hasLink
+                          ? null
+                          : () => _importFromSefon(importSefon, draft),
+                      child: const Text('Импортировать из Sefon'),
+                    ),
+                  ] else
+                    const Text(
+                      'Для импорта из Sefon нужна длительность трека до 1 часа.',
+                    ),
+                  if (draft != null) ...[
+                    Semantics(
+                      liveRegion: true,
+                      child: const Text('Черновик готов'),
+                    ),
+                    if (previewing && !_preview!.isCancelled)
+                      Text(
+                        previewSeconds == null
+                            ? 'Загружаем предпрослушивание…'
+                            : 'Предпрослушивание · '
+                                  '${previewSeconds ~/ 60}:'
+                                  '${(previewSeconds % 60).toString().padLeft(2, '0')}',
+                      ),
+                    OutlinedButton(
+                      onPressed: previewing && _preview!.isCancelled
+                          ? null
+                          : previewing
+                          ? _stopPreview
+                          : busy
+                          ? null
+                          : () => _playPreview(draft),
+                      child: Text(
+                        previewing
+                            ? 'Остановить предпрослушивание'
+                            : 'Прослушать черновик',
+                      ),
+                    ),
+                    MusicButton(
+                      label: 'Опубликовать для всех',
+                      disabledReason: file != null
+                          ? 'Загрузите выбранный файл или сбросьте выбор.'
+                          : hasLink
+                          ? 'Импортируйте запись из Sefon или очистите ссылку.'
+                          : null,
+                      onPressed: busy || file != null || hasLink
+                          ? null
+                          : () => _change(
+                              () => widget.publish(draft),
+                              'Публикуем полную версию…',
+                              'Не удалось подтвердить публикацию.',
+                            ),
+                    ),
+                  ],
                   Text(file?.name ?? 'Аудиофайл MP3 до 16 МиБ'),
                   if (file != null)
                     TextButton(
@@ -266,7 +451,7 @@ class _TrackAudioAdminBodyState extends State<_TrackAudioAdminBody> {
                       child: const Text('Сбросить выбор файла'),
                     ),
                   OutlinedButton(
-                    onPressed: busy ? null : _choose,
+                    onPressed: busy || hasLink ? null : _choose,
                     child: const Text('Выбрать MP3'),
                   ),
                   MusicButton(
@@ -279,28 +464,6 @@ class _TrackAudioAdminBodyState extends State<_TrackAudioAdminBody> {
                             'Не удалось подтвердить загрузку.',
                           ),
                   ),
-                  if (draft != null) ...[
-                    Semantics(
-                      liveRegion: true,
-                      child: const Text('Черновик готов'),
-                    ),
-                    const Text(
-                      'Черновик можно прослушать в веб-версии в меню трека.',
-                    ),
-                    MusicButton(
-                      label: 'Опубликовать для всех',
-                      disabledReason: file == null
-                          ? null
-                          : 'Загрузите выбранный файл или сбросьте выбор.',
-                      onPressed: busy || file != null
-                          ? null
-                          : () => _change(
-                              () => widget.publish(draft),
-                              'Публикуем полную версию…',
-                              'Не удалось подтвердить публикацию.',
-                            ),
-                    ),
-                  ],
                   if (published != null)
                     OutlinedButton(
                       onPressed: busy

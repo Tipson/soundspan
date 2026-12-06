@@ -46,10 +46,18 @@ final class RedirectPolicy {
         uri.host.endsWith('.')) {
       throw invalidMedia;
     }
-    final publishedId = media.publishedAudioVersionId;
-    if (publishedId != null) {
-      if (!audioVersionIdPattern.hasMatch(publishedId) ||
-          uri.path != '/api/track-audio/versions/$publishedId/stream' ||
+    final draftId = media.draftAudioVersionId;
+    if (media.purpose == ResolvePurpose.preview
+        ? draftId == null ||
+              media.publishedAudioVersionId != null ||
+              media.renewableUri != null
+        : draftId != null) {
+      throw invalidMedia;
+    }
+    final versionId = draftId ?? media.publishedAudioVersionId;
+    if (versionId != null) {
+      if (!audioVersionIdPattern.hasMatch(versionId) ||
+          uri.path != '/api/track-audio/versions/$versionId/stream' ||
           uri.hasQuery) {
         throw invalidMedia;
       }

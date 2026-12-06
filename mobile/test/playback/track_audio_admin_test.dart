@@ -9,6 +9,8 @@ import 'package:soundspan/core/model/owner_key.dart';
 import 'package:soundspan/core/model/track_ref.dart';
 import 'package:soundspan/core/network/api_transport.dart';
 import 'package:soundspan/core/network/dart_api_transport.dart';
+import 'package:soundspan/downloads/protected_media_fetcher.dart';
+import 'package:soundspan/playback/media_gateway.dart';
 import 'package:soundspan/playback/track_audio_admin.dart';
 
 import '../support/auth_fakes.dart';
@@ -162,6 +164,75 @@ void main() {
     );
     expect(TrackAudioAdmin.maxUploadBytes, 16 * 1024 * 1024);
     expect(transport.calls, 0);
+  });
+
+  test('imports an exact Sefon draft and previews through the authenticated gateway', () async {
+    const url = 'https://sefon.pro/mp3/123-song/';
+    const streamPath = '/api/track-audio/versions/$draftId/stream';
+    const mp3 = [73, 68, 51, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    final calls = <(String, String)>[];
+    final server = await FakeTlsServer.start((request) async {
+      calls.add((request.method, request.uri.path));
+      expect(request.uri.hasQuery, isFalse);
+      expect(request.headers.value('authorization'), 'Bearer initial');
+      if (request.uri.path == streamPath) {
+        request.response.headers.contentType = ContentType('audio', 'mpeg');
+        request.response.contentLength = mp3.length;
+        request.response.add(mp3);
+      } else {
+        expect(request.uri.path, '$path/draft/sefon');
+        final body = await utf8.decoder.bind(request).join();
+        expect(jsonDecode(body), {
+          'url': url,
+          'duration': 120,
+          'expectedDraftId': otherId,
+        });
+        request.response.statusCode = 201;
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(
+          jsonEncode({'draftId': draftId, 'publishedId': otherId}),
+        );
+      }
+      await request.response.close();
+    });
+    addTearDown(server.close);
+    final authority = await mediaAuthority(server.origin);
+    addTearDown(authority.invalidate);
+    final fence = authority.requireFence();
+    final client = DartJsonHttpClient(securityContext: server.clientContext);
+    addTearDown(client.close);
+    final gateway = MediaGateway(
+      fetcher: ProtectedMediaFetcher(
+        authority: authority,
+        securityContext: server.clientContext,
+      ),
+      authority: authority,
+    );
+    addTearDown(gateway.close);
+    final admin = TrackAudioAdmin(
+      authority: authority,
+      transport: DartApiTransport(authority: authority, client: client),
+    );
+    final result = await admin.importSefon(
+      TrackAudioTarget.fromRef(track)!,
+      fence,
+      url: url,
+      duration: const Duration(minutes: 2),
+      expectedDraftId: otherId,
+    );
+    expect(result.publishedId, otherId);
+    final draft = admin.draftMedia(track, fence, result.draftId!);
+    final handle = await gateway.open(draft, fence);
+    final decoder = HttpClient();
+    addTearDown(() => decoder.close(force: true));
+    final response = await (await decoder.getUrl(handle.uri)).close();
+    expect(response.statusCode, 200);
+    expect(await response.expand((bytes) => bytes).toList(), mp3);
+    await handle.revoke();
+    final revoked = await (await decoder.getUrl(handle.uri)).close();
+    expect(revoked.statusCode, 404);
+    await revoked.drain<void>();
+    expect(calls, [('POST', '$path/draft/sefon'), ('GET', streamPath)]);
   });
 
   test('role failures and stale IDs surface without retries and malformed state fails closed', () async {

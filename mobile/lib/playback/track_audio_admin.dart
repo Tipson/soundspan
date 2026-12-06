@@ -2,10 +2,12 @@ import 'dart:typed_data';
 
 import '../core/model/app_failure.dart';
 import '../core/model/owner_key.dart';
+import '../core/model/track_ref.dart';
 import '../core/network/api_transport.dart';
 import '../core/network/redirect_policy.dart';
 import '../core/network/request_cancellation.dart';
 import '../core/session/session_authority.dart';
+import 'resolved_media.dart';
 import 'track_audio_versions.dart';
 
 export 'track_audio_versions.dart' show TrackAudioTarget;
@@ -56,6 +58,12 @@ final class TrackAudioAdmin {
 
   static const maxUploadBytes = ApiRequest.maxTrackAudioDraftBytes;
 
+  /// Whether this recording has a duration accepted by the import endpoint.
+  static bool canImportSefon(Duration? duration) =>
+      duration != null &&
+      duration >= const Duration(milliseconds: 1) &&
+      duration <= const Duration(hours: 1);
+
   Future<TrackAudioAdminState> read(
     TrackAudioTarget target,
     SessionFence fence, {
@@ -86,6 +94,47 @@ final class TrackAudioAdmin {
     ),
     fence,
   );
+
+  /// Stages a Sefon track page on the server without publishing the draft.
+  Future<TrackAudioAdminState> importSefon(
+    TrackAudioTarget target,
+    SessionFence fence, {
+    required String url,
+    required Duration duration,
+    required String? expectedDraftId,
+    RequestCancellation? cancellation,
+  }) async => _send(
+    ApiRequest(
+      origin: fence.owner.serverOrigin,
+      method: ApiMethod.post,
+      path: '${target.apiPath}/draft/sefon',
+      body: {
+        'url': url.trim(),
+        'duration': duration.inMilliseconds / Duration.millisecondsPerSecond,
+        'expectedDraftId': expectedDraftId == null
+            ? null
+            : _versionId(expectedDraftId),
+      },
+      cancellation: cancellation,
+    ),
+    fence,
+  );
+
+  /// Builds immutable preview media for the authenticated loopback gateway.
+  ResolvedMedia draftMedia(TrackRef ref, SessionFence fence, String draftId) {
+    final id = _versionId(draftId);
+    final media = ResolvedMedia(
+      ref: ref,
+      purpose: ResolvePurpose.preview,
+      fence: fence,
+      uri: fence.owner.serverOrigin.resolve(
+        '/api/track-audio/versions/$id/stream',
+      ),
+      draftAudioVersionId: id,
+    );
+    RedirectPolicy.validate(media.uri, media);
+    return media;
+  }
 
   /// Publishes only the draft ID the administrator selected.
   Future<TrackAudioAdminState> publish(

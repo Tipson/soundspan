@@ -61,6 +61,7 @@ import '../features/tastes/taste_screen.dart';
 import '../features/wave/wave_screen.dart';
 import '../features/wave/wave_direction_sheet.dart';
 import '../playback/resolved_media.dart';
+import '../playback/track_audio_draft_preview.dart';
 import '../playback/track_audio_admin.dart';
 import 'add_to_playlist_sheet.dart';
 import 'app_destinations.dart';
@@ -630,6 +631,7 @@ class _OwnerShellState extends State<OwnerShell>
     if (!current()) return;
     final admin = session.trackAudioAdmin;
     final fence = session.fence;
+    final duration = track.duration;
     try {
       await TrackAudioAdminSheet.show(
         context,
@@ -643,6 +645,39 @@ class _OwnerShellState extends State<OwnerShell>
         upload: (bytes) => request(
           () => admin.upload(target, fence, bytes, cancellation: cancellation),
         ),
+        importSefon: TrackAudioAdmin.canImportSefon(duration)
+            ? (url, draftId) => request(
+                () => admin.importSefon(
+                  target,
+                  fence,
+                  url: url,
+                  duration: duration!,
+                  expectedDraftId: draftId,
+                  cancellation: cancellation,
+                ),
+              )
+            : null,
+        playDraft: (id, previewCancellation, onPosition) => request(() async {
+          final policy = session.owner.policy;
+          void stopWhenOffline() {
+            if (!policy.networkAllowed) previewCancellation.cancel();
+          }
+
+          policy.addListener(stopWhenOffline);
+          final unlink = cancellation.listen(previewCancellation.cancel);
+          try {
+            await playTrackAudioDraft(
+              media: admin.draftMedia(track.ref, fence, id),
+              gateway: session.owner.gateway,
+              playback: session.owner.playback,
+              cancellation: previewCancellation,
+              onPosition: onPosition,
+            );
+          } finally {
+            unlink();
+            policy.removeListener(stopWhenOffline);
+          }
+        }),
         publish: (id) => request(
           () => admin.publish(target, fence, id, cancellation: cancellation),
         ),
