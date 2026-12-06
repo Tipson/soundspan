@@ -18,36 +18,46 @@ class YearRecapCard extends StatelessWidget {
   final VoidCallback onOpen;
 
   @override
-  Widget build(BuildContext context) => Material(
-    color: _night,
-    borderRadius: BorderRadius.circular(20),
-    clipBehavior: Clip.antiAlias,
-    child: InkWell(
-      onTap: onOpen,
-      child: const Padding(
-        padding: EdgeInsets.all(16),
-        child: Row(
-          children: [
-            Icon(Icons.auto_awesome, color: _lime, size: 28),
-            SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Итоги года',
-                    style: TextStyle(
-                      color: _lime,
-                      fontWeight: FontWeight.w900,
-                      fontSize: 20,
+  Widget build(BuildContext context) => Semantics(
+    container: true,
+    button: true,
+    excludeSemantics: true,
+    label: 'Итоги года\nТвой год в музыке',
+    onTap: onOpen,
+    child: Material(
+      color: _night,
+      borderRadius: BorderRadius.circular(20),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onOpen,
+        child: const Padding(
+          padding: EdgeInsets.all(16),
+          child: Row(
+            children: [
+              Icon(Icons.auto_awesome, color: _lime, size: 28),
+              SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Итоги года',
+                      style: TextStyle(
+                        color: _lime,
+                        fontWeight: FontWeight.w900,
+                        fontSize: 20,
+                      ),
                     ),
-                  ),
-                  Text('Твой год в музыке', style: TextStyle(color: _lavender)),
-                ],
+                    Text(
+                      'Твой год в музыке',
+                      style: TextStyle(color: _lavender),
+                    ),
+                  ],
+                ),
               ),
-            ),
-            Icon(Icons.arrow_forward_rounded, color: _lime),
-          ],
+              Icon(Icons.arrow_forward_rounded, color: _lime),
+            ],
+          ),
         ),
       ),
     ),

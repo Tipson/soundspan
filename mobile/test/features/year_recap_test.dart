@@ -1,3 +1,5 @@
+import 'dart:ui' show SemanticsAction;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:soundspan/core/network/api_transport.dart';
@@ -34,6 +36,27 @@ Map<String, Object?> report(int year, {int plays = 3}) => {
 };
 
 void main() {
+  testWidgets('recap card exposes its own actionable button', (tester) async {
+    var opened = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListView(
+            children: [
+              YearRecapCard(onOpen: () => opened = true),
+              const Text('Ваши прослушивания'),
+            ],
+          ),
+        ),
+      ),
+    );
+    final node = tester.getSemantics(find.byType(YearRecapCard));
+    expect(node.getSemanticsData().label, 'Итоги года\nТвой год в музыке');
+    expect(node.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+    expect(node.getSemanticsData().flagsCollection.isButton, isTrue);
+    await tester.tap(find.byType(YearRecapCard));
+    expect(opened, isTrue);
+  });
   test(
     'recap requests the selected UTC year using the owner transport',
     () async {
