@@ -160,7 +160,6 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
     final manageAudio = widget.trackActions.manageAudio;
     final route = ModalRoute.of(context);
     bool current() =>
-        mounted &&
         widget.controller == c &&
         c.isCurrent &&
         c.state.detail?.playlist.id == d.playlist.id &&
@@ -170,7 +169,7 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
         manageAudio != null &&
         await widget.trackActions.canManageAudio?.call(item.track, c.fence) ==
             true;
-    if (!current()) return;
+    if (!mounted || !current()) return;
     Future<void> run(FutureOr<void> Function() action) => _run(c, () async {
       if (!current()) return;
       await action();
