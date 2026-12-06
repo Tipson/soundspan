@@ -2,6 +2,7 @@ import type { IncomingMessage } from "node:http";
 import { Agent, get } from "node:https";
 import { z } from "zod";
 import { config } from "../config";
+import { normalizeForFuzzyMatch } from "../utils/artistNormalization";
 import { retainOutboundLookupGuard } from "./outboundUrlSafety";
 import {
     MAX_TRACK_AUDIO_DRAFT_BYTES,
@@ -13,7 +14,10 @@ const trackPage =
     /^https:\/\/sefon\.pro(\/mp3\/([1-9]\d{0,14})-[a-z0-9-]{1,240}\/?)(?:[?#]\S*)?$/;
 const maxPageBytes = 512 * 1024;
 const maxConcurrentImports = 2;
+const maxConcurrentSearches = 2;
+const maxCandidates = 8;
 let activeImports = 0;
+let activeSearches = 0;
 const proxyAgent = new Agent({
     proxyEnv: config.sefonHttpsProxy
         ? { HTTPS_PROXY: config.sefonHttpsProxy }
@@ -21,24 +25,213 @@ const proxyAgent = new Agent({
 });
 type SefonHost = "sefon.pro" | "cdn1.sefon.pro" | "cdn2.sefon.pro";
 type Destination = { hostname: SefonHost; path: string };
+type SearchQuery = { title: string; artist: string; duration: number };
+type SearchCandidate = Omit<SearchQuery, "duration"> & {
+    url: string;
+    duration: number | null;
+};
+const metadataText = z.string().min(1).max(300);
+const editionLabel =
+    /^(?:uncensored(?: version)?|explicit(?: version)?|full version|original(?: version| mix)?|extended mix|remix|(?:\d{4} )?remaster(?:ed)?(?: \d{4})?|без цензуры|нецензурная версия|полная версия|оригинал|оригинальная версия|ремикс)$/u;
+const namedEntities: Record<string, string> = {
+    amp: "&",
+    apos: "'",
+    gt: ">",
+    lt: "<",
+    nbsp: " ",
+    quot: '"',
+};
 
 /** Accept a Sefon track page URL, excluding artist pages and media links. */
 export const sefonTrackPageSchema = z.string().trim().max(512).regex(trackPage);
+
+function attributes(tag: string): Map<string, string> {
+    return new Map(
+        Array.from(
+            tag.matchAll(/\s([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g),
+            ([, name, double, single]) => [
+                name.toLowerCase(),
+                double ?? single,
+            ],
+        ),
+    );
+}
+
+function hasClass(attrs: Map<string, string>, name: string): boolean {
+    return attrs.get("class")?.split(/\s+/).includes(name) ?? false;
+}
+
+function plainText(html: string): string {
+    return html
+        .replace(/<[^<>]*>/g, "")
+        .replace(
+            /&(?:#(\d{1,7})|#x([a-f0-9]{1,6})|(amp|apos|gt|lt|nbsp|quot));/gi,
+            (entity, decimal?: string, hex?: string, named?: string) => {
+                if (named) return namedEntities[named.toLowerCase()];
+                const code = decimal
+                    ? Number(decimal)
+                    : Number.parseInt(hex ?? "", 16);
+                return code > 0 &&
+                    code <= 0x10ffff &&
+                    !(code >= 0xd800 && code <= 0xdfff)
+                    ? String.fromCodePoint(code)
+                    : entity;
+            },
+        )
+        .replace(/\s+/g, " ")
+        .trim();
+}
+
+function readElement(
+    html: string,
+    element: "div" | "span",
+    name: string,
+): string {
+    for (const tag of html.matchAll(/<(div|span)\b[^<>]*>/gi)) {
+        if (
+            tag[1].toLowerCase() !== element ||
+            !hasClass(attributes(tag[0]), name)
+        )
+            continue;
+        const start = tag.index + tag[0].length;
+        const end = html.indexOf(`</${element}>`, start);
+        return end < 0 ? "" : html.slice(start, end);
+    }
+    return "";
+}
+
+function readCandidate(html: string, rowId: string): SearchCandidate | null {
+    const artist = metadataText.safeParse(
+        plainText(readElement(html, "div", "artist_name")),
+    );
+    const song = readElement(html, "div", "song_name");
+    const anchor = /<a\b[^<>]*>/i.exec(song);
+    const title = metadataText.safeParse(plainText(song));
+    if (!artist.success || !title.success || !anchor) return null;
+    const href = attributes(anchor[0]).get("href") ?? "";
+    const url = href.startsWith("/mp3/") ? `${origin}${href}` : href;
+    const validated = trackPage.exec(url);
+    if (validated?.[2] !== rowId) return null;
+
+    const time = /^(\d{1,2}):([0-5]\d)$/.exec(
+        plainText(readElement(html, "span", "value")),
+    );
+    const seconds = time ? Number(time[1]) * 60 + Number(time[2]) : 0;
+    const path = validated[1].endsWith("/") ? validated[1] : `${validated[1]}/`;
+    return {
+        url: `${origin}${path}`,
+        title: title.data,
+        artist: artist.data,
+        duration: seconds > 0 && seconds <= 3_600 ? seconds : null,
+    };
+}
+
+function editionOf(title: string, base: string): boolean {
+    return (
+        title.startsWith(`${base} `) &&
+        editionLabel.test(title.slice(base.length + 1))
+    );
+}
+
+function performerCredits(value: string): string {
+    return value.replace(/\s+(?:and|feat|ft|featuring)\s+/gu, "|");
+}
+
+function readSearchCandidates(
+    html: string,
+    query: SearchQuery,
+): SearchCandidate[] {
+    const markup = html.replace(
+        /<!--[\s\S]*?(?:-->|$)|<(script|style|template)\b[^<>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi,
+        "",
+    );
+    const candidates = new Map<string, SearchCandidate>();
+    let hasList = false;
+    let encounteredRows = false;
+    let depth = 0;
+    let listDepth = 0;
+    let row: { id: string; start: number; depth: number } | null = null;
+    for (const tag of markup.matchAll(/<\/?div\b[^<>]*>/gi)) {
+        if (tag[0].startsWith("</")) {
+            if (row?.depth === depth) {
+                const candidate = readCandidate(
+                    markup.slice(row.start, tag.index),
+                    row.id,
+                );
+                if (candidate && !candidates.has(row.id))
+                    candidates.set(row.id, candidate);
+                row = null;
+            }
+            if (listDepth === depth) listDepth = 0;
+            depth = Math.max(0, depth - 1);
+            continue;
+        }
+        depth++;
+        if (row) continue;
+        const attrs = attributes(tag[0]);
+        if (
+            !listDepth &&
+            hasClass(attrs, "b_list_mp3s") &&
+            !hasClass(attrs, "song_page") &&
+            attrs.has("data-empty_msg")
+        ) {
+            listDepth = depth;
+            hasList = true;
+        } else if (listDepth && hasClass(attrs, "mp3")) {
+            encounteredRows = true;
+            const id = attrs.get("data-mp3_id") ?? "";
+            if (/^[1-9]\d{0,14}$/.test(id)) {
+                row = { id, start: tag.index + tag[0].length, depth };
+            }
+        }
+    }
+    if (!hasList || (encounteredRows && candidates.size === 0))
+        throw new TrackAudioError("sefon_unavailable");
+
+    const expectedArtist = normalizeForFuzzyMatch(query.artist);
+    const expectedTitle = normalizeForFuzzyMatch(query.title);
+    if (!expectedArtist || !expectedTitle) return [];
+    const expectedCredits = performerCredits(expectedArtist);
+    return [...candidates.values()]
+        .flatMap((candidate) => {
+            const artist = normalizeForFuzzyMatch(candidate.artist);
+            const title = normalizeForFuzzyMatch(candidate.title);
+            if (
+                !`|${performerCredits(artist)}|`.includes(
+                    `|${expectedCredits}|`,
+                ) ||
+                (title !== expectedTitle &&
+                    !editionOf(title, expectedTitle) &&
+                    !editionOf(expectedTitle, title))
+            ) {
+                return [];
+            }
+            return [
+                {
+                    candidate,
+                    exact: artist === expectedArtist && title === expectedTitle,
+                    distance:
+                        candidate.duration === null
+                            ? Number.MAX_SAFE_INTEGER
+                            : Math.abs(candidate.duration - query.duration),
+                },
+            ];
+        })
+        .sort(
+            (left, right) =>
+                Number(right.exact) - Number(left.exact) ||
+                left.distance - right.distance,
+        )
+        .slice(0, maxCandidates)
+        .map(({ candidate }) => candidate);
+}
 
 function readDownloadPath(html: string, trackId: string): string {
     const allowedPath =
         /^\/api\/mp3_download\/direct\/([1-9]\d{0,14})\/[A-Za-z0-9_-]{1,512}\/$/;
     const matches = new Set<string>();
     for (const [anchor] of html.matchAll(/<a\s[^<>]*>/gi)) {
-        const attrs = new Map(
-            Array.from(
-                anchor.matchAll(/\s([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g),
-                ([, name, double, single]) => [
-                    name.toLowerCase(),
-                    double ?? single,
-                ],
-            ),
-        );
+        const attrs = attributes(anchor);
         let href = attrs.get("href") ?? "";
         const key = attrs.get("data-key") ?? "";
         if (
@@ -166,6 +359,34 @@ async function readSefonResponse(
         }
     } finally {
         releaseGuard();
+    }
+}
+
+/** Read public Sefon result metadata without resolving media or creating a draft. */
+export async function searchSefonTrackAudioCandidates(
+    query: SearchQuery,
+    signal: AbortSignal,
+): Promise<SearchCandidate[]> {
+    signal.throwIfAborted();
+    if (activeSearches >= maxConcurrentSearches)
+        throw new TrackAudioError("import_busy");
+    activeSearches++;
+    try {
+        const params = new URLSearchParams({
+            q: `${query.artist} ${query.title}`,
+        });
+        const page = await readSefonResponse(
+            { hostname: "sefon.pro", path: `/search/?${params}` },
+            signal,
+            "page",
+        );
+        return readSearchCandidates(page.toString("utf8"), query);
+    } catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof TrackAudioError) throw error;
+        throw new TrackAudioError("sefon_unavailable");
+    } finally {
+        activeSearches--;
     }
 }
 

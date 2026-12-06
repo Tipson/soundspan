@@ -2,7 +2,11 @@ import { EventEmitter } from "node:events";
 import type { ClientRequest, IncomingMessage } from "node:http";
 import { get, type RequestOptions } from "node:https";
 import { Readable } from "node:stream";
-import { loadSefonDraftMp3, sefonTrackPageSchema } from "../trackAudioSefon";
+import {
+    loadSefonDraftMp3,
+    searchSefonTrackAudioCandidates,
+    sefonTrackPageSchema,
+} from "../trackAudioSefon";
 
 jest.mock("node:https", () => ({
     ...jest.requireActual("node:https"),
@@ -28,12 +32,19 @@ const file = "/api/mp3_download/direct/12345/sample-key/";
 const cdn =
     "https://cdn2.sefon.pro/download/sample-signature/1796546631/639/sample.mp3";
 const signal = new AbortController().signal;
+const searchQuery = {
+    title: "Нужен Xanax",
+    artist: "Паша Техник",
+    duration: 230,
+};
 const request = jest.mocked(
     get as (
         options: RequestOptions,
         listener: (response: IncomingMessage) => void,
     ) => ClientRequest,
 );
+
+beforeEach(() => request.mockReset());
 
 function upstream(
     status: number,
@@ -57,6 +68,185 @@ function upstream(
         return new EventEmitter() as ClientRequest;
     });
 }
+
+// Structure of the provider's observed first-party song-list rows, reduced to
+// the public metadata. Related navigation and playback controls are irrelevant.
+function searchRow(
+    id: number,
+    title: string,
+    {
+        duration = "03:50",
+        path = `/mp3/${id}-recording/`,
+        artist = '<a href="/artist/90627-pasha-tehnik/">Паша Техник</a>',
+    } = {},
+) {
+    return `<div class="mp3" data-mp3_id="${id}">
+        <div class="title">
+            <div class="artist_name">${artist}</div>
+            <div class="song_name"><a href="${path}">${title}</a></div>
+        </div>
+        <div class="duration"><div class="actions"></div><span class="value">${duration}</span></div>
+    </div>`;
+}
+
+const searchPage = (rows: string) =>
+    `<form action="/search/" method="GET"><input name="q" value="Паша Техник Нужен Xanax"></form>
+     <div class="b_list_mp3s" data-empty_msg="Пусто"><div class="empty_msg"><p></p></div>${rows}</div>`;
+
+test("reads exact candidate pages, decoded names and duration from Sefon's public HTML", async () => {
+    upstream(
+        200,
+        "text/html",
+        searchPage(
+            [
+                searchRow(55, "Другой трек", { artist: "Другой исполнитель" }),
+                searchRow(1621018, "Нужен Xanax", {
+                    path: "/mp3/1621018-pasha-tehnik-nuzhen-xanax/",
+                }),
+                searchRow(1621018, "Нужен Xanax", {
+                    path: "/mp3/1621018-pasha-tehnik-nuzhen-xanax/",
+                }),
+                searchRow(77, "Нужен Xanax (Без цензуры)", {
+                    artist: '<a href="/artist/90627-pasha-tehnik/">Паша Техник</a> &amp; <a href="/artist/99-someone/">Другой</a>',
+                    duration: "N/A",
+                }),
+                searchRow(99, "Подмена домена", {
+                    path: "https://sefon.pro.example/mp3/99-recording/",
+                }),
+                searchRow(88, "Подмена ID", { path: "/mp3/11-not-the-row/" }),
+            ].join(""),
+        ),
+    );
+    await expect(
+        searchSefonTrackAudioCandidates(searchQuery, signal),
+    ).resolves.toEqual([
+        {
+            url: "https://sefon.pro/mp3/1621018-pasha-tehnik-nuzhen-xanax/",
+            title: "Нужен Xanax",
+            artist: "Паша Техник",
+            duration: 230,
+        },
+        {
+            url: "https://sefon.pro/mp3/77-recording/",
+            title: "Нужен Xanax (Без цензуры)",
+            artist: "Паша Техник & Другой",
+            duration: null,
+        },
+    ]);
+    expect(get).toHaveBeenCalledTimes(1);
+});
+
+test("filters unrelated titles and artists even when durations match", async () => {
+    upstream(
+        200,
+        "text/html",
+        searchPage(
+            [
+                searchRow(12, "Нужен Xanax", { artist: "Паша Техник Младший" }),
+                searchRow(13, "Другой трек"),
+                searchRow(14, "Нужен Xanax &amp; ещё"),
+            ].join(""),
+        ),
+    );
+    await expect(
+        searchSefonTrackAudioCandidates(searchQuery, signal),
+    ).resolves.toEqual([]);
+});
+
+test("caps the number of Sefon candidates returned to the editor", async () => {
+    upstream(
+        200,
+        "text/html",
+        searchPage(
+            Array.from({ length: 10 }, (_, index) =>
+                searchRow(index + 1, searchQuery.title),
+            ).join(""),
+        ),
+    );
+    await expect(
+        searchSefonTrackAudioCandidates(searchQuery, signal),
+    ).resolves.toHaveLength(8);
+});
+
+test("recognizes an empty results page without treating unrelated HTML as empty", async () => {
+    upstream(200, "text/html", searchPage(""));
+    await expect(
+        searchSefonTrackAudioCandidates(searchQuery, signal),
+    ).resolves.toEqual([]);
+    upstream(
+        200,
+        "text/html",
+        "<title>Welcome</title><p>Please verify that you're human.</p>",
+    );
+    await expect(
+        searchSefonTrackAudioCandidates(searchQuery, signal),
+    ).rejects.toMatchObject({
+        kind: "sefon_unavailable",
+    });
+});
+
+test("rejects a provider song page returned in place of search results", async () => {
+    upstream(
+        200,
+        "text/html",
+        searchPage(searchRow(42, "Другой трек")).replace(
+            'class="b_list_mp3s"',
+            'class="b_list_mp3s _ song_page"',
+        ),
+    );
+    await expect(
+        searchSefonTrackAudioCandidates(searchQuery, signal),
+    ).rejects.toMatchObject({
+        kind: "sefon_unavailable",
+    });
+});
+
+test("rejects a search page that exceeds the existing response budget", async () => {
+    const body =
+        searchPage(searchRow(12345, "Пример")) + "x".repeat(512 * 1024);
+    upstream(200, "text/html", body);
+    await expect(
+        searchSefonTrackAudioCandidates(searchQuery, signal),
+    ).rejects.toMatchObject({
+        kind: "sefon_unavailable",
+    });
+});
+
+test("encodes search metadata in one owned URL and does not follow a search redirect", async () => {
+    const query = {
+        title: "Нужен Xanax & ещё",
+        artist: "Группа",
+        duration: 183,
+    };
+    upstream(302, "text/html", "", undefined, "https://elsewhere.example/");
+    await expect(
+        searchSefonTrackAudioCandidates(query, signal),
+    ).rejects.toMatchObject({
+        kind: "sefon_unavailable",
+    });
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledWith(
+        expect.objectContaining({
+            hostname: "sefon.pro",
+            port: 443,
+            path: `/search/?${new URLSearchParams({ q: `${query.artist} ${query.title}` })}`,
+            agent: expect.anything(),
+            signal,
+        }),
+        expect.any(Function),
+    );
+});
+
+test("does not fetch Sefon search when its caller already disconnected", async () => {
+    const aborted = AbortSignal.abort();
+    await expect(
+        searchSefonTrackAudioCandidates(
+            { title: "Пример", artist: "Группа", duration: 180 },
+            aborted,
+        ),
+    ).rejects.toBe(aborted.reason);
+    expect(get).not.toHaveBeenCalled();
+});
 
 test("reads the browser's download link and follows the exact provider CDN once", async () => {
     const key = "1234567890";

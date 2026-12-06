@@ -274,6 +274,18 @@ export const musicBrainzArtistSearchLimiter = rateLimit({
     ...trustProxyValidation,
 });
 
+/** Give each administrator a bounded budget for outbound Sefon searches. */
+export const sefonSearchLimiter = rateLimit({
+    windowMs: 60_000,
+    max: 30,
+    message: "Too many Sefon searches. Please wait and try again.",
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req) => req.user?.id ?? "unresolved-account",
+    ...createRedisRateLimitOptions("sefon-search", { fallback: "memory" }),
+    ...trustProxyValidation,
+});
+
 // ── YouTube Music rate limiters ────────────────────────────────────
 // These exist to throttle requests to YouTube's APIs, which are more
 // sensitive to abuse than our own endpoints.  The sidecar also has its
