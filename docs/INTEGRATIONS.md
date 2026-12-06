@@ -329,13 +329,13 @@ YouTube Music sidecar and FFmpeg to store an MP3 up to 16 MiB in
 before publishing it for listeners. A failed import preserves the
 existing draft and published audio.
 
-For Sefon, paste a `https://sefon.pro/mp3/…` track page into
-**Ссылка на трек в Sefon**. The API server must be able to reach Sefon over
-HTTPS and receive the linked MP3 from the same site or its supported CDN.
-Set `SEFON_HTTPS_PROXY` to route only these requests through a trusted HTTP(S)
-CONNECT proxy. The server checks the MP3
-format, size and duration before staging it. Preview the draft and publish it
-with the same controls used for a YouTube draft.
+The web and Android full-version editors search Sefon using the track's
+title and artist when its duration is known and at most one hour. Select a
+result to stage a draft, preview the audio, and publish it separately.
+The API server needs HTTPS access to the Sefon catalog and the linked MP3
+on the same site or its supported CDN. Set `SEFON_HTTPS_PROXY` to route
+these requests through a trusted HTTP(S) CONNECT proxy. The server checks
+the MP3 format, size and duration before staging it.
 
 ## Last.fm and ListenBrainz Scrobbling
 
