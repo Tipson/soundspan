@@ -63,6 +63,8 @@ void main() {
   testWidgets('story can advance, swipe back, replay and read another year', (
     tester,
   ) async {
+    final semantics = tester.ensureSemantics();
+
     tester.view.physicalSize = const Size(320, 568);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -92,6 +94,13 @@ void main() {
     for (var i = 0; i < 5; i++) {
       await tester.tap(find.byTooltip('Далее'));
       await tester.pumpAndSettle();
+      if (i == 3) {
+        expect(find.text('1 мин'), findsOneWidget);
+        expect(
+          find.bySemanticsLabel(RegExp('3 прослушивания')),
+          findsOneWidget,
+        );
+      }
     }
     expect(find.text('На первом месте — Мой артист'), findsOneWidget);
     await tester.tap(find.text('Смотреть снова'));
@@ -103,6 +112,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(calls, [2026, 2025]);
     expect(find.text('В этом году нет прослушиваний'), findsOneWidget);
+    semantics.dispose();
     expect(tester.takeException(), isNull);
   });
 

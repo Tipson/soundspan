@@ -494,7 +494,7 @@ class _RecapSlide extends StatelessWidget {
                       ),
                       const SizedBox(width: 8),
                       Semantics(
-                        label: '${row.plays} ',
+                        label: '${row.plays} ${_playNoun(row.plays)}',
                         excludeSemantics: true,
                         child: Text(
                           '${row.plays}',
