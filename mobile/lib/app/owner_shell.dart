@@ -808,11 +808,12 @@ class _OwnerShellState extends State<OwnerShell>
           retire(smart.dispose);
           return ListenableBuilder(
             listenable: c,
-            builder: (_, _) => PlaylistDetailScreen(
+            builder: (detailContext, _) => PlaylistDetailScreen(
               controller: c,
               playlistId: destination.id,
               autoLoad: false,
               preferences: s.preferences,
+              trackActions: _catalogActions(sourceContext: detailContext),
               smartShuffle: smart,
               onPlay: _play,
               onEnqueue: _enqueue,

@@ -7,6 +7,7 @@ import '../../design_system/design_system.dart';
 import '../library/library_models.dart';
 import '../likes/preference_controller.dart';
 import '../likes/likes_models.dart';
+import '../search/catalog_actions.dart';
 import 'playlist_controller.dart';
 import 'playlist_editor_sheet.dart';
 import 'playlist_models.dart';
@@ -26,6 +27,7 @@ class PlaylistDetailScreen extends StatefulWidget {
     this.onDownload,
     this.onShare,
     this.onRadio,
+    this.trackActions = const CatalogActions(),
     this.smartShuffle,
     this.autoLoad = true,
   });
@@ -37,6 +39,7 @@ class PlaylistDetailScreen extends StatefulWidget {
   final Future<List<Track>?> Function()? onPickTracks;
   final FutureOr<void> Function(PlaylistSummary playlist)? onShare;
   final FutureOr<void> Function(String playlistId)? onRadio;
+  final CatalogActions trackActions;
   final bool autoLoad;
   final PlaylistSmartShuffle? smartShuffle;
   @override
@@ -123,11 +126,32 @@ class _PlaylistDetailScreenState extends State<PlaylistDetailScreen> {
     if (d == null) return;
     final enqueue = widget.onEnqueue;
     final download = widget.onDownload;
+    final manageAudio = widget.trackActions.manageAudio;
+    final route = ModalRoute.of(context);
+    bool current() =>
+        mounted &&
+        widget.controller == c &&
+        c.isCurrent &&
+        c.state.detail?.playlist.id == d.playlist.id &&
+        (route?.isCurrent ?? true);
+    final canManageAudio =
+        !item.pending &&
+        manageAudio != null &&
+        await widget.trackActions.canManageAudio?.call(item.track, c.fence) ==
+            true;
+    if (!current()) return;
     Future<void> run(FutureOr<void> Function() action) => _run(c, () async {
-      if (c.state.detail?.playlist.id != d.playlist.id) return;
+      if (!current()) return;
       await action();
     });
     await MusicActionSheet.show(context, [
+      if (canManageAudio)
+        MusicAction(
+          id: 'audio-replace',
+          label: 'Заменить аудио',
+          icon: Icons.audio_file_outlined,
+          onSelected: () => run(() => manageAudio(item.track, c.fence)),
+        ),
       if (item.track.playable)
         MusicAction(
           id: 'play',
