@@ -28,6 +28,7 @@ import 'package:soundspan/features/settings/profile_screen.dart';
 import 'package:soundspan/features/settings/playback_settings_screen.dart';
 import 'package:soundspan/features/settings/offline_settings_screen.dart';
 import 'package:soundspan/features/history/history_screen.dart';
+import 'package:soundspan/features/history/year_recap.dart';
 import 'package:soundspan/core/model/app_failure.dart';
 import 'package:soundspan/playback/playback_controller.dart';
 import 'package:soundspan/core/network/api_transport.dart';
@@ -248,6 +249,12 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.byType(HomeScreen), findsOneWidget);
+      tester.widget<HomeScreen>(find.byType(HomeScreen)).onOpenYearRecap!();
+      await tester.pumpAndSettle();
+      expect(find.byType(YearRecapScreen), findsOneWidget);
+      await tester.tap(find.byTooltip('Закрыть'));
+      await tester.pumpAndSettle();
+      expect(find.byType(HomeScreen), findsOneWidget);
       final startWave = tester
           .widget<HomeScreen>(find.byType(HomeScreen))
           .onStartWave!;
@@ -334,6 +341,14 @@ void main() {
       await tester.tap(find.text('Профиль'));
       await tester.pumpAndSettle();
       expect(find.byType(ProfileScreen), findsOneWidget);
+      tester
+          .widget<ProfileScreen>(find.byType(ProfileScreen))
+          .onOpenYearRecap!();
+      await tester.pumpAndSettle();
+      expect(find.byType(YearRecapScreen), findsOneWidget);
+      await tester.tap(find.byTooltip('Закрыть'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ProfileScreen), findsOneWidget);
       session.router.back();
       await tester.pumpAndSettle();
       expect(find.byType(SettingsScreen), findsOneWidget);
@@ -369,6 +384,14 @@ void main() {
       final retainedSearchRoute = session.router.push<void>(
         const AppDestination(AppRouteKind.history),
       );
+      await tester.pumpAndSettle();
+      expect(find.byType(HistoryScreen), findsOneWidget);
+      tester
+          .widget<HistoryScreen>(find.byType(HistoryScreen))
+          .onOpenYearRecap!();
+      await tester.pumpAndSettle();
+      expect(find.byType(YearRecapScreen), findsOneWidget);
+      await tester.tap(find.byTooltip('Закрыть'));
       await tester.pumpAndSettle();
       expect(find.byType(HistoryScreen), findsOneWidget);
       final searchDepth = session.router.stackDepth(AppTab.search);

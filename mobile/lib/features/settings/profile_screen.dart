@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../history/year_recap.dart';
 import 'settings_controller.dart';
 import 'settings_models.dart';
 import 'settings_screen.dart';
@@ -11,11 +12,12 @@ class ProfileScreen extends StatefulWidget {
     this.pickAvatar,
     this.avatar,
     this.onAccount,
+    this.onOpenYearRecap,
   });
   final SettingsController controller;
   final Future<AvatarInput?> Function()? pickAvatar;
   final Widget? avatar;
-  final VoidCallback? onAccount;
+  final VoidCallback? onAccount, onOpenYearRecap;
   @override
   State<ProfileScreen> createState() => _ProfileScreenState();
 }
@@ -76,6 +78,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
           child: ListView(
             padding: const EdgeInsets.all(20),
             children: [
+              if (widget.onOpenYearRecap case final open?)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 16),
+                  child: YearRecapCard(onOpen: open),
+                ),
               if (c.loading) const LinearProgressIndicator(),
               if (c.failure != null)
                 SettingsFailure(

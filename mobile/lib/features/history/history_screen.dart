@@ -5,15 +5,18 @@ import 'package:flutter/material.dart';
 import '../lyrics/lyrics_sheet.dart';
 import 'history_controller.dart';
 import 'history_repository.dart';
+import 'year_recap.dart';
 
 class HistoryScreen extends StatefulWidget {
   const HistoryScreen({
     super.key,
     required this.controller,
     this.onTrackActions,
+    this.onOpenYearRecap,
   });
   final HistoryController controller;
   final ExtrasTrackAction? onTrackActions;
+  final VoidCallback? onOpenYearRecap;
   @override
   State<HistoryScreen> createState() => _HistoryScreenState();
 }
@@ -75,6 +78,11 @@ class _HistoryScreenState extends State<HistoryScreen> {
         final rows = c.page?.entries ?? [], summary = c.summary;
         return ExtrasContents(
           header: [
+            if (widget.onOpenYearRecap case final open?)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 16),
+                child: YearRecapCard(onOpen: open),
+              ),
             Text(
               'Ваши прослушивания',
               style: Theme.of(context).textTheme.headlineSmall,

@@ -4,6 +4,7 @@ import '../../core/model/track_ref.dart';
 import '../../core/network/api_transport.dart';
 import '../library/library_models.dart';
 import '../lyrics/lyrics_repository.dart';
+import 'year_recap_model.dart';
 
 enum HistoryRange {
   days7('7d', 'За 7 дней'),
@@ -62,6 +63,17 @@ class HistoryRepository extends ExtrasRepository {
     required super.fence,
     required super.networkPolicy,
   });
+
+  /// Loads this owner's recap for the requested UTC calendar year.
+  Future<YearRecap> yearRecap(int year) async {
+    final dto = collectionObject(
+      await request('/api/plays/year-recap', query: {'year': '$year'}),
+    );
+    final recap = YearRecap.fromJson(dto);
+    if (recap.year != year) throw collectionFailure(StateError('recap year'));
+    return recap;
+  }
+
   Future<HistoryPage> page([HistoryCursor? cursor]) async {
     final limit = cursor?.limit ?? 50;
     if (limit < 1 || limit > 200) throw ArgumentError.value(limit);

@@ -14,10 +14,12 @@ class OwnerProfileScreen extends StatefulWidget {
     required this.session,
     this.pickAvatar,
     required this.onAccount,
+    this.onOpenYearRecap,
   });
   final OwnerUiSession session;
   final Future<AvatarInput?> Function()? pickAvatar;
   final VoidCallback onAccount;
+  final VoidCallback? onOpenYearRecap;
   @override
   State<OwnerProfileScreen> createState() => _OwnerProfileScreenState();
 }
@@ -83,6 +85,7 @@ class _OwnerProfileScreenState extends State<OwnerProfileScreen> {
       controller: widget.session.settings,
       pickAvatar: uploader == null ? null : widget.pickAvatar,
       onAccount: widget.onAccount,
+      onOpenYearRecap: widget.onOpenYearRecap,
       avatar: uploader == null
           ? null
           : ValueListenableBuilder(
