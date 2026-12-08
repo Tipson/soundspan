@@ -21,6 +21,9 @@
 
 ## Unreleased
 
+- Recover unavailable YouTube Music streams by searching enabled music catalogs when verified recovery finds no playable source. Use published audio or verified catalog alternatives during YouTube Music 503 errors and log why alternate playback could not start.
+- Recognize additional catalog artist credits when YouTube Music supplies only the lead artist for fallback playback.
+
 - Preserve Sefon search titles and artist names when inline markup contains quoted angle brackets.
 - Load more tracks automatically near the end of an Android playlist and offer retry when a page fails.
 - Let Android administrators open audio replacement from playlist rows.

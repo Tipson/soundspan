@@ -25,7 +25,10 @@ export interface VerifiedMusicSourceRecording {
 export type RecordingRequest = Omit<
     MusicSourceTrack,
     "provider" | "id" | "preview"
->;
+> & {
+    /** Server-set when the source provides only the lead artist credit. */
+    artistCredit?: "primary";
+};
 /** HTTP representation headers accepted from the authenticated browser. */
 export interface MusicStreamRequest {
     range?: string;

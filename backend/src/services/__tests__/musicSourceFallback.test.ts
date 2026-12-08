@@ -19,7 +19,7 @@ const input = () => ({
 });
 describe("transparent provider fallback", () => {
     it("uses the verified recovery for a confirmed 404 even with no speculative provider", async () => {
-        const recoverNotFound = jest.fn(async function* () {
+        const recoverVerified = jest.fn(async function* () {
             yield { publishedAudioId: "approved-version" };
         });
         const resolve = jest.fn();
@@ -27,7 +27,7 @@ describe("transparent provider fallback", () => {
             enabled: async () => false,
             recording: async () => recording,
             resolve,
-            recoverNotFound,
+            recoverVerified,
         };
         const fallback = createMusicSourceFallback(dependencies);
         const missing = { response: { status: 404 } };
@@ -44,17 +44,17 @@ describe("transparent provider fallback", () => {
             fallback.acquire({ ...request, range: "bytes=2048-" }),
         ).resolves.toEqual({ publishedAudioId: "approved-version" });
         expect(request.original).toHaveBeenCalledTimes(1);
-        expect(recoverNotFound).toHaveBeenCalledTimes(1);
+        expect(recoverVerified).toHaveBeenCalledTimes(1);
         expect(resolve).not.toHaveBeenCalled();
     });
 
-    it("preserves a 404 with no verified recovery instead of using a metadata-only match", async () => {
-        const resolve = jest.fn(async () => ({ streamPath: "/unverified" }));
-        const recoverNotFound = jest.fn(async function* () {});
+    it("searches the connected catalogs after a confirmed 404 with no verified recovery", async () => {
+        const resolve = jest.fn(async () => ({ streamPath: "/catalog-match" }));
+        const recoverVerified = jest.fn(async function* () {});
         const dependencies = {
             recording: async () => recording,
             resolve,
-            recoverNotFound,
+            recoverVerified,
         };
         const fallback = createMusicSourceFallback(dependencies);
         const missing = { response: { status: 404 } };
@@ -65,19 +65,36 @@ describe("transparent provider fallback", () => {
                     throw missing;
                 },
             }),
-        ).rejects.toBe(missing);
-        expect(recoverNotFound).toHaveBeenCalledTimes(1);
-        expect(resolve).not.toHaveBeenCalled();
+        ).resolves.toEqual({ redirect: "/catalog-match" });
+        expect(recoverVerified).toHaveBeenCalledTimes(1);
+        expect(resolve).toHaveBeenCalledTimes(1);
+    });
+
+    it("recovers a 503 with published audio after the catalog search finds no playable match", async () => {
+        const recoverVerified = jest.fn(async function* () {
+            yield { youtubeVideoId: "aaaaaaaaaaa" };
+            yield { publishedAudioId: "approved-version" };
+        });
+        const fallback = createMusicSourceFallback({
+            recording: async () => recording,
+            resolve: async () => null,
+            recoverVerified,
+        });
+        const request = input();
+        await expect(fallback.acquire(request)).resolves.toEqual({
+            publishedAudioId: "approved-version",
+        });
+        expect(request.original).toHaveBeenCalledTimes(1);
     });
 
     it("keeps the original representation after a successful initial nonzero range", async () => {
-        const recoverNotFound = jest.fn(async function* () {
+        const recoverVerified = jest.fn(async function* () {
             yield { publishedAudioId: "approved-version" };
         });
         const fallback = createMusicSourceFallback({
             recording: async () => recording,
             resolve: jest.fn(),
-            recoverNotFound,
+            recoverVerified,
         });
         const missing = { response: { status: 404 } };
         await expect(
@@ -95,19 +112,19 @@ describe("transparent provider fallback", () => {
                 },
             }),
         ).rejects.toBe(missing);
-        expect(recoverNotFound).not.toHaveBeenCalled();
+        expect(recoverVerified).not.toHaveBeenCalled();
     });
 
     it("skips a verified alias that fails to open and pins the next one", async () => {
         const missing = { response: { status: 404 } };
-        const recoverNotFound = async function* () {
+        const recoverVerified = async function* () {
             yield { youtubeVideoId: "aaaaaaaaaaa" };
             yield { youtubeVideoId: "bbbbbbbbbbb" };
         };
         const fallback = createMusicSourceFallback({
             recording: async () => recording,
             resolve: jest.fn(),
-            recoverNotFound,
+            recoverVerified,
         });
         const original = jest.fn(async (_signal: AbortSignal, id?: string) => {
             if (id !== "bbbbbbbbbbb") throw missing;
@@ -132,16 +149,18 @@ describe("transparent provider fallback", () => {
         const fallback = createMusicSourceFallback({
             fallbackDelayMs: 1,
             recording: async () => recording,
-            resolve: async () => ({ streamPath: "/unverified" }),
-            recoverNotFound: async function* () {},
+            resolve: async () => ({ streamPath: "/catalog-match" }),
+            recoverVerified: async function* () {},
         });
         const original = () =>
             new Promise<string>((_, reject) =>
                 setTimeout(() => reject(missing), 25),
             );
-        await expect(fallback.acquire({ ...input(), original })).rejects.toBe(
-            missing,
-        );
+        await expect(
+            fallback.acquire({ ...input(), original }),
+        ).resolves.toEqual({
+            redirect: "/catalog-match",
+        });
     });
 
     it("recovers and pins a mobile base64url playback attempt across byte-range retries", async () => {
@@ -432,7 +451,7 @@ describe("transparent provider fallback", () => {
                     preparedAlternateDeadlineMs: 12_000,
                     recording: async () => recording,
                     resolve: async () => alternate,
-                    recoverNotFound: async function* () {},
+                    recoverVerified: async function* () {},
                 });
                 const pending = fallback.acquire({
                     ...input(),
