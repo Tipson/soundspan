@@ -18,6 +18,110 @@ const input = () => ({
     }),
 });
 describe("transparent provider fallback", () => {
+    it("ends an unresolved initial race within one shared deadline", async () => {
+        jest.useFakeTimers();
+        try {
+            const original = jest.fn(
+                (signal: AbortSignal) =>
+                    new Promise<string>((_, reject) => {
+                        signal.addEventListener(
+                            "abort",
+                            () => reject(signal.reason),
+                            { once: true },
+                        );
+                    }),
+            );
+            const fallback = createMusicSourceFallback({
+                initialDeadlineMs: 5_000,
+                raceInitialSources: true,
+                recording: async () => recording,
+                resolve: () => new Promise(() => {}),
+            });
+            const request = fallback.acquire({ ...input(), original });
+            const rejected = expect(request).rejects.toMatchObject({
+                response: { status: 503, headers: { "retry-after": "1" } },
+            });
+            await jest.advanceTimersByTimeAsync(5_000);
+            await rejected;
+            expect(original.mock.calls[0][0].aborted).toBe(true);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+    it("starts the catalog beside YouTube and uses its first playable result", async () => {
+        const original = jest.fn(
+            (signal: AbortSignal) =>
+                new Promise<string>((_, reject) => {
+                    signal.addEventListener(
+                        "abort",
+                        () => reject(signal.reason),
+                        { once: true },
+                    );
+                }),
+        );
+        const resolve = jest.fn(async () => ({ streamPath: "/fast" }));
+        const fallback = createMusicSourceFallback({
+            raceInitialSources: true,
+            recording: async () => recording,
+            resolve,
+            recoverVerified: async function* () {},
+        });
+        await expect(
+            fallback.acquire({ ...input(), original }),
+        ).resolves.toEqual({
+            redirect: "/fast",
+        });
+        expect(original).toHaveBeenCalledTimes(1);
+        expect(original.mock.calls[0][0].aborted).toBe(true);
+        expect(resolve).toHaveBeenCalledTimes(1);
+    });
+
+    it("releases a catalog lease that arrives after YouTube won", async () => {
+        const lateLease = { streamPath: "/late", leaseId: "late" };
+        let finish!: (value: typeof lateLease) => void;
+        const discardAlternate = jest.fn();
+        const fallback = createMusicSourceFallback({
+            raceInitialSources: true,
+            recording: async () => recording,
+            resolve: () =>
+                new Promise((resolve) => {
+                    finish = resolve;
+                }),
+            discardAlternate,
+        });
+        const original = jest.fn(async () => "ready");
+        await expect(
+            fallback.acquire({ ...input(), original }),
+        ).resolves.toEqual({
+            stream: "ready",
+        });
+        finish(lateLease);
+        await Promise.resolve();
+        expect(discardAlternate).toHaveBeenCalledWith("a", lateLease);
+    });
+
+    it("pins a verified preferred source before opening unstable YouTube audio", async () => {
+        const preferred = jest.fn(async () => ({
+            streamPath: "/verified-lease",
+        }));
+        const fallback = createMusicSourceFallback({
+            recording: async () => recording,
+            resolve: jest.fn(),
+            resolvePreferred: preferred,
+        });
+        const request = input();
+        await expect(fallback.acquire(request)).resolves.toEqual({
+            redirect: "/verified-lease",
+        });
+        await expect(
+            fallback.acquire({ ...request, range: "bytes=42-" }),
+        ).resolves.toEqual({
+            redirect: "/verified-lease",
+        });
+        expect(request.original).not.toHaveBeenCalled();
+        expect(preferred).toHaveBeenCalledTimes(1);
+    });
+
     it("uses the verified recovery for a confirmed 404 even with no speculative provider", async () => {
         const recoverVerified = jest.fn(async function* () {
             yield { publishedAudioId: "approved-version" };
@@ -70,22 +174,30 @@ describe("transparent provider fallback", () => {
         expect(resolve).toHaveBeenCalledTimes(1);
     });
 
-    it("recovers a 503 with published audio after the catalog search finds no playable match", async () => {
-        const recoverVerified = jest.fn(async function* () {
-            yield { youtubeVideoId: "aaaaaaaaaaa" };
-            yield { publishedAudioId: "approved-version" };
-        });
-        const fallback = createMusicSourceFallback({
-            recording: async () => recording,
-            resolve: async () => null,
-            recoverVerified,
-        });
-        const request = input();
-        await expect(fallback.acquire(request)).resolves.toEqual({
-            publishedAudioId: "approved-version",
-        });
-        expect(request.original).toHaveBeenCalledTimes(1);
-    });
+    it.each([502, 503, 504])(
+        "recovers HTTP %s with published audio after the catalog search finds no playable match",
+        async (status) => {
+            const recoverVerified = jest.fn(async function* () {
+                yield { youtubeVideoId: "aaaaaaaaaaa" };
+                yield { publishedAudioId: "approved-version" };
+            });
+            const fallback = createMusicSourceFallback({
+                recording: async () => recording,
+                resolve: async () => null,
+                recoverVerified,
+            });
+            const request = {
+                ...input(),
+                original: jest.fn(async () => {
+                    throw { response: { status } };
+                }),
+            };
+            await expect(fallback.acquire(request)).resolves.toEqual({
+                publishedAudioId: "approved-version",
+            });
+            expect(request.original).toHaveBeenCalledTimes(1);
+        },
+    );
 
     it("keeps the original representation after a successful initial nonzero range", async () => {
         const recoverVerified = jest.fn(async function* () {

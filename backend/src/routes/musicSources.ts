@@ -1,3 +1,11 @@
+import {
+    resolvePlaybackAlternates,
+    sefonPlayback,
+} from "../services/musicSources/playbackAlternates";
+import {
+    readLegacyYouTubeRecoveryRecording,
+    readYouTubeRecoveryRecording,
+} from "../services/musicSources/youtubeRecoveryRecording";
 import { Router, type Request, type Response } from "express";
 import { z } from "zod";
 import rateLimit from "express-rate-limit";
@@ -17,6 +25,7 @@ import {
     musicSourceResolver,
     musicSourceCatalog,
 } from "../services/musicSources/runtime";
+import { resolveApprovedYouTubePlayback } from "../services/musicSources/approvedYouTubePlayback";
 import { MusicSourceError } from "../services/musicSources/types";
 import { createStreamProxyRequestAbort } from "./streamProxyRequestAbort";
 
@@ -220,6 +229,7 @@ router.get(
  * /api/music-sources/resolve:
  *   post:
  *     summary: Resolve an exact recording to a user-bound same-origin playback lease
+ *     description: Recovery clients can send youtubeVideoId to use server-side recording metadata in place of display metadata.
  *     tags: [Streaming]
  *     responses:
  *       200: { description: Opaque playback lease or no exact candidate }
@@ -234,7 +244,12 @@ router.post(
             .extend({
                 provider: sourceSchema.optional(),
                 providerTrackId: z.string().min(1).max(42).optional(),
+                youtubeVideoId: z
+                    .string()
+                    .regex(/^[A-Za-z0-9_-]{11}$/)
+                    .optional(),
             })
+            .refine((value) => !value.youtubeVideoId || !value.provider)
             .refine(
                 (value) =>
                     value.providerTrackId === undefined ||
@@ -245,15 +260,43 @@ router.post(
             )
             .safeParse(req.body);
         if (!parsed.success) return sendRouteError(res, 400, "invalid_request");
-        await jsonOperation(req, res, async (signal) => ({
-            playback: await musicSourceResolver.resolve(
-                req.user!.id,
-                parsed.data,
-                signal,
-                parsed.data.provider,
-                parsed.data.providerTrackId,
-            ),
-        }));
+        await jsonOperation(req, res, async (signal) => {
+            const { provider, providerTrackId, youtubeVideoId, ...display } =
+                parsed.data;
+            const recording = youtubeVideoId
+                ? await readYouTubeRecoveryRecording(youtubeVideoId)
+                : provider === undefined
+                  ? await readLegacyYouTubeRecoveryRecording(display)
+                  : display;
+            if (!recording) return { playback: null };
+            const approved =
+                provider === undefined
+                    ? await resolveApprovedYouTubePlayback(
+                          req.user!.id,
+                          youtubeVideoId
+                              ? { videoId: youtubeVideoId }
+                              : recording,
+                          signal,
+                      )
+                    : null;
+            return {
+                playback:
+                    approved ??
+                    (provider === undefined
+                        ? await resolvePlaybackAlternates(
+                              req.user!.id,
+                              recording,
+                              signal,
+                          )
+                        : await musicSourceResolver.resolve(
+                              req.user!.id,
+                              recording,
+                              signal,
+                              provider,
+                              providerTrackId,
+                          )),
+            };
+        });
     }),
 );
 
@@ -344,19 +387,22 @@ router.get(
             return sendRouteError(res, 404, "not_found");
         const lifetime = createStreamProxyRequestAbort(req, res);
         try {
-            const response = await musicSourceResolver.open(
-                req.user!.id,
-                req.params.id,
-                {
-                    range: req.headers.range,
-                    ifRange:
-                        typeof req.headers["if-range"] === "string"
-                            ? req.headers["if-range"]
-                            : undefined,
-                    head: req.method === "HEAD",
-                },
-                lifetime.signal,
-            );
+            const request = {
+                range: req.headers.range,
+                ifRange:
+                    typeof req.headers["if-range"] === "string"
+                        ? req.headers["if-range"]
+                        : undefined,
+                head: req.method === "HEAD",
+            };
+            const response =
+                sefonPlayback.open(req.user!.id, req.params.id, request) ??
+                (await musicSourceResolver.open(
+                    req.user!.id,
+                    req.params.id,
+                    request,
+                    lifetime.signal,
+                ));
             if (lifetime.wasClientAborted()) {
                 response.data.destroy();
                 return;

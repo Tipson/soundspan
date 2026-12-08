@@ -1,6 +1,11 @@
+import { readYouTubeRecoveryRecording } from "../services/musicSources/youtubeRecoveryRecording";
+import type { Readable } from "node:stream";
+import { waitForInitialStreamAudio } from "../utils/waitForInitialStreamAudio";
 import type { Request, Response } from "express";
-import { prisma } from "../utils/db";
-import { musicSourceResolver } from "../services/musicSources/runtime";
+import {
+    discardPlaybackAlternate,
+    resolvePlaybackAlternates,
+} from "../services/musicSources/playbackAlternates";
 import { createMusicSourceFallback } from "../services/musicSources/fallback";
 import { resolveVerifiedYouTubeRecovery } from "../services/musicSources/verifiedYouTubeRecovery";
 import { canStreamTrackAudio } from "../services/trackAudioVersions";
@@ -10,41 +15,37 @@ import {
     sendInternalRouteError,
     sendRouteError,
 } from "../utils/routeErrorResponse";
+import { resolveApprovedYouTubePlayback } from "../services/musicSources/approvedYouTubePlayback";
 import { sendTrackAudioFile } from "./trackAudioFile";
 
 const log = logger.child("YouTubeStreamRecovery");
 
-async function recording(videoId: string) {
-    const track = await prisma.trackYtMusic.findUnique({
-        where: { videoId },
-        select: { title: true, artist: true, duration: true },
-    });
-    return track && track.duration > 0
-        ? {
-              title: track.title,
-              artists: [track.artist],
-              artistCredit: "primary" as const,
-              duration: track.duration,
-              contentVersion: "unknown" as const,
-          }
-        : null;
-}
-
 const fallback = createMusicSourceFallback({
-    preparedAlternateDeadlineMs: 12_000,
-    enabled: async () =>
-        (await prisma.musicSourceConnection.count({
-            where: { enabled: true },
-        })) > 0,
-    recording,
-    resolve: (userId, recording, signal) =>
-        musicSourceResolver.resolve(userId, recording, signal),
+    raceInitialSources: true,
+    resolvePreferred: (userId, videoId, signal, initialRequest) =>
+        resolveApprovedYouTubePlayback(
+            userId,
+            { videoId },
+            signal,
+            initialRequest,
+        ),
+    recording: readYouTubeRecoveryRecording,
+    discardAlternate: (userId, playback) => {
+        if (playback.leaseId)
+            discardPlaybackAlternate(userId, playback.leaseId);
+    },
+    resolve: resolvePlaybackAlternates,
     recoverVerified: (userId, videoId, signal) =>
-        resolveVerifiedYouTubeRecovery(userId, videoId, signal, recording),
+        resolveVerifiedYouTubeRecovery(
+            userId,
+            videoId,
+            signal,
+            readYouTubeRecoveryRecording,
+        ),
 });
 /** Recover before the first audio bytes while preserving the original queue identity. */
 export async function acquireWithMusicSourceFallback<
-    T extends { status: number },
+    T extends { status: number; data: Readable },
 >(
     req: Request,
     res: Response,
@@ -77,6 +78,12 @@ export async function acquireWithMusicSourceFallback<
         range: req.headers.range,
         signal,
         original: acquire,
+        initialRequest:
+            req.method === "GET" ? { range: req.headers.range } : undefined,
+        probeOriginal: async (stream, attempt) => {
+            if (stream.status === 200 || stream.status === 206)
+                await waitForInitialStreamAudio(stream.data, attempt);
+        },
     });
     if ("publishedAudioId" in result) {
         const accessible = await canStreamTrackAudio(

@@ -230,6 +230,91 @@ describe("server music sources", () => {
         stream.data.destroy();
         expect(JSON.stringify(a)).not.toMatch(/https:|token|credential/);
     });
+    it("hands the opened response to the first matching GET without reopening the provider", async () => {
+        const source = adapter("vk");
+        const resolver = createMusicSourceResolver({
+            connections: async () => [source],
+        });
+        const request = { range: "bytes=0-2" };
+        const selection = new AbortController();
+        const playback = await resolver.resolve(
+            "owner",
+            track,
+            selection.signal,
+            undefined,
+            undefined,
+            request,
+        );
+        expect(playback).not.toBeNull();
+        selection.abort();
+        const stream = await resolver.open(
+            "owner",
+            playback!.leaseId,
+            request,
+            signal(),
+        );
+        const bytes: Buffer[] = [];
+        for await (const chunk of stream.data) bytes.push(chunk);
+        expect(Buffer.concat(bytes).toString()).toBe("abc");
+        expect(source.open).toHaveBeenCalledTimes(1);
+        expect(source.open).toHaveBeenCalledWith(
+            track.id,
+            request,
+            expect.any(AbortSignal),
+        );
+    });
+    it("closes a response retained by a race that loses to another source", async () => {
+        const source = adapter("vk");
+        const response = {
+            status: 206,
+            headers: { etag: '"original"', "content-range": "bytes 0-2/3" },
+            data: Readable.from([Buffer.from("abc")]),
+        };
+        jest.mocked(source.open).mockResolvedValueOnce(response);
+        const resolver = createMusicSourceResolver({
+            connections: async () => [source],
+        });
+        const playback = await resolver.resolve(
+            "owner",
+            track,
+            signal(),
+            undefined,
+            undefined,
+            { range: "bytes=0-2" },
+        );
+        expect(response.data.destroyed).toBe(false);
+        resolver.discardLease("owner", playback!.leaseId);
+        expect(response.data.destroyed).toBe(true);
+        await expect(
+            resolver.open("owner", playback!.leaseId, {}, signal()),
+        ).rejects.toMatchObject({ code: "not_found" });
+    });
+    it("prefers the exact artist credit over another plausible catalog result", async () => {
+        const source = adapter("vk");
+        const variant = {
+            ...track,
+            provider: "vk" as const,
+            id: "1_2",
+            artists: ["Папин Олимпос & Гость"],
+        };
+        const closest = { ...track, provider: "vk" as const, id: "1_3" };
+        source.search = jest.fn(async () => [variant, closest]);
+        const resolver = createMusicSourceResolver({
+            connections: async () => [source],
+        });
+        await expect(
+            resolver.resolve(
+                "a",
+                { ...track, artistCredit: "primary" },
+                signal(),
+            ),
+        ).resolves.toMatchObject({ provider: "vk" });
+        expect(source.open).toHaveBeenCalledWith(
+            "1_3",
+            { range: "bytes=0-0" },
+            expect.any(AbortSignal),
+        );
+    });
     it("rejects ambiguous candidates instead of playing the first search result", async () => {
         const source = adapter();
         source.search = jest.fn(async () => [track, { ...track, id: "124" }]);

@@ -32,6 +32,30 @@ jest.mock("../../services/musicSources/connections", () => ({
     saveMusicSourceConnection: jest.fn(),
     loadMusicSourceAdapters: jest.fn(async () => []),
 }));
+jest.mock("../../services/musicSources/approvedYouTubePlayback", () => ({
+    resolveApprovedYouTubePlayback: jest.fn(async () => null),
+}));
+import { resolveApprovedYouTubePlayback } from "../../services/musicSources/approvedYouTubePlayback";
+jest.mock("../../services/musicSources/youtubeRecoveryRecording", () => ({
+    readYouTubeRecoveryRecording: jest.fn(async () => null),
+    readLegacyYouTubeRecoveryRecording: jest.fn(async (recording) => recording),
+}));
+import { readYouTubeRecoveryRecording } from "../../services/musicSources/youtubeRecoveryRecording";
+jest.mock("../../services/musicSources/playbackAlternates", () => ({
+    resolvePlaybackAlternates: (
+        userId: string,
+        recording: unknown,
+        signal: AbortSignal,
+    ) =>
+        musicSourceResolver.resolve(
+            userId,
+            recording as never,
+            signal,
+            undefined,
+            undefined,
+        ),
+    sefonPlayback: { open: jest.fn(() => null) },
+}));
 import router from "../musicSources";
 import { saveMusicSourceConnection } from "../../services/musicSources/connections";
 const app = express();
@@ -96,6 +120,80 @@ describe("music sources HTTP boundary", () => {
                 .get("/api/music-sources/catalog?query=")
                 .set("x-user", "catalog-user")
                 .expect(400);
+        } finally {
+            spy.mockRestore();
+        }
+    });
+    it("returns an approved lease to the recovery request without a metadata search", async () => {
+        const playback = {
+            provider: "vk" as const,
+            leaseId: "c".repeat(48),
+            streamPath: "/lease",
+            expiresAt: 123,
+        };
+        jest.mocked(resolveApprovedYouTubePlayback).mockResolvedValueOnce(
+            playback,
+        );
+        const wanted = {
+            title: "Song",
+            artists: ["Artist"],
+            duration: 180,
+            contentVersion: "unknown",
+        };
+        const spy = jest.spyOn(musicSourceResolver, "resolve");
+        try {
+            const response = await request(app)
+                .post("/api/music-sources/resolve")
+                .set("x-user", "recover")
+                .send(wanted)
+                .expect(200);
+            expect(response.body.playback).toEqual(playback);
+            expect(resolveApprovedYouTubePlayback).toHaveBeenCalledWith(
+                "recover",
+                wanted,
+                expect.any(AbortSignal),
+            );
+            expect(spy).not.toHaveBeenCalled();
+        } finally {
+            spy.mockRestore();
+        }
+    });
+    it("uses the server YouTube metadata to find a replacement after a stream failure", async () => {
+        const recording = {
+            title: "Catalog title",
+            artists: ["Lead"],
+            duration: 180,
+            contentVersion: "unknown" as const,
+            artistCredit: "primary" as const,
+        };
+        jest.mocked(readYouTubeRecoveryRecording).mockResolvedValueOnce(
+            recording,
+        );
+        const spy = jest
+            .spyOn(musicSourceResolver, "resolve")
+            .mockResolvedValue(null);
+        try {
+            await request(app)
+                .post("/api/music-sources/resolve")
+                .set("x-user", "recover")
+                .send({
+                    title: "Display title",
+                    artists: ["Display artist"],
+                    duration: 180,
+                    contentVersion: "unknown",
+                    youtubeVideoId: "jNQXAC9IVRw",
+                })
+                .expect(200);
+            expect(readYouTubeRecoveryRecording).toHaveBeenCalledWith(
+                "jNQXAC9IVRw",
+            );
+            expect(spy).toHaveBeenCalledWith(
+                "recover",
+                recording,
+                expect.any(AbortSignal),
+                undefined,
+                undefined,
+            );
         } finally {
             spy.mockRestore();
         }

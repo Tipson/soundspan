@@ -1,4 +1,8 @@
-import { MusicSourceError, type RecordingRequest } from "./types";
+import {
+    MusicSourceError,
+    type MusicStreamRequest,
+    type RecordingRequest,
+} from "./types";
 import { getHttpErrorStatus } from "../../utils/httpErrorStatus";
 import { logger } from "../../utils/logger";
 import { withTimeout } from "../../utils/withTimeout";
@@ -16,8 +20,21 @@ type ClientStreamRecovery = Exclude<
 
 const log = logger.child("MusicSourceFallback");
 
+interface AlternatePlayback {
+    streamPath: string;
+    leaseId?: string;
+}
+
 interface Dependencies {
     enabled?(): Promise<boolean>;
+    raceInitialSources?: boolean;
+    initialDeadlineMs?: number;
+    resolvePreferred?(
+        userId: string,
+        videoId: string,
+        signal: AbortSignal,
+        initialRequest?: MusicStreamRequest,
+    ): Promise<AlternatePlayback | null>;
     primaryTimeoutMs?: number;
     fallbackDelayMs?: number;
     preparedAlternateDeadlineMs?: number;
@@ -26,7 +43,9 @@ interface Dependencies {
         userId: string,
         recording: RecordingRequest,
         signal: AbortSignal,
-    ): Promise<{ streamPath: string } | null>;
+        initialRequest?: MusicStreamRequest,
+    ): Promise<AlternatePlayback | null>;
+    discardAlternate?(userId: string, playback: AlternatePlayback): void;
     recoverVerified?(
         userId: string,
         videoId: string,
@@ -40,6 +59,8 @@ interface Input<T> {
     sessionId?: string;
     range?: string;
     signal: AbortSignal;
+    probeOriginal?(stream: T, signal: AbortSignal): Promise<void>;
+    initialRequest?: MusicStreamRequest;
     original(
         signal: AbortSignal,
         verifiedVideoId?: string,
@@ -124,6 +145,8 @@ export function createMusicSourceFallback(deps: Dependencies) {
             if (bindings.size >= 2000 || pending.size >= 64 || pending.has(key))
                 throw new MusicSourceError("busy", 3);
             pending.add(key);
+            const cutoff = new AbortController();
+            let cutoffTimer: NodeJS.Timeout | undefined;
             try {
                 if (input.range && !/^bytes=0-\d*$/.test(input.range)) {
                     const stream = await input.original(input.signal);
@@ -131,15 +154,56 @@ export function createMusicSourceFallback(deps: Dependencies) {
                     bindings.set(key, { expires: now() + 3_600_000 });
                     return { stream };
                 }
+                const timeout = Object.assign(
+                    new Error("Playback startup timed out"),
+                    {
+                        response: {
+                            status: 503,
+                            headers: { "retry-after": "1" },
+                        },
+                    },
+                );
+                const expired = new Promise<never>((_, reject) => {
+                    if (deps.initialDeadlineMs === undefined) return;
+                    cutoffTimer = setTimeout(() => {
+                        reject(timeout);
+                        cutoff.abort(timeout);
+                    }, deps.initialDeadlineMs).unref();
+                });
+                const discoverySignal = AbortSignal.any([
+                    input.signal,
+                    cutoff.signal,
+                ]);
+                const initial: [MusicStreamRequest?] = input.initialRequest
+                    ? [input.initialRequest]
+                    : [];
+                const preferredRequest = deps.resolvePreferred?.(
+                    input.userId,
+                    input.videoId,
+                    discoverySignal,
+                    ...initial,
+                );
+                const preferred = preferredRequest
+                    ? await Promise.race([preferredRequest, expired])
+                    : null;
+                discoverySignal.throwIfAborted();
+                if (preferred) {
+                    const recovery = { redirect: preferred.streamPath };
+                    bindings.set(key, { recovery, expires: now() + 3_600_000 });
+                    return recovery;
+                }
                 const enabled = deps.enabled
-                    ? await deps.enabled().catch(() => false)
+                    ? await Promise.race([
+                          deps.enabled().catch(() => false),
+                          expired,
+                      ])
                     : true;
                 const startup = new AbortController();
                 const startedAt = now();
                 let preparedAlternateTimer: NodeJS.Timeout | undefined;
                 const alternate = new AbortController();
                 const alternateSignal = AbortSignal.any([
-                    input.signal,
+                    discoverySignal,
                     alternate.signal,
                 ]);
                 type Outcome =
@@ -147,7 +211,7 @@ export function createMusicSourceFallback(deps: Dependencies) {
                     | { kind: "error"; error: unknown }
                     | {
                           kind: "alternate";
-                          playback: { streamPath: string } | null;
+                          playback: AlternatePlayback | null;
                       };
                 let completeAlternate!: (outcome: Outcome) => void;
                 const alternateResult = new Promise<Outcome>((finish) => {
@@ -158,6 +222,10 @@ export function createMusicSourceFallback(deps: Dependencies) {
                     | "no_playable_match"
                     | "resolver_error"
                     | undefined;
+                const resolvedAlternate: {
+                    playback: AlternatePlayback | null;
+                } = { playback: null };
+                let alternateRetained = false;
                 let alternateStarted = false;
                 const startAlternate = () => {
                     if (alternateStarted || alternateSignal.aborted) return;
@@ -177,8 +245,13 @@ export function createMusicSourceFallback(deps: Dependencies) {
                                 input.userId,
                                 recording,
                                 alternateSignal,
+                                ...initial,
                             );
-                            alternateSignal.throwIfAborted();
+                            if (playback && alternateSignal.aborted) {
+                                deps.discardAlternate?.(input.userId, playback);
+                                return null;
+                            }
+                            resolvedAlternate.playback = playback;
                             if (!playback)
                                 alternateFailure = "no_playable_match";
                             return playback;
@@ -210,12 +283,14 @@ export function createMusicSourceFallback(deps: Dependencies) {
                 const primarySignal = enabled
                     ? AbortSignal.any([input.signal, startup.signal])
                     : input.signal;
-                const fallbackTimer = enabled
-                    ? setTimeout(
-                          startAlternate,
-                          deps.fallbackDelayMs ?? 6_000,
-                      ).unref()
-                    : undefined;
+                if (enabled && deps.raceInitialSources) startAlternate();
+                const fallbackTimer =
+                    enabled && !deps.raceInitialSources
+                        ? setTimeout(
+                              startAlternate,
+                              deps.fallbackDelayMs ?? 6_000,
+                          ).unref()
+                        : undefined;
                 let cancel = () => {};
                 const cancelled = new Promise<never>((_, reject) => {
                     cancel = () => reject(input.signal.reason);
@@ -225,9 +300,12 @@ export function createMusicSourceFallback(deps: Dependencies) {
                     if (input.signal.aborted) cancel();
                 });
                 const primary = Promise.resolve()
-                    .then(() => {
+                    .then(async () => {
                         primarySignal.throwIfAborted();
-                        return input.original(primarySignal);
+                        const stream = await input.original(primarySignal);
+                        if (enabled && deps.raceInitialSources)
+                            await input.probeOriginal?.(stream, primarySignal);
+                        return stream;
                     })
                     .then<Outcome, Outcome>(
                         (stream) => ({ kind: "stream", stream }),
@@ -240,7 +318,10 @@ export function createMusicSourceFallback(deps: Dependencies) {
                     let result: { stream: T } | ClientStreamRecovery;
                     let selectedRecovery: VerifiedStreamRecovery | undefined;
                     for (;;) {
-                        const outcome = await Promise.race(waiting);
+                        const outcome = await Promise.race([
+                            ...waiting,
+                            expired,
+                        ]);
                         if (outcome.kind === "stream") {
                             primaryWon = true;
                             result = { stream: outcome.stream };
@@ -250,7 +331,11 @@ export function createMusicSourceFallback(deps: Dependencies) {
                             if (outcome.playback) {
                                 // Wait for the primary status so 404 can prefer
                                 // a verified version and restricted responses stay final.
-                                if (deps.recoverVerified && !primaryFailure) {
+                                if (
+                                    deps.recoverVerified &&
+                                    !deps.raceInitialSources &&
+                                    !primaryFailure
+                                ) {
                                     if (
                                         deps.preparedAlternateDeadlineMs !==
                                         undefined
@@ -298,15 +383,16 @@ export function createMusicSourceFallback(deps: Dependencies) {
                         const { error } = outcome;
                         const status = getHttpErrorStatus(error);
                         if (
-                            (status === 404 || status === 503) &&
+                            [404, 502, 503, 504].includes(status ?? 0) &&
                             deps.recoverVerified
                         ) {
                             const recoverVerified = deps.recoverVerified;
-                            if (status === 503 && enabled) {
+                            if (status !== 404 && enabled) {
                                 startAlternate();
                                 const alternate = await Promise.race([
                                     alternateResult,
                                     cancelled,
+                                    expired,
                                 ]);
                                 if (
                                     alternate.kind === "alternate" &&
@@ -333,6 +419,7 @@ export function createMusicSourceFallback(deps: Dependencies) {
                                         log,
                                     ),
                                     cancelled,
+                                    expired,
                                 ]);
                                 if (verified) {
                                     result = verified.client;
@@ -340,7 +427,7 @@ export function createMusicSourceFallback(deps: Dependencies) {
                                     break;
                                 }
                             } catch {
-                                input.signal.throwIfAborted();
+                                discoverySignal.throwIfAborted();
                                 log.debug(
                                     "Verified recovery could not be opened",
                                 );
@@ -369,6 +456,11 @@ export function createMusicSourceFallback(deps: Dependencies) {
                         waiting = [alternateResult, cancelled];
                     }
                     input.signal.throwIfAborted();
+                    alternateRetained =
+                        resolvedAlternate.playback !== null &&
+                        "redirect" in result &&
+                        result.redirect ===
+                            resolvedAlternate.playback.streamPath;
                     bindings.set(key, {
                         recovery:
                             selectedRecovery ??
@@ -382,9 +474,15 @@ export function createMusicSourceFallback(deps: Dependencies) {
                     clearTimeout(preparedAlternateTimer);
                     input.signal.removeEventListener("abort", cancel);
                     alternate.abort();
+                    if (resolvedAlternate.playback && !alternateRetained)
+                        deps.discardAlternate?.(
+                            input.userId,
+                            resolvedAlternate.playback,
+                        );
                     if (!primaryWon) startup.abort();
                 }
             } finally {
+                clearTimeout(cutoffTimer);
                 pending.delete(key);
             }
         },

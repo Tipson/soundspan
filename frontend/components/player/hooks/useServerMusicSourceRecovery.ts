@@ -198,6 +198,7 @@ export function useServerMusicSourceRecovery(options: Options) {
                 key: currentKey(),
                 positionSec,
                 recording: {
+                    youtubeVideoId: track.youtubeVideoId,
                     title: track.title,
                     artists: [track.artist.name],
                     duration: track.duration,

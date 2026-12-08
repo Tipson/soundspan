@@ -7284,6 +7284,14 @@ for (const trigger of ["terminal network error", "buffer timeout"] as const) {
         else engine.emit("playerror", error);
         await flushAsync(30);
         assert.equal(apiCalls.resolveMusicSourceForRecovery.length, 1);
+        assert.equal(
+            (
+                apiCalls.resolveMusicSourceForRecovery[0] as {
+                    youtubeVideoId?: string;
+                }
+            ).youtubeVideoId,
+            original.youtubeVideoId,
+        );
         assert.equal(engine.loadCalls.length, 2);
         const replacement = engine.loadCalls.at(-1)?.args;
         assert.equal(
