@@ -1,13 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { Readable } from "node:stream";
-import { parseBuffer } from "music-metadata";
 import { normalizeForFuzzyMatch } from "../../utils/artistNormalization";
 import { parseRangeHeader } from "../../utils/rangeParser";
 import { fitsTrackAudioDuration } from "../trackAudioDuration";
-import {
-    loadSefonDraftMp3,
-    searchSefonTrackAudioCandidates,
-} from "../trackAudioSefon";
 import type {
     MusicSourceStream,
     MusicStreamRequest,
@@ -41,6 +36,8 @@ export function createSefonPlayback() {
                 if (lease.expiresAt <= Date.now()) leases.delete(id);
             if (leases.size >= maxLeases) return null;
             try {
+                const { loadSefonDraftMp3, searchSefonTrackAudioCandidates } =
+                    await import("../trackAudioSefon");
                 const [artist] = wanted.artists;
                 const candidates = await searchSefonTrackAudioCandidates(
                     { title: wanted.title, artist, duration: wanted.duration },
@@ -64,6 +61,7 @@ export function createSefonPlayback() {
                 )
                     return null;
                 const bytes = await loadSefonDraftMp3(exact[0].url, signal);
+                const { parseBuffer } = await import("music-metadata");
                 const { format } = await parseBuffer(bytes, "audio/mpeg", {
                     duration: true,
                     skipCovers: true,
