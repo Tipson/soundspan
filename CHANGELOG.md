@@ -21,7 +21,7 @@
 
 ## Unreleased
 
-- Rank matching catalog recordings, try Sefon for exact playable audio and bound initial source selection to five seconds.
+- Rank matching catalog recordings, try Sefon for exact playable audio and reuse the winning source response for the first matching playback request.
 
 - Race YouTube Music, Yandex and VK for new playback sessions and re-resolve the same YouTube recording when web playback loses its stream.
 

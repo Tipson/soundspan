@@ -263,10 +263,6 @@ router.post(
         await jsonOperation(req, res, async (signal) => {
             const { provider, providerTrackId, youtubeVideoId, ...display } =
                 parsed.data;
-            const budget = AbortSignal.any([
-                signal,
-                AbortSignal.timeout(5_000),
-            ]);
             const recording = youtubeVideoId
                 ? await readYouTubeRecoveryRecording(youtubeVideoId)
                 : provider === undefined
@@ -280,7 +276,7 @@ router.post(
                           youtubeVideoId
                               ? { videoId: youtubeVideoId }
                               : recording,
-                          budget,
+                          signal,
                       )
                     : null;
             return {
@@ -290,7 +286,7 @@ router.post(
                         ? await resolvePlaybackAlternates(
                               req.user!.id,
                               recording,
-                              budget,
+                              signal,
                           )
                         : await musicSourceResolver.resolve(
                               req.user!.id,

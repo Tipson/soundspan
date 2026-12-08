@@ -1,3 +1,4 @@
+import { waitForInitialStreamAudio } from "../../utils/waitForInitialStreamAudio";
 import { randomBytes } from "node:crypto";
 import { chooseClosestRecording, matchesRecording } from "./matcher";
 import { createMusicSourceUsage } from "./usage";
@@ -95,6 +96,17 @@ export function createMusicSourceResolver(options: Options) {
     const now = options.now ?? Date.now;
     const usage = createMusicSourceUsage(now());
     const leases = new Map<string, Lease>();
+    const prepared = new Map<
+        string,
+        {
+            request: MusicStreamRequest;
+            response: MusicSourceStream;
+            release(consume: boolean): void;
+        }
+    >();
+    function releasePrepared(id: string) {
+        prepared.get(id)?.release(false);
+    }
     const circuits = new Map<string, { until: number; code: string }>();
     const active = new Map<string, number>();
     const controllers = new Map<MusicSource, Set<AbortController>>();
@@ -191,7 +203,10 @@ export function createMusicSourceResolver(options: Options) {
         source.enabled && (circuits.get(keyOf(source))?.until ?? 0) <= now();
     function prune() {
         for (const [key, value] of leases)
-            if (value.expiresAt <= now()) leases.delete(key);
+            if (value.expiresAt <= now()) {
+                releasePrepared(key);
+                leases.delete(key);
+            }
         for (const [key, value] of circuits)
             if (value.until <= now()) circuits.delete(key);
     }
@@ -235,6 +250,7 @@ export function createMusicSourceResolver(options: Options) {
             signal: AbortSignal,
             provider?: MusicSource,
             selectedTrackId?: string,
+            initialRequest?: MusicStreamRequest,
         ) {
             signal.throwIfAborted();
             if (!wanted && (!provider || !selectedTrackId))
@@ -270,6 +286,10 @@ export function createMusicSourceResolver(options: Options) {
                         AbortSignal.any([deadline, winner.signal]),
                     );
                     usage.resolutionStarted(source.provider);
+                    let probe: MusicSourceStream | undefined;
+                    const transport = new AbortController();
+                    const abortOpen = () =>
+                        transport.abort(operation.signal.reason);
                     try {
                         const observedAt = new Date(now());
                         const selected = selectedTrackId
@@ -309,22 +329,31 @@ export function createMusicSourceResolver(options: Options) {
                             );
                             return null;
                         }
-                        const probe = await source.open(
+                        const prepare =
+                            initialRequest && prepared.size < 16
+                                ? initialRequest
+                                : undefined;
+                        operation.signal.throwIfAborted();
+                        operation.signal.addEventListener("abort", abortOpen, {
+                            once: true,
+                        });
+                        probe = await source.open(
                             candidate.id,
-                            { range: "bytes=0-0" },
-                            operation.signal,
+                            prepare ?? { range: "bytes=0-0" },
+                            transport.signal,
                         );
-                        let identity;
-                        try {
-                            if (probe.status !== 206)
-                                throw new MusicSourceError(
-                                    "unsupported_stream",
-                                );
-                            identity = representation(probe);
-                            await readProbe(probe, operation.signal);
-                        } finally {
-                            probe.data.destroy();
-                        }
+                        if (
+                            probe.status !==
+                            (prepare && !prepare.range ? 200 : 206)
+                        )
+                            throw new MusicSourceError("unsupported_stream");
+                        const identity = representation(probe);
+                        if (prepare)
+                            await waitForInitialStreamAudio(
+                                probe.data,
+                                operation.signal,
+                            );
+                        else await readProbe(probe, operation.signal);
                         operation.signal.throwIfAborted();
                         if (selectedTrackId && selected) {
                             await recordVerified(
@@ -353,6 +382,32 @@ export function createMusicSourceResolver(options: Options) {
                             expiresAt,
                             ...identity,
                         });
+                        if (prepare && prepared.size < 16) {
+                            const response = probe;
+                            const cleanup = (consume: boolean) => {
+                                clearTimeout(timer);
+                                prepared.delete(leaseId);
+                                response.data
+                                    .off("close", closed)
+                                    .off("error", closed);
+                                if (!consume) response.data.destroy();
+                            };
+                            const closed = () => cleanup(false);
+                            const timer = setTimeout(closed, 5_000).unref();
+                            prepared.set(leaseId, {
+                                request: prepare,
+                                response,
+                                release: cleanup,
+                            });
+                            response.data
+                                .once("close", closed)
+                                .once("error", closed);
+                            probe = undefined;
+                            operation.signal.removeEventListener(
+                                "abort",
+                                abortOpen,
+                            );
+                        }
                         usage.resolutionFinished(source.provider, "selected");
                         winner.abort();
                         return {
@@ -374,6 +429,11 @@ export function createMusicSourceResolver(options: Options) {
                             failed(keyOf(source), error);
                         return null;
                     } finally {
+                        operation.signal.removeEventListener(
+                            "abort",
+                            abortOpen,
+                        );
+                        probe?.data.destroy();
                         operation.dispose();
                     }
                 };
@@ -405,6 +465,7 @@ export function createMusicSourceResolver(options: Options) {
             if (!lease || lease.userId !== userId)
                 throw new MusicSourceError("not_found");
             if (lease.expiresAt <= now()) {
+                releasePrepared(leaseId);
                 leases.delete(leaseId);
                 throw new MusicSourceError("lease_expired");
             }
@@ -450,14 +511,26 @@ export function createMusicSourceResolver(options: Options) {
                 }
             };
             try {
-                const response = await source.open(
-                    lease.trackId,
-                    {
-                        ...request,
-                        ...(request.range ? { ifRange: lease.validator } : {}),
-                    },
-                    signal,
-                );
+                const waiting = prepared.get(leaseId);
+                const reuse =
+                    waiting &&
+                    !waiting.response.data.destroyed &&
+                    !request.head &&
+                    waiting.request.range === request.range &&
+                    (!request.ifRange || request.ifRange === lease.validator);
+                waiting?.release(Boolean(reuse));
+                const response = reuse
+                    ? waiting.response
+                    : await source.open(
+                          lease.trackId,
+                          {
+                              ...request,
+                              ...(request.range
+                                  ? { ifRange: lease.validator }
+                                  : {}),
+                          },
+                          signal,
+                      );
                 if (signal.aborted) {
                     response.data.destroy();
                     signal.throwIfAborted();
@@ -525,16 +598,25 @@ export function createMusicSourceResolver(options: Options) {
             }
         },
         discardLease(userId: string, leaseId: string) {
-            if (leases.get(leaseId)?.userId === userId) leases.delete(leaseId);
+            if (leases.get(leaseId)?.userId === userId) {
+                releasePrepared(leaseId);
+                leases.delete(leaseId);
+            }
         },
         revokeUser(userId: string) {
             for (const [id, lease] of leases)
-                if (lease.userId === userId) leases.delete(id);
+                if (lease.userId === userId) {
+                    releasePrepared(id);
+                    leases.delete(id);
+                }
         },
         revokeProvider(provider: MusicSource) {
             revision++;
             for (const [id, lease] of leases)
-                if (lease.provider === provider) leases.delete(id);
+                if (lease.provider === provider) {
+                    releasePrepared(id);
+                    leases.delete(id);
+                }
             for (const controller of controllers.get(provider) ?? [])
                 controller.abort(new MusicSourceError("lease_expired"));
         },

@@ -4,7 +4,7 @@ import { z } from "zod";
 import { config } from "../../config";
 import { logger } from "../../utils/logger";
 import { musicSourceResolver } from "./runtime";
-import type { RecordingRequest } from "./types";
+import type { MusicStreamRequest, RecordingRequest } from "./types";
 
 const log = logger.child("ApprovedYouTubePlayback");
 const maxFileBytes = 64 * 1024;
@@ -79,6 +79,7 @@ export async function resolveApprovedYouTubePlayback(
     userId: string,
     original: { videoId: string } | RecordingRequest,
     signal: AbortSignal,
+    initialRequest?: MusicStreamRequest,
 ) {
     signal.throwIfAborted();
     const matches = (await readApprovals()).filter(({ youtube }) =>
@@ -101,6 +102,9 @@ export async function resolveApprovedYouTubePlayback(
             AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
             provider,
             id,
+            ...((initialRequest ? [initialRequest] : []) as [
+                MusicStreamRequest?,
+            ]),
         );
     } catch {
         signal.throwIfAborted();

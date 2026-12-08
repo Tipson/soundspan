@@ -1,4 +1,8 @@
-import { MusicSourceError, type RecordingRequest } from "./types";
+import {
+    MusicSourceError,
+    type MusicStreamRequest,
+    type RecordingRequest,
+} from "./types";
 import { getHttpErrorStatus } from "../../utils/httpErrorStatus";
 import { logger } from "../../utils/logger";
 import { withTimeout } from "../../utils/withTimeout";
@@ -29,6 +33,7 @@ interface Dependencies {
         userId: string,
         videoId: string,
         signal: AbortSignal,
+        initialRequest?: MusicStreamRequest,
     ): Promise<AlternatePlayback | null>;
     primaryTimeoutMs?: number;
     fallbackDelayMs?: number;
@@ -38,6 +43,7 @@ interface Dependencies {
         userId: string,
         recording: RecordingRequest,
         signal: AbortSignal,
+        initialRequest?: MusicStreamRequest,
     ): Promise<AlternatePlayback | null>;
     discardAlternate?(userId: string, playback: AlternatePlayback): void;
     recoverVerified?(
@@ -54,6 +60,7 @@ interface Input<T> {
     range?: string;
     signal: AbortSignal;
     probeOriginal?(stream: T, signal: AbortSignal): Promise<void>;
+    initialRequest?: MusicStreamRequest;
     original(
         signal: AbortSignal,
         verifiedVideoId?: string,
@@ -167,10 +174,14 @@ export function createMusicSourceFallback(deps: Dependencies) {
                     input.signal,
                     cutoff.signal,
                 ]);
+                const initial: [MusicStreamRequest?] = input.initialRequest
+                    ? [input.initialRequest]
+                    : [];
                 const preferredRequest = deps.resolvePreferred?.(
                     input.userId,
                     input.videoId,
                     discoverySignal,
+                    ...initial,
                 );
                 const preferred = preferredRequest
                     ? await Promise.race([preferredRequest, expired])
@@ -234,6 +245,7 @@ export function createMusicSourceFallback(deps: Dependencies) {
                                 input.userId,
                                 recording,
                                 alternateSignal,
+                                ...initial,
                             );
                             if (playback && alternateSignal.aborted) {
                                 deps.discardAlternate?.(input.userId, playback);

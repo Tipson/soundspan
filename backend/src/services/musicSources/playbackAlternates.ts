@@ -1,6 +1,6 @@
 import { musicSourceResolver } from "./runtime";
 import { createSefonPlayback } from "./sefonPlayback";
-import type { RecordingRequest } from "./types";
+import type { MusicStreamRequest, RecordingRequest } from "./types";
 
 /** Shared Sefon leases for both playback discovery and the authenticated stream route. */
 export const sefonPlayback = createSefonPlayback();
@@ -10,12 +10,20 @@ export async function resolvePlaybackAlternates(
     userId: string,
     recording: RecordingRequest,
     signal: AbortSignal,
+    initialRequest?: MusicStreamRequest,
 ) {
     signal.throwIfAborted();
     const competitors = new AbortController();
     const attempt = AbortSignal.any([signal, competitors.signal]);
     const requests = [
-        musicSourceResolver.resolve(userId, recording, attempt),
+        musicSourceResolver.resolve(
+            userId,
+            recording,
+            attempt,
+            undefined,
+            undefined,
+            initialRequest,
+        ),
         sefonPlayback.resolve(userId, recording, attempt),
     ];
     try {

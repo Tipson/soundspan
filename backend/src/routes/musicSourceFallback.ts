@@ -1,6 +1,6 @@
 import { readYouTubeRecoveryRecording } from "../services/musicSources/youtubeRecoveryRecording";
 import type { Readable } from "node:stream";
-import { waitForInitialStreamAudio } from "./waitForInitialStreamAudio";
+import { waitForInitialStreamAudio } from "../utils/waitForInitialStreamAudio";
 import type { Request, Response } from "express";
 import {
     discardPlaybackAlternate,
@@ -22,9 +22,13 @@ const log = logger.child("YouTubeStreamRecovery");
 
 const fallback = createMusicSourceFallback({
     raceInitialSources: true,
-    initialDeadlineMs: 5_000,
-    resolvePreferred: (userId, videoId, signal) =>
-        resolveApprovedYouTubePlayback(userId, { videoId }, signal),
+    resolvePreferred: (userId, videoId, signal, initialRequest) =>
+        resolveApprovedYouTubePlayback(
+            userId,
+            { videoId },
+            signal,
+            initialRequest,
+        ),
     recording: readYouTubeRecoveryRecording,
     discardAlternate: (userId, playback) => {
         if (playback.leaseId)
@@ -74,6 +78,8 @@ export async function acquireWithMusicSourceFallback<
         range: req.headers.range,
         signal,
         original: acquire,
+        initialRequest:
+            req.method === "GET" ? { range: req.headers.range } : undefined,
         probeOriginal: async (stream, attempt) => {
             if (stream.status === 200 || stream.status === 206)
                 await waitForInitialStreamAudio(stream.data, attempt);

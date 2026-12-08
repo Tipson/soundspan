@@ -1,6 +1,6 @@
 import { PassThrough, Readable } from "node:stream";
 import { once } from "node:events";
-import { waitForInitialStreamAudio } from "../waitForInitialStreamAudio";
+import { waitForInitialStreamAudio } from "../../utils/waitForInitialStreamAudio";
 
 it("waits for the first bytes without consuming them", async () => {
     const body = new PassThrough();
