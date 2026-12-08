@@ -10,6 +10,7 @@ import {
     sendInternalRouteError,
     sendRouteError,
 } from "../utils/routeErrorResponse";
+import { resolveApprovedYouTubePlayback } from "../services/musicSources/approvedYouTubePlayback";
 import { sendTrackAudioFile } from "./trackAudioFile";
 
 const log = logger.child("YouTubeStreamRecovery");
@@ -32,6 +33,8 @@ async function recording(videoId: string) {
 
 const fallback = createMusicSourceFallback({
     preparedAlternateDeadlineMs: 12_000,
+    resolvePreferred: (userId, videoId, signal) =>
+        resolveApprovedYouTubePlayback(userId, { videoId }, signal),
     enabled: async () =>
         (await prisma.musicSourceConnection.count({
             where: { enabled: true },

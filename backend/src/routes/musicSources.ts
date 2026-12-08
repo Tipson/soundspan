@@ -17,6 +17,7 @@ import {
     musicSourceResolver,
     musicSourceCatalog,
 } from "../services/musicSources/runtime";
+import { resolveApprovedYouTubePlayback } from "../services/musicSources/approvedYouTubePlayback";
 import { MusicSourceError } from "../services/musicSources/types";
 import { createStreamProxyRequestAbort } from "./streamProxyRequestAbort";
 
@@ -246,13 +247,21 @@ router.post(
             .safeParse(req.body);
         if (!parsed.success) return sendRouteError(res, 400, "invalid_request");
         await jsonOperation(req, res, async (signal) => ({
-            playback: await musicSourceResolver.resolve(
-                req.user!.id,
-                parsed.data,
-                signal,
-                parsed.data.provider,
-                parsed.data.providerTrackId,
-            ),
+            playback:
+                (parsed.data.provider === undefined
+                    ? await resolveApprovedYouTubePlayback(
+                          req.user!.id,
+                          parsed.data,
+                          signal,
+                      )
+                    : null) ??
+                (await musicSourceResolver.resolve(
+                    req.user!.id,
+                    parsed.data,
+                    signal,
+                    parsed.data.provider,
+                    parsed.data.providerTrackId,
+                )),
         }));
     }),
 );

@@ -32,6 +32,10 @@ jest.mock("../../services/musicSources/connections", () => ({
     saveMusicSourceConnection: jest.fn(),
     loadMusicSourceAdapters: jest.fn(async () => []),
 }));
+jest.mock("../../services/musicSources/approvedYouTubePlayback", () => ({
+    resolveApprovedYouTubePlayback: jest.fn(async () => null),
+}));
+import { resolveApprovedYouTubePlayback } from "../../services/musicSources/approvedYouTubePlayback";
 import router from "../musicSources";
 import { saveMusicSourceConnection } from "../../services/musicSources/connections";
 const app = express();
@@ -96,6 +100,40 @@ describe("music sources HTTP boundary", () => {
                 .get("/api/music-sources/catalog?query=")
                 .set("x-user", "catalog-user")
                 .expect(400);
+        } finally {
+            spy.mockRestore();
+        }
+    });
+    it("returns an approved lease to the recovery request without a metadata search", async () => {
+        const playback = {
+            provider: "vk" as const,
+            leaseId: "c".repeat(48),
+            streamPath: "/lease",
+            expiresAt: 123,
+        };
+        jest.mocked(resolveApprovedYouTubePlayback).mockResolvedValueOnce(
+            playback,
+        );
+        const wanted = {
+            title: "Song",
+            artists: ["Artist"],
+            duration: 180,
+            contentVersion: "unknown",
+        };
+        const spy = jest.spyOn(musicSourceResolver, "resolve");
+        try {
+            const response = await request(app)
+                .post("/api/music-sources/resolve")
+                .set("x-user", "recover")
+                .send(wanted)
+                .expect(200);
+            expect(response.body.playback).toEqual(playback);
+            expect(resolveApprovedYouTubePlayback).toHaveBeenCalledWith(
+                "recover",
+                wanted,
+                expect.any(AbortSignal),
+            );
+            expect(spy).not.toHaveBeenCalled();
         } finally {
             spy.mockRestore();
         }

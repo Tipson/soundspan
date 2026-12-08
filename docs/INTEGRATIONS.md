@@ -141,10 +141,10 @@ All routes below still require soundspan authentication and
 `ytMusicEnabled=true`. Browse, search, and public stream routes normally work
 without a linked account, subject to sidecar availability and provider behavior.
 
-| Mode                                                        | Endpoints                                                                                                                                                                                                                                                                                         |
-| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Mode                                                        | Endpoints                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Normally works without a linked account (sidecar-dependent) | `GET /api/browse/ytmusic/charts`, `GET /api/browse/ytmusic/categories`, `GET /api/browse/ytmusic/playlist/:id`, `POST /api/ytmusic/search`, `GET /api/ytmusic/album/:browseId`, `GET /api/ytmusic/artist/:channelId`, `GET /api/ytmusic/song/:videoId`, `POST /api/ytmusic/match`, `POST /api/ytmusic/match-batch`, `GET /api/ytmusic/stream-info-public/:videoId`, `GET /api/ytmusic/stream-public/:videoId` |
-| Per-user OAuth required                                     | `GET /api/ytmusic/stream-info/:videoId`, `GET /api/ytmusic/stream/:videoId`, `GET /api/ytmusic/library/songs`, `GET /api/ytmusic/library/albums`                                                                                                                                                                                                            |
+| Per-user OAuth required                                     | `GET /api/ytmusic/stream-info/:videoId`, `GET /api/ytmusic/stream/:videoId`, `GET /api/ytmusic/library/songs`, `GET /api/ytmusic/library/albums`                                                                                                                                                                                                                                                              |
 
 ## Spotify playlist import
 
@@ -189,19 +189,19 @@ CLI, and activation criteria.
 
 soundspan also exposes provider mapping and playlist import routes for cross-provider workflows:
 
-| Endpoint                                 | Purpose                                                              |
-| ---------------------------------------- | -------------------------------------------------------------------- |
-| `POST /api/browse/playlists/parse`       | Parse Spotify, Deezer, YouTube Music, and TIDAL playlist URLs before import                     |
-| `GET /api/track-mappings/album/:albumId` | Read provider mappings for an album's local tracks                   |
-| `POST /api/track-mappings/batch`         | Persist multiple mapping links in one request                        |
-| `POST /api/import/preview`               | Resolve playlist tracks (local/YT/TIDAL) without creating a playlist |
-| `POST /api/import/execute`               | Create a playlist from a resolved import                             |
-| `POST /api/import/jobs`                  | Start a provider-neutral playlist import job                         |
-| `GET /api/import/jobs`                   | List the authenticated user's import jobs                            |
-| `GET /api/import/jobs/:jobId`            | Read one import job and its current progress                         |
-| `POST /api/import/jobs/reconnect`        | Reconnect to an active import for the same source                    |
-| `POST /api/import/jobs/:jobId/cancel`    | Cancel a queued or running import job                                |
-| `POST /api/import/m3u/preview`           | Parse and preview an uploaded M3U playlist before import             |
+| Endpoint                                 | Purpose                                                                     |
+| ---------------------------------------- | --------------------------------------------------------------------------- |
+| `POST /api/browse/playlists/parse`       | Parse Spotify, Deezer, YouTube Music, and TIDAL playlist URLs before import |
+| `GET /api/track-mappings/album/:albumId` | Read provider mappings for an album's local tracks                          |
+| `POST /api/track-mappings/batch`         | Persist multiple mapping links in one request                               |
+| `POST /api/import/preview`               | Resolve playlist tracks (local/YT/TIDAL) without creating a playlist        |
+| `POST /api/import/execute`               | Create a playlist from a resolved import                                    |
+| `POST /api/import/jobs`                  | Start a provider-neutral playlist import job                                |
+| `GET /api/import/jobs`                   | List the authenticated user's import jobs                                   |
+| `GET /api/import/jobs/:jobId`            | Read one import job and its current progress                                |
+| `POST /api/import/jobs/reconnect`        | Reconnect to an active import for the same source                           |
+| `POST /api/import/jobs/:jobId/cancel`    | Cancel a queued or running import job                                       |
+| `POST /api/import/m3u/preview`           | Parse and preview an uploaded M3U playlist before import                    |
 
 The Imports activity tab exposes the created playlist while unresolved tracks
 continue matching, with ready/unresolved counts and an approximate remaining
@@ -315,10 +315,10 @@ If the album is not found on YouTube Music, the job follows your **When Primary 
 
 ### Sidecar environment values
 
-| Variable                        | Default  | Description                              |
-| ------------------------------- | -------- | ---------------------------------------- |
-| `MUSIC_PATH`                    | `/music` | Path for downloaded music                |
-| `YT_ALBUM_DOWNLOAD_CONCURRENCY` | `1`      | Album download jobs processed at once    |
+| Variable                        | Default  | Description                           |
+| ------------------------------- | -------- | ------------------------------------- |
+| `MUSIC_PATH`                    | `/music` | Path for downloaded music             |
+| `YT_ALBUM_DOWNLOAD_CONCURRENCY` | `1`      | Album download jobs processed at once |
 
 ### Import a full-version draft
 
@@ -410,3 +410,11 @@ npm run test:smoke:subsonic-proxy
 - [Environment Variables](ENVIRONMENT_VARIABLES.md) — Complete env var reference by container
 - [Deployment Guide](DEPLOYMENT.md) — Docker and compose deployment options
 - [Usage Guide](USAGE_GUIDE.md) — Navigation, playback behavior, and administration
+
+### Подтверждённая замена потока YouTube Music
+
+Оператор может задать проверенное по аудио соответствие в `MUSIC_PATH/.track-audio/approved-youtube-playback.json`. Файл должен быть доступен API на чтение. Отсутствие файла сохраняет обычный выбор источников. Не добавляйте записи, совпавшие только по названию или длительности.
+
+Каждый элемент массива содержит `youtube` с полями `videoId`, `title`, `artist`, `duration` и `native` с полями `provider` (`vk` или `yandex`), `id`, `title`, `artists`, `duration`, `contentVersion`. Длительность указывается в секундах. Сохраните метаданные обеих записей, включая пометку версии в каталоге.
+
+Для элемента с однозначным соответствием API сначала пробует подтверждённый каталог при новом воспроизведении с начала. API проверяет метаданные и доступность потока при выдаче аренды. Запрос восстановления веб-плеера может открыть свежий поток и возобновить воспроизведение по времени. Запросы диапазона продолжают использовать уже выбранное представление.

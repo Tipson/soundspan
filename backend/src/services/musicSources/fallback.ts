@@ -18,6 +18,11 @@ const log = logger.child("MusicSourceFallback");
 
 interface Dependencies {
     enabled?(): Promise<boolean>;
+    resolvePreferred?(
+        userId: string,
+        videoId: string,
+        signal: AbortSignal,
+    ): Promise<{ streamPath: string } | null>;
     primaryTimeoutMs?: number;
     fallbackDelayMs?: number;
     preparedAlternateDeadlineMs?: number;
@@ -130,6 +135,17 @@ export function createMusicSourceFallback(deps: Dependencies) {
                     input.signal.throwIfAborted();
                     bindings.set(key, { expires: now() + 3_600_000 });
                     return { stream };
+                }
+                const preferred = await deps.resolvePreferred?.(
+                    input.userId,
+                    input.videoId,
+                    input.signal,
+                );
+                input.signal.throwIfAborted();
+                if (preferred) {
+                    const recovery = { redirect: preferred.streamPath };
+                    bindings.set(key, { recovery, expires: now() + 3_600_000 });
+                    return recovery;
                 }
                 const enabled = deps.enabled
                     ? await deps.enabled().catch(() => false)
@@ -298,11 +314,11 @@ export function createMusicSourceFallback(deps: Dependencies) {
                         const { error } = outcome;
                         const status = getHttpErrorStatus(error);
                         if (
-                            (status === 404 || status === 503) &&
+                            [404, 502, 503, 504].includes(status ?? 0) &&
                             deps.recoverVerified
                         ) {
                             const recoverVerified = deps.recoverVerified;
-                            if (status === 503 && enabled) {
+                            if (status !== 404 && enabled) {
                                 startAlternate();
                                 const alternate = await Promise.race([
                                     alternateResult,

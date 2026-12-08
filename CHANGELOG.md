@@ -21,6 +21,8 @@
 
 ## Unreleased
 
+- Allow audio-verified provider recordings as a preferred source and as a fresh stream when web playback recovers from a network interruption.
+
 - Recover unavailable YouTube Music streams by searching enabled music catalogs when verified recovery finds no playable source. Use published audio or verified catalog alternatives during YouTube Music 503 errors and log why alternate playback could not start.
 - Recognize additional catalog artist credits when YouTube Music supplies only the lead artist for fallback playback.
 
