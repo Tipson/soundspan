@@ -21,6 +21,8 @@
 
 ## Unreleased
 
+- Rank matching catalog recordings, try Sefon for exact playable audio and bound initial source selection to five seconds.
+
 - Race YouTube Music, Yandex and VK for new playback sessions and re-resolve the same YouTube recording when web playback loses its stream.
 
 - Allow audio-verified provider recordings as a preferred source and as a fresh stream when web playback recovers from a network interruption.

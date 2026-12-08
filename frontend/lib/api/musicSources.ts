@@ -58,7 +58,7 @@ const recoveryResponse = z.object({
     playback: z
         .object({
             leaseId: z.string().regex(/^[a-f0-9]{48}$/),
-            provider: z.enum(["yandex", "vk"]),
+            provider: z.enum(["yandex", "vk", "sefon"]),
             streamPath: z.string(),
         })
         .nullable(),

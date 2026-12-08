@@ -41,6 +41,21 @@ jest.mock("../../services/musicSources/youtubeRecoveryRecording", () => ({
     readLegacyYouTubeRecoveryRecording: jest.fn(async (recording) => recording),
 }));
 import { readYouTubeRecoveryRecording } from "../../services/musicSources/youtubeRecoveryRecording";
+jest.mock("../../services/musicSources/playbackAlternates", () => ({
+    resolvePlaybackAlternates: (
+        userId: string,
+        recording: unknown,
+        signal: AbortSignal,
+    ) =>
+        musicSourceResolver.resolve(
+            userId,
+            recording as never,
+            signal,
+            undefined,
+            undefined,
+        ),
+    sefonPlayback: { open: jest.fn(() => null) },
+}));
 import router from "../musicSources";
 import { saveMusicSourceConnection } from "../../services/musicSources/connections";
 const app = express();

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { matchesRecording } from "./matcher";
+import { chooseClosestRecording, matchesRecording } from "./matcher";
 import { createMusicSourceUsage } from "./usage";
 import {
     MusicSourceError,
@@ -298,14 +298,17 @@ export function createMusicSourceResolver(options: Options) {
                                     .map((c) => [c.id, c]),
                             ).values(),
                         ];
-                        if (matches.length !== 1) {
+                        const candidate = chooseClosestRecording(
+                            wanted,
+                            matches,
+                        );
+                        if (!candidate) {
                             usage.resolutionFinished(
                                 source.provider,
                                 "noMatch",
                             );
                             return null;
                         }
-                        const candidate = matches[0];
                         const probe = await source.open(
                             candidate.id,
                             { range: "bytes=0-0" },

@@ -84,3 +84,33 @@ export function matchesRecording(
             : credit;
     return Boolean(lead && wantedArtists[0] === normalize(lead));
 }
+
+/** Rank eligible candidates by recording identifier, full artist credit and duration. */
+export function chooseClosestRecording(
+    wanted: RecordingRequest | null,
+    candidates: readonly MusicSourceTrack[],
+): MusicSourceTrack | undefined {
+    if (candidates.length <= 1) return candidates[0];
+    if (!wanted) return undefined;
+    const artistKey = (artists: string[]) =>
+        artists.map(normalize).sort().join("|");
+    const wantedArtists = artistKey(wanted.artists);
+    const rank = (candidate: MusicSourceTrack) => [
+        Number(
+            Boolean(
+                wanted.isrc &&
+                wanted.isrc.toUpperCase() === candidate.isrc?.toUpperCase(),
+            ),
+        ),
+        Number(wantedArtists === artistKey(candidate.artists)),
+        -Math.abs(Math.round(candidate.duration) - Math.round(wanted.duration)),
+    ];
+    const compare = (a: number[], b: number[]) =>
+        b[0] - a[0] || b[1] - a[1] || b[2] - a[2];
+    const ranked = candidates
+        .map((candidate) => ({ candidate, rank: rank(candidate) }))
+        .sort((a, b) => compare(a.rank, b.rank));
+    return compare(ranked[0].rank, ranked[1].rank) < 0
+        ? ranked[0].candidate
+        : undefined;
+}

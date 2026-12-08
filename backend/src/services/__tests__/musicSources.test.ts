@@ -230,6 +230,32 @@ describe("server music sources", () => {
         stream.data.destroy();
         expect(JSON.stringify(a)).not.toMatch(/https:|token|credential/);
     });
+    it("prefers the exact artist credit over another plausible catalog result", async () => {
+        const source = adapter("vk");
+        const variant = {
+            ...track,
+            provider: "vk" as const,
+            id: "1_2",
+            artists: ["Папин Олимпос & Гость"],
+        };
+        const closest = { ...track, provider: "vk" as const, id: "1_3" };
+        source.search = jest.fn(async () => [variant, closest]);
+        const resolver = createMusicSourceResolver({
+            connections: async () => [source],
+        });
+        await expect(
+            resolver.resolve(
+                "a",
+                { ...track, artistCredit: "primary" },
+                signal(),
+            ),
+        ).resolves.toMatchObject({ provider: "vk" });
+        expect(source.open).toHaveBeenCalledWith(
+            "1_3",
+            { range: "bytes=0-0" },
+            expect.any(AbortSignal),
+        );
+    });
     it("rejects ambiguous candidates instead of playing the first search result", async () => {
         const source = adapter();
         source.search = jest.fn(async () => [track, { ...track, id: "124" }]);

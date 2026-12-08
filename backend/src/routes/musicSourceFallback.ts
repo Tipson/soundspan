@@ -2,8 +2,10 @@ import { readYouTubeRecoveryRecording } from "../services/musicSources/youtubeRe
 import type { Readable } from "node:stream";
 import { waitForInitialStreamAudio } from "./waitForInitialStreamAudio";
 import type { Request, Response } from "express";
-import { prisma } from "../utils/db";
-import { musicSourceResolver } from "../services/musicSources/runtime";
+import {
+    discardPlaybackAlternate,
+    resolvePlaybackAlternates,
+} from "../services/musicSources/playbackAlternates";
 import { createMusicSourceFallback } from "../services/musicSources/fallback";
 import { resolveVerifiedYouTubeRecovery } from "../services/musicSources/verifiedYouTubeRecovery";
 import { canStreamTrackAudio } from "../services/trackAudioVersions";
@@ -20,19 +22,15 @@ const log = logger.child("YouTubeStreamRecovery");
 
 const fallback = createMusicSourceFallback({
     raceInitialSources: true,
+    initialDeadlineMs: 5_000,
     resolvePreferred: (userId, videoId, signal) =>
         resolveApprovedYouTubePlayback(userId, { videoId }, signal),
-    enabled: async () =>
-        (await prisma.musicSourceConnection.count({
-            where: { enabled: true },
-        })) > 0,
     recording: readYouTubeRecoveryRecording,
     discardAlternate: (userId, playback) => {
         if (playback.leaseId)
-            musicSourceResolver.discardLease(userId, playback.leaseId);
+            discardPlaybackAlternate(userId, playback.leaseId);
     },
-    resolve: (userId, recording, signal) =>
-        musicSourceResolver.resolve(userId, recording, signal),
+    resolve: resolvePlaybackAlternates,
     recoverVerified: (userId, videoId, signal) =>
         resolveVerifiedYouTubeRecovery(
             userId,

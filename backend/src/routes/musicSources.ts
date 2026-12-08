@@ -1,4 +1,8 @@
 import {
+    resolvePlaybackAlternates,
+    sefonPlayback,
+} from "../services/musicSources/playbackAlternates";
+import {
     readLegacyYouTubeRecoveryRecording,
     readYouTubeRecoveryRecording,
 } from "../services/musicSources/youtubeRecoveryRecording";
@@ -259,6 +263,10 @@ router.post(
         await jsonOperation(req, res, async (signal) => {
             const { provider, providerTrackId, youtubeVideoId, ...display } =
                 parsed.data;
+            const budget = AbortSignal.any([
+                signal,
+                AbortSignal.timeout(5_000),
+            ]);
             const recording = youtubeVideoId
                 ? await readYouTubeRecoveryRecording(youtubeVideoId)
                 : provider === undefined
@@ -272,19 +280,25 @@ router.post(
                           youtubeVideoId
                               ? { videoId: youtubeVideoId }
                               : recording,
-                          signal,
+                          budget,
                       )
                     : null;
             return {
                 playback:
                     approved ??
-                    (await musicSourceResolver.resolve(
-                        req.user!.id,
-                        recording,
-                        signal,
-                        provider,
-                        providerTrackId,
-                    )),
+                    (provider === undefined
+                        ? await resolvePlaybackAlternates(
+                              req.user!.id,
+                              recording,
+                              budget,
+                          )
+                        : await musicSourceResolver.resolve(
+                              req.user!.id,
+                              recording,
+                              signal,
+                              provider,
+                              providerTrackId,
+                          )),
             };
         });
     }),
@@ -377,19 +391,22 @@ router.get(
             return sendRouteError(res, 404, "not_found");
         const lifetime = createStreamProxyRequestAbort(req, res);
         try {
-            const response = await musicSourceResolver.open(
-                req.user!.id,
-                req.params.id,
-                {
-                    range: req.headers.range,
-                    ifRange:
-                        typeof req.headers["if-range"] === "string"
-                            ? req.headers["if-range"]
-                            : undefined,
-                    head: req.method === "HEAD",
-                },
-                lifetime.signal,
-            );
+            const request = {
+                range: req.headers.range,
+                ifRange:
+                    typeof req.headers["if-range"] === "string"
+                        ? req.headers["if-range"]
+                        : undefined,
+                head: req.method === "HEAD",
+            };
+            const response =
+                sefonPlayback.open(req.user!.id, req.params.id, request) ??
+                (await musicSourceResolver.open(
+                    req.user!.id,
+                    req.params.id,
+                    request,
+                    lifetime.signal,
+                ));
             if (lifetime.wasClientAborted()) {
                 response.data.destroy();
                 return;

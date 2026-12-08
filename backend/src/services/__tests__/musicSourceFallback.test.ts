@@ -18,6 +18,36 @@ const input = () => ({
     }),
 });
 describe("transparent provider fallback", () => {
+    it("ends an unresolved initial race within one shared deadline", async () => {
+        jest.useFakeTimers();
+        try {
+            const original = jest.fn(
+                (signal: AbortSignal) =>
+                    new Promise<string>((_, reject) => {
+                        signal.addEventListener(
+                            "abort",
+                            () => reject(signal.reason),
+                            { once: true },
+                        );
+                    }),
+            );
+            const fallback = createMusicSourceFallback({
+                initialDeadlineMs: 5_000,
+                raceInitialSources: true,
+                recording: async () => recording,
+                resolve: () => new Promise(() => {}),
+            });
+            const request = fallback.acquire({ ...input(), original });
+            const rejected = expect(request).rejects.toMatchObject({
+                response: { status: 503, headers: { "retry-after": "1" } },
+            });
+            await jest.advanceTimersByTimeAsync(5_000);
+            await rejected;
+            expect(original.mock.calls[0][0].aborted).toBe(true);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
     it("starts the catalog beside YouTube and uses its first playable result", async () => {
         const original = jest.fn(
             (signal: AbortSignal) =>
