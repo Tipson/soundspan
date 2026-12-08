@@ -23,6 +23,7 @@ async function recording(videoId: string) {
         ? {
               title: track.title,
               artists: [track.artist],
+              artistCredit: "primary" as const,
               duration: track.duration,
               contentVersion: "unknown" as const,
           }
@@ -38,7 +39,7 @@ const fallback = createMusicSourceFallback({
     recording,
     resolve: (userId, recording, signal) =>
         musicSourceResolver.resolve(userId, recording, signal),
-    recoverNotFound: (userId, videoId, signal) =>
+    recoverVerified: (userId, videoId, signal) =>
         resolveVerifiedYouTubeRecovery(userId, videoId, signal, recording),
 });
 /** Recover before the first audio bytes while preserving the original queue identity. */

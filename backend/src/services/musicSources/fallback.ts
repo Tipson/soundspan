@@ -27,7 +27,7 @@ interface Dependencies {
         recording: RecordingRequest,
         signal: AbortSignal,
     ): Promise<{ streamPath: string } | null>;
-    recoverNotFound?(
+    recoverVerified?(
         userId: string,
         videoId: string,
         signal: AbortSignal,
@@ -51,7 +51,8 @@ const recoveryBudgetMs = 8_000;
 
 async function acquireVerifiedRecovery<T>(
     input: Input<T>,
-    recover: NonNullable<Dependencies["recoverNotFound"]>,
+    recover: NonNullable<Dependencies["recoverVerified"]>,
+    allowYouTubeAlias: boolean,
 ) {
     const deadline = performance.now() + recoveryBudgetMs;
     const signal = AbortSignal.any([
@@ -66,6 +67,7 @@ async function acquireVerifiedRecovery<T>(
         signal.throwIfAborted();
         if (!("youtubeVideoId" in candidate))
             return { candidate, client: candidate };
+        if (!allowYouTubeAlias) continue;
         try {
             const timeout = Math.floor(deadline - performance.now());
             if (timeout <= 0) break;
@@ -151,6 +153,11 @@ export function createMusicSourceFallback(deps: Dependencies) {
                 const alternateResult = new Promise<Outcome>((finish) => {
                     completeAlternate = finish;
                 });
+                let alternateFailure:
+                    | "missing_metadata"
+                    | "no_playable_match"
+                    | "resolver_error"
+                    | undefined;
                 let alternateStarted = false;
                 const startAlternate = () => {
                     if (alternateStarted || alternateSignal.aborted) return;
@@ -162,13 +169,18 @@ export function createMusicSourceFallback(deps: Dependencies) {
                                 input.videoId,
                             );
                             alternateSignal.throwIfAborted();
-                            if (!recording) return null;
+                            if (!recording) {
+                                alternateFailure = "missing_metadata";
+                                return null;
+                            }
                             const playback = await deps.resolve(
                                 input.userId,
                                 recording,
                                 alternateSignal,
                             );
                             alternateSignal.throwIfAborted();
+                            if (!playback)
+                                alternateFailure = "no_playable_match";
                             return playback;
                         })
                         .then(
@@ -177,11 +189,13 @@ export function createMusicSourceFallback(deps: Dependencies) {
                                     kind: "alternate",
                                     playback,
                                 }),
-                            () =>
+                            () => {
+                                alternateFailure = "resolver_error";
                                 completeAlternate({
                                     kind: "alternate",
                                     playback: null,
-                                }),
+                                });
+                            },
                         );
                 };
                 const timer = enabled
@@ -234,9 +248,9 @@ export function createMusicSourceFallback(deps: Dependencies) {
                         }
                         if (outcome.kind === "alternate") {
                             if (outcome.playback) {
-                                // Keep the prepared candidate in reserve until a
-                                // confirmed 404 can choose a verified source.
-                                if (deps.recoverNotFound && !primaryFailure) {
+                                // Wait for the primary status so 404 can prefer
+                                // a verified version and restricted responses stay final.
+                                if (deps.recoverVerified && !primaryFailure) {
                                     if (
                                         deps.preparedAlternateDeadlineMs !==
                                         undefined
@@ -264,25 +278,55 @@ export function createMusicSourceFallback(deps: Dependencies) {
                                 };
                                 break;
                             }
-                            if (primaryFailure) throw primaryFailure.error;
+                            if (primaryFailure) {
+                                input.signal.throwIfAborted();
+                                log.warn(
+                                    "YouTube playback fallback exhausted",
+                                    {
+                                        status: getHttpErrorStatus(
+                                            primaryFailure.error,
+                                        ),
+                                        reason: alternateFailure,
+                                    },
+                                );
+                                throw primaryFailure.error;
+                            }
                             waiting = [primary, cancelled];
                             continue;
                         }
                         clearTimeout(timer);
                         const { error } = outcome;
                         const status = getHttpErrorStatus(error);
-                        if (status === 404) {
-                            const recoverNotFound = deps.recoverNotFound;
-                            if (!recoverNotFound) throw error;
+                        if (
+                            (status === 404 || status === 503) &&
+                            deps.recoverVerified
+                        ) {
+                            const recoverVerified = deps.recoverVerified;
+                            if (status === 503 && enabled) {
+                                startAlternate();
+                                const alternate = await Promise.race([
+                                    alternateResult,
+                                    cancelled,
+                                ]);
+                                if (
+                                    alternate.kind === "alternate" &&
+                                    alternate.playback
+                                ) {
+                                    result = {
+                                        redirect: alternate.playback.streamPath,
+                                    };
+                                    break;
+                                }
+                            }
                             clearTimeout(fallbackTimer);
-                            alternate.abort();
                             try {
                                 const verified = await Promise.race([
                                     withTimeout(
                                         () =>
                                             acquireVerifiedRecovery(
                                                 input,
-                                                recoverNotFound,
+                                                recoverVerified,
+                                                status === 404,
                                             ),
                                         recoveryBudgetMs,
                                         "verified recording recovery",
@@ -301,14 +345,15 @@ export function createMusicSourceFallback(deps: Dependencies) {
                                     "Verified recovery could not be opened",
                                 );
                             }
-                            throw error;
                         }
                         if (!enabled) throw error;
                         const networkCode = (error as { code?: string } | null)
                             ?.code;
                         if (
                             !primarySignal.aborted &&
-                            ![429, 500, 502, 503, 504].includes(status ?? 0) &&
+                            ![404, 429, 500, 502, 503, 504].includes(
+                                status ?? 0,
+                            ) &&
                             ![
                                 "ECONNABORTED",
                                 "ECONNREFUSED",

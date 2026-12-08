@@ -63,10 +63,24 @@ export function matchesRecording(
     )
         return false;
     if (sameIsrc) return true;
-    return (
-        normalize(wanted.title) === normalize(candidate.title) &&
-        wanted.artists.length > 0 &&
-        wanted.artists.map(normalize).sort().join("|") ===
-            candidate.artists.map(normalize).sort().join("|")
-    );
+    if (
+        normalize(wanted.title) !== normalize(candidate.title) ||
+        !wanted.artists.length
+    )
+        return false;
+    const wantedArtists = wanted.artists.map(normalize);
+    const candidateArtists = candidate.artists.map(normalize);
+    if (
+        [...wantedArtists].sort().join("|") ===
+        [...candidateArtists].sort().join("|")
+    )
+        return true;
+    if (wanted.artistCredit !== "primary" || wantedArtists.length !== 1)
+        return false;
+    const credit = candidate.artists[0];
+    const lead =
+        candidate.provider === "vk"
+            ? credit?.split(/,\s+|\s+&\s+/u, 1)[0]
+            : credit;
+    return Boolean(lead && wantedArtists[0] === normalize(lead));
 }

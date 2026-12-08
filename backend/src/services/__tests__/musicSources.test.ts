@@ -44,6 +44,44 @@ describe("server music sources", () => {
         );
     });
     it.each([
+        { provider: "yandex" as const, artists: ["Папин Олимпос", "Гость"] },
+        { provider: "vk" as const, artists: ["Папин Олимпос, Гость"] },
+        { provider: "vk" as const, artists: ["Папин Олимпос & Гость"] },
+    ])(
+        "recognizes extra catalog credits for a YouTube lead artist ($provider)",
+        (credits) => {
+            const wanted = { ...track, artistCredit: "primary" as const };
+            expect(matchesRecording(track, { ...track, ...credits })).toBe(
+                false,
+            );
+            expect(matchesRecording(wanted, { ...track, ...credits })).toBe(
+                true,
+            );
+            expect(
+                matchesRecording(wanted, {
+                    ...track,
+                    ...credits,
+                    title: "Пьяная (Remix)",
+                }),
+            ).toBe(false);
+            expect(
+                matchesRecording(wanted, {
+                    ...track,
+                    ...credits,
+                    duration: 150,
+                }),
+            ).toBe(false);
+            expect(
+                matchesRecording(wanted, {
+                    ...track,
+                    ...credits,
+                    artists: ["Другой", "Папин Олимпос"],
+                }),
+            ).toBe(false);
+        },
+    );
+
+    it.each([
         "live",
         "remix",
         "karaoke",
