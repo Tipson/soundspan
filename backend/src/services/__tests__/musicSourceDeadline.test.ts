@@ -233,7 +233,7 @@ describe("music source resolution time budget", () => {
     });
 
     it.each(["search", "probe"] as const)(
-        "tries the healthy backup when the first source stalls during %s",
+        "selects the healthy source without waiting for a stalled %s",
         async (stage) => {
             const first = source("vk"),
                 backup = source("yandex");
@@ -262,22 +262,23 @@ describe("music source resolution time budget", () => {
             const assertion = expect(result).resolves.toMatchObject({
                 provider: "yandex",
             });
-            await jest.advanceTimersByTimeAsync(16000);
+            await jest.advanceTimersByTimeAsync(1);
             await assertion;
             expect(backup.search).toHaveBeenCalledTimes(1);
             if (stage === "probe") expect(stalledBody.destroyed).toBe(true);
             expect(resolver.health().usage.providers.vk).toMatchObject({
-                resolutionFailed: 1,
-                resolutionCancelled: 0,
+                resolutionFailed: 0,
+                resolutionCancelled: 1,
             });
             expect(resolver.health().circuits).toEqual([]);
         },
     );
 
-    it("does not try the backup after listener cancellation", async () => {
+    it("cancels both concurrent providers when the listener leaves", async () => {
         const first = source("vk"),
             backup = source("yandex");
         first.search = jest.fn((_query, signal) => waitForAbort(signal));
+        backup.search = jest.fn((_query, signal) => waitForAbort(signal));
         const controller = new AbortController();
         const resolver = createMusicSourceResolver({
             connections: async () => [first, backup],
@@ -294,7 +295,7 @@ describe("music source resolution time budget", () => {
         controller.abort();
         await assertion;
         await jest.advanceTimersByTimeAsync(16000);
-        expect(backup.search).not.toHaveBeenCalled();
+        expect(backup.search).toHaveBeenCalledTimes(1);
         expect(resolver.health().leases).toBe(0);
     });
 
@@ -387,6 +388,7 @@ describe("music source resolution time budget", () => {
         );
         expect(stream.status).toBe(206);
         stream.data.destroy();
-        expect(backup.search).not.toHaveBeenCalled();
+        expect(backup.search).toHaveBeenCalledTimes(1);
+        expect(resolver.health().leases).toBe(1);
     });
 });

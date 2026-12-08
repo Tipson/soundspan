@@ -18,6 +18,58 @@ const input = () => ({
     }),
 });
 describe("transparent provider fallback", () => {
+    it("starts the catalog beside YouTube and uses its first playable result", async () => {
+        const original = jest.fn(
+            (signal: AbortSignal) =>
+                new Promise<string>((_, reject) => {
+                    signal.addEventListener(
+                        "abort",
+                        () => reject(signal.reason),
+                        { once: true },
+                    );
+                }),
+        );
+        const resolve = jest.fn(async () => ({ streamPath: "/fast" }));
+        const fallback = createMusicSourceFallback({
+            raceInitialSources: true,
+            recording: async () => recording,
+            resolve,
+            recoverVerified: async function* () {},
+        });
+        await expect(
+            fallback.acquire({ ...input(), original }),
+        ).resolves.toEqual({
+            redirect: "/fast",
+        });
+        expect(original).toHaveBeenCalledTimes(1);
+        expect(original.mock.calls[0][0].aborted).toBe(true);
+        expect(resolve).toHaveBeenCalledTimes(1);
+    });
+
+    it("releases a catalog lease that arrives after YouTube won", async () => {
+        const lateLease = { streamPath: "/late", leaseId: "late" };
+        let finish!: (value: typeof lateLease) => void;
+        const discardAlternate = jest.fn();
+        const fallback = createMusicSourceFallback({
+            raceInitialSources: true,
+            recording: async () => recording,
+            resolve: () =>
+                new Promise((resolve) => {
+                    finish = resolve;
+                }),
+            discardAlternate,
+        });
+        const original = jest.fn(async () => "ready");
+        await expect(
+            fallback.acquire({ ...input(), original }),
+        ).resolves.toEqual({
+            stream: "ready",
+        });
+        finish(lateLease);
+        await Promise.resolve();
+        expect(discardAlternate).toHaveBeenCalledWith("a", lateLease);
+    });
+
     it("pins a verified preferred source before opening unstable YouTube audio", async () => {
         const preferred = jest.fn(async () => ({
             streamPath: "/verified-lease",

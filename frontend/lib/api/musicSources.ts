@@ -49,7 +49,10 @@ export interface MusicSourceCandidate {
 export type MusicSourceRecording = Pick<
     MusicSourceCandidate,
     "title" | "artists" | "duration" | "contentVersion" | "isrc"
->;
+> & {
+    /** Server recording identity used when restoring a failed YouTube stream. */
+    youtubeVideoId?: string;
+};
 
 const recoveryResponse = z.object({
     playback: z

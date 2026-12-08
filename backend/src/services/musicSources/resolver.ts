@@ -263,28 +263,11 @@ export function createMusicSourceResolver(options: Options) {
                         available(source) &&
                         (!provider || source.provider === provider),
                 );
-                for (const [index, source] of eligible.entries()) {
-                    deadline.throwIfAborted();
-                    if (!available(source)) continue;
-                    // Reserve a share of the remaining deadline for each backup.
-                    // One selected source still receives the entire remaining budget.
-                    const attempt = new AbortController();
-                    const attemptStartedAt = performance.now();
-                    const budget = Math.max(
-                        1,
-                        Math.floor(
-                            (16_000 - (performance.now() - startedAt)) /
-                                (eligible.length - index),
-                        ),
-                    );
-                    const timer = setTimeout(
-                        () =>
-                            attempt.abort(new MusicSourceError("unavailable")),
-                        budget,
-                    ).unref();
+                const winner = new AbortController();
+                const attempt = async (source: MusicSourceAdapter) => {
                     const operation = lifetime(
                         source.provider,
-                        AbortSignal.any([deadline, attempt.signal]),
+                        AbortSignal.any([deadline, winner.signal]),
                     );
                     usage.resolutionStarted(source.provider);
                     try {
@@ -320,7 +303,7 @@ export function createMusicSourceResolver(options: Options) {
                                 source.provider,
                                 "noMatch",
                             );
-                            continue;
+                            return null;
                         }
                         const candidate = matches[0];
                         const probe = await source.open(
@@ -350,11 +333,7 @@ export function createMusicSourceResolver(options: Options) {
                                     observedAt,
                                 },
                                 operation.signal,
-                                Math.min(
-                                    budget -
-                                        (performance.now() - attemptStartedAt),
-                                    16_000 - (performance.now() - startedAt),
-                                ),
+                                16_000 - (performance.now() - startedAt),
                             );
                         }
                         // Awaiting even a skipped optional writer yields to owner cancellation.
@@ -372,6 +351,7 @@ export function createMusicSourceResolver(options: Options) {
                             ...identity,
                         });
                         usage.resolutionFinished(source.provider, "selected");
+                        winner.abort();
                         return {
                             leaseId,
                             provider: source.provider,
@@ -382,21 +362,31 @@ export function createMusicSourceResolver(options: Options) {
                         usage.resolutionFinished(
                             source.provider,
                             signal.aborted ||
-                                (operation.signal.aborted &&
-                                    !deadline.aborted &&
-                                    !attempt.signal.aborted)
+                                (operation.signal.aborted && !deadline.aborted)
                                 ? "resolutionCancelled"
                                 : "resolutionFailed",
                             error,
                         );
-                        deadline.throwIfAborted();
-                        failed(keyOf(source), error);
+                        if (!operation.signal.aborted)
+                            failed(keyOf(source), error);
+                        return null;
                     } finally {
-                        clearTimeout(timer);
                         operation.dispose();
                     }
+                };
+                try {
+                    return await Promise.any(
+                        eligible.map(async (source) => {
+                            const playback = await attempt(source);
+                            if (!playback)
+                                throw new MusicSourceError("unavailable");
+                            return playback;
+                        }),
+                    );
+                } catch {
+                    deadline.throwIfAborted();
+                    return null;
                 }
-                return null;
             } finally {
                 resolving--;
             }
@@ -530,6 +520,9 @@ export function createMusicSourceResolver(options: Options) {
                 failed(key, error);
                 throw error;
             }
+        },
+        discardLease(userId: string, leaseId: string) {
+            if (leases.get(leaseId)?.userId === userId) leases.delete(leaseId);
         },
         revokeUser(userId: string) {
             for (const [id, lease] of leases)
