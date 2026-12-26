@@ -52,6 +52,23 @@ it("uses the nearest exact Sefon entry and serves a private stable byte range", 
     const chunks: Buffer[] = [];
     for await (const chunk of stream!.data) chunks.push(chunk);
     expect(Buffer.concat(chunks).toString()).toBe("234");
+    expect(
+        sefon.open("a", lease!.leaseId, { range: "bytes=6-9" }),
+    ).toMatchObject({
+        status: 416,
+        headers: { "content-range": "bytes */6" },
+    });
+    expect(
+        sefon.open("a", lease!.leaseId, {
+            range: "bytes=1-3",
+            ifRange: '"other-representation"',
+            head: true,
+        }),
+    ).toMatchObject({ status: 200, headers: { "content-length": "6" } });
+    sefon.discard("b", lease!.leaseId);
+    expect(sefon.open("a", lease!.leaseId, {})).not.toBeNull();
+    sefon.discard("a", lease!.leaseId);
+    expect(sefon.open("a", lease!.leaseId, {})).toBeNull();
 });
 
 it("rejects equally ranked Sefon versions and invalid audio", async () => {
