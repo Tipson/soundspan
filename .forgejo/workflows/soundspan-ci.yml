@@ -45,17 +45,62 @@ jobs:
         shell: bash
         run: |
           reject_env_files() {
+            local path
             for path in .env backend/.env frontend/.env packages/media-metadata-contract/.env; do
               if [[ -e "$path" || -L "$path" ]]; then
-                echo 'Unexpected environment file; refusing to run' >&2
                 return 1
               fi
             done
           }
-          reject_env_files
-          node -e 'if (process.versions.node.split(".")[0] !== "24") { console.error("Node 24 required"); process.exit(1); }'
-          npm run setup:ci >/dev/null 2>&1
-          reject_env_files
+          npm_error_code() {
+            local line pattern='^npm[[:blank:]]+(ERR!|error)[[:blank:]]+code[[:blank:]]+(E401|E403|E404|EAI_AGAIN|ECONNREFUSED|ECONNRESET|EINTEGRITY|ENETUNREACH|ENOSPC|ENOTFOUND|ERESOLVE|ETIMEDOUT|EUSAGE)[[:blank:]]*$'
+            while IFS= read -r line || [[ -n "$line" ]]; do
+              if [[ "$line" =~ $pattern ]]; then
+                printf '%s\n' "${BASH_REMATCH[2]}"
+                return 0
+              fi
+            done
+            return 1
+          }
+          fail_phase() {
+            printf 'Setup: %s failed (rc=%d)\n' "$1" "$2" >&2
+            exit "$2"
+          }
+          run_phase() {
+            local phase=$1 stderr_file=$2 rc code
+            shift 2
+            printf 'Setup: %s\n' "$phase"
+            if "$@" >/dev/null 2>/dev/null 2>"$stderr_file"; then
+              return 0
+            else
+              rc=$?
+            fi
+            if [[ "$stderr_file" != /dev/null ]]; then
+              code=$(npm_error_code 2>/dev/null <"$stderr_file") || code=
+              if [[ -n "$code" ]]; then
+                printf 'Setup: %s npm code=%s\n' "$phase" "$code" >&2
+              fi
+            fi
+            fail_phase "$phase" "$rc"
+          }
+
+          run_phase env-before /dev/null reject_env_files
+          run_phase node-24 /dev/null node -e 'if (process.versions.node.split(".")[0] !== "24") process.exit(1)'
+
+          printf 'Setup: npm-capture\n'
+          npm_stderr=$(umask 077; mktemp 2>/dev/null) || fail_phase npm-capture "$?"
+          trap 'rm -f -- "$npm_stderr" >/dev/null 2>&1 || :' EXIT
+          trap 'exit 129' HUP
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          export npm_config_logs_max=0 npm_config_color=false
+
+          # Keep this order in sync with the root package.json setup:ci script.
+          run_phase contract-ci "$npm_stderr" npm --prefix packages/media-metadata-contract ci
+          run_phase contract-build "$npm_stderr" npm --prefix packages/media-metadata-contract run build
+          run_phase backend-ci "$npm_stderr" npm --prefix backend ci
+          run_phase frontend-ci "$npm_stderr" npm --prefix frontend ci
+          run_phase env-after /dev/null reject_env_files
       - name: Generate the Prisma client
         id: prisma
         working-directory: backend
