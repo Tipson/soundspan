@@ -85,6 +85,18 @@ jobs:
             fi
             if [[ "$stderr_file" != /dev/null ]]; then
               code=$(npm_error_code 2>/dev/null <"$stderr_file") || code=
+              if [[ "$phase" == contract-ci || "$phase" == backend-ci || "$phase" == frontend-ci ]] &&
+                [[ "$code" == ETIMEDOUT || "$code" == ECONNRESET || "$code" == EAI_AGAIN ]] &&
+                sleep 2 >/dev/null 2>&1; then
+                # Overwrite the capture so final diagnostics describe the last attempt only.
+                if "$@" >/dev/null 2>/dev/null 2>"$stderr_file"; then
+                  printf 'Setup: %s retry=success\n' "$phase"
+                  return 0
+                else
+                  rc=$?
+                fi
+                code=$(npm_error_code 2>/dev/null <"$stderr_file") || code=
+              fi
               if [[ -n "$code" ]]; then
                 printf 'Setup: %s npm code=%s\n' "$phase" "$code" >&2
               fi
@@ -168,11 +180,11 @@ jobs:
           export npm_config_logs_max=0 npm_config_color=false
 
           # Keep this order in sync with the root package.json setup:ci script.
-          run_phase contract-ci "$npm_stderr" npm --prefix packages/media-metadata-contract ci
+          run_phase contract-ci "$npm_stderr" npm --prefix packages/media-metadata-contract ci --prefer-offline
           run_contract_build "$npm_stderr" npm --prefix packages/media-metadata-contract run build
-          run_phase backend-ci "$npm_stderr" npm --prefix backend ci
+          run_phase backend-ci "$npm_stderr" npm --prefix backend ci --prefer-offline
           # Match frontend/Dockerfile's peer resolution for the existing lockfile.
-          run_phase frontend-ci "$npm_stderr" npm --prefix frontend ci --legacy-peer-deps
+          run_phase frontend-ci "$npm_stderr" npm --prefix frontend ci --prefer-offline --legacy-peer-deps
           run_phase env-after /dev/null reject_env_files
       - name: Generate the Prisma client
         id: prisma
@@ -183,6 +195,10 @@ jobs:
         if: ${{ !cancelled() && steps.prisma.outcome == 'success' }}
         working-directory: backend
         shell: bash
+        # Match the 2432 MiB heap used by the successful VM backend compilation.
+        # Deliberately step-scoped; do not raise the two Jest workers' heaps.
+        env:
+          NODE_OPTIONS: "--max-old-space-size=2432"
         run: ./node_modules/.bin/tsc --noEmit >/dev/null 2>&1
       - name: Run three playback regressions
         if: ${{ !cancelled() && steps.prisma.outcome == 'success' }}
