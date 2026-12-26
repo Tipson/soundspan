@@ -88,6 +88,31 @@ jobs:
               if [[ -n "$code" ]]; then
                 printf 'Setup: %s npm code=%s\n' "$phase" "$code" >&2
               fi
+              node - "$phase" "$code" "$stderr_file" >&2 2>/dev/null <<'NODE' || :
+          const { readFileSync } = require('node:fs');
+          const [phase, code, file] = process.argv.slice(2);
+          const stderr = readFileSync(file, 'utf8');
+          const sources = new Set();
+          function noteHost(host) {
+            if (host === 'registry.npmjs.org') sources.add('registry');
+            if (host === 'binaries.prisma.sh') sources.add('prisma-engines');
+          }
+          for (const [url] of stderr.matchAll(/https?:\/\/[^\s<>"'`]+/gi)) {
+            noteHost(URL.parse(url)?.hostname);
+          }
+          for (const [, host] of stderr.matchAll(/\bgetaddrinfo[ \t]+(?:EAI_AGAIN|ENOTFOUND|ETIMEDOUT)[ \t]+([a-z0-9.-]+)(?=\s|$)/gi)) {
+            noteHost(host.toLowerCase());
+          }
+          // This is a hostname hint from stderr, not proof of the cause.
+          console.log(`Setup: ${phase} npm source=${sources.size === 1 ? [...sources][0] : 'unknown'}`);
+          if (phase === 'frontend-ci' && code === 'EUSAGE') {
+            const kinds = [];
+            if (/^npm[ \t]+(?:ERR!|error)[ \t]+.*\bare in sync\b/m.test(stderr)) kinds.push('out-of-sync');
+            if (/^npm[ \t]+(?:ERR!|error)[ \t]+Missing:/m.test(stderr)) kinds.push('missing');
+            if (/^npm[ \t]+(?:ERR!|error)[ \t]+Invalid:/m.test(stderr)) kinds.push('invalid');
+            console.log(`Setup: frontend-ci npm lockfile=${kinds.join(',') || 'unknown'}`);
+          }
+          NODE
             fi
             fail_phase "$phase" "$rc"
           }
