@@ -146,7 +146,8 @@ jobs:
           run_phase contract-ci "$npm_stderr" npm --prefix packages/media-metadata-contract ci
           run_contract_build "$npm_stderr" npm --prefix packages/media-metadata-contract run build
           run_phase backend-ci "$npm_stderr" npm --prefix backend ci
-          run_phase frontend-ci "$npm_stderr" npm --prefix frontend ci
+          # Match frontend/Dockerfile's peer resolution for the existing lockfile.
+          run_phase frontend-ci "$npm_stderr" npm --prefix frontend ci --legacy-peer-deps
           run_phase env-after /dev/null reject_env_files
       - name: Generate the Prisma client
         id: prisma
