@@ -43,6 +43,14 @@ jobs:
       - name: Check Node 24 and install lockfile dependencies
         id: setup
         shell: bash
+        env:
+          # IPv4 first aligns with dependency Dockerfiles; use a tighter retry budget for the pilot.
+          NODE_OPTIONS: "--dns-result-order=ipv4first"
+          npm_config_maxsockets: "4"
+          npm_config_fetch_retries: "3"
+          npm_config_fetch_retry_mintimeout: "5000"
+          npm_config_fetch_retry_maxtimeout: "15000"
+          npm_config_fetch_timeout: "60000"
         run: |
           reject_env_files() {
             local path
