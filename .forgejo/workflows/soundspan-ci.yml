@@ -1,0 +1,131 @@
+# Inactive pilot example. Verify the pinned checkout and expression support on
+# the target Forgejo/runner before activation. The runner must provide Node 24,
+# Git and Bash in a disposable workspace with no host mounts or live credentials.
+# Block application-provider and production egress at the runner boundary; use
+# only approved checkout and dependency sources. No live services are needed.
+name: Soundspan verification pilot
+
+"on":
+  push:
+    branches: [feat/ss-forgejo-ci]
+
+permissions:
+  contents: read
+
+jobs:
+  verification:
+    runs-on: soundspan-ci
+    timeout-minutes: 60
+    env:
+      CI: "true"
+      npm_config_audit: "false"
+      npm_config_fund: "false"
+      # Deliberately fake fixtures; no environment files or live endpoints.
+      DATABASE_URL: postgresql://fixture:fixture@127.0.0.1:1/soundspan_ci
+      REDIS_URL: redis://127.0.0.1:1
+      MUSIC_PATH: /tmp/soundspan-ci-music
+      SESSION_SECRET: synthetic-soundspan-ci-session-fixture
+      ENCRYPTION_KEY: synthetic-soundspan-ci-encryption-fixture
+      INTERNAL_API_SECRET: synthetic-soundspan-ci-internal-api-fixture
+    steps:
+      - name: Check out the pushed commit
+        uses: https://code.forgejo.org/actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2, Node 20 action runtime
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Verify and report the checked-out SHA
+        shell: bash
+        run: |
+          sha=$(git rev-parse --verify HEAD)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ && "$sha" == "$GITHUB_SHA" ]]
+          printf 'Verified checkout SHA: %s\n' "$sha"
+      - name: Check Node 24 and install lockfile dependencies
+        id: setup
+        shell: bash
+        run: |
+          reject_env_files() {
+            for path in .env backend/.env frontend/.env packages/media-metadata-contract/.env; do
+              if [[ -e "$path" || -L "$path" ]]; then
+                echo 'Unexpected environment file; refusing to run' >&2
+                return 1
+              fi
+            done
+          }
+          reject_env_files
+          node -e 'if (process.versions.node.split(".")[0] !== "24") { console.error("Node 24 required"); process.exit(1); }'
+          npm run setup:ci >/dev/null 2>&1
+          reject_env_files
+      - name: Generate the Prisma client
+        id: prisma
+        working-directory: backend
+        shell: bash
+        run: ./node_modules/.bin/prisma generate >/dev/null 2>&1
+      - name: Typecheck backend
+        if: ${{ !cancelled() && steps.prisma.outcome == 'success' }}
+        working-directory: backend
+        shell: bash
+        run: ./node_modules/.bin/tsc --noEmit >/dev/null 2>&1
+      - name: Run three playback regressions
+        if: ${{ !cancelled() && steps.prisma.outcome == 'success' }}
+        working-directory: backend
+        shell: bash
+        run: >-
+          NODE_ENV=test npm test -- --runInBand --runTestsByPath
+          src/services/__tests__/playbackAlternates.test.ts
+          src/services/__tests__/sefonPlayback.test.ts
+          src/services/__tests__/youtubeRecoveryRecording.test.ts
+          >/dev/null 2>&1
+      - name: Run full backend Jest coverage
+        id: coverage
+        if: ${{ !cancelled() && steps.prisma.outcome == 'success' }}
+        working-directory: backend
+        shell: bash
+        run: NODE_ENV=test npm run test:coverage -- --maxWorkers=2 >/dev/null 2>&1
+      - name: Report coverage totals and apply the gate
+        if: ${{ !cancelled() && (steps.coverage.outcome == 'success' || steps.coverage.outcome == 'failure') }}
+        shell: bash
+        env:
+          ENFORCE_COVERAGE_GATE: "true"
+          COVERAGE_LINE_MIN: "94"
+          COVERAGE_BRANCH_MIN: "83"
+          COVERAGE_FUNCTION_MIN: "93"
+          COVERAGE_STATEMENT_MIN: "93"
+        run: |
+          node <<'NODE'
+          const { readFileSync } = require('node:fs');
+          try {
+            const { total } = JSON.parse(readFileSync('backend/coverage/coverage-summary.json', 'utf8'));
+            const metrics = ['lines', 'branches', 'functions', 'statements'];
+            const values = metrics.map((metric) => total[metric].pct);
+            if (!values.every((value) => Number.isFinite(value) && value >= 0 && value <= 100)) throw new Error();
+            console.log(metrics.map((metric, i) => `${metric}=${values[i]}%`).join(' '));
+          } catch {
+            console.error('Missing or invalid backend coverage totals');
+            process.exitCode = 1;
+          }
+          NODE
+          rc=0
+          node scripts/ci/backend-coverage-summary.mjs >/dev/null 2>&1 || rc=$?
+          if (( rc != 0 )); then
+            printf 'Backend coverage gate failed (exit %d; minimums: lines 94%%, branches 83%%, functions 93%%, statements 93%%)\n' "$rc" >&2
+          fi
+          exit "$rc"
+      - name: Typecheck frontend
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        working-directory: frontend
+        shell: bash
+        run: npm run typecheck >/dev/null 2>&1
+      - name: Run frontend unit tests (two concurrent files)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        working-directory: frontend
+        shell: bash
+        # Match package.json's unit suite, with an explicit runner limit.
+        run: |
+          npm run pretest:unit >/dev/null 2>&1
+          node --test --test-concurrency=2 --import tsx 'tests/unit/**/*.test.ts' >/dev/null 2>&1
+      - name: Lint frontend
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        working-directory: frontend
+        shell: bash
+        run: npm run lint >/dev/null 2>&1
