@@ -92,6 +92,45 @@ jobs:
             fail_phase "$phase" "$rc"
           }
 
+          run_contract_build() {
+            local capture=$1 rc
+            shift
+            printf 'Setup: contract-build\n'
+            if "$@" 2>/dev/null >"$capture" 2>&1; then
+              return 0
+            else
+              rc=$?
+            fi
+            node - "$capture" 2>/dev/null <<'NODE' || :
+          const { readFileSync, statSync } = require('node:fs');
+          const codes = new Set();
+          for (const [, code] of readFileSync(process.argv[2], 'utf8').matchAll(/(?:^|[ \t])TS([0-9]{1,6}):/gm)) {
+            codes.add(Number(code));
+            if (codes.size === 5) break;
+          }
+          console.log(`Setup: contract-build ts-codes=${[...codes].join(',') || 'none'}`);
+
+          // Stable marker: 'missing' means the locked Linux optional package's
+          // local manifest is absent, not that its absence caused the build failure.
+          let native = 'not-checked';
+          if (process.platform === 'linux') {
+            try {
+              const root = 'packages/media-metadata-contract';
+              const { packages } = JSON.parse(readFileSync(`${root}/package-lock.json`, 'utf8'));
+              const key = `node_modules/@typescript/typescript-linux-${process.arch}`;
+              if (packages[key]?.optional === true) {
+                native = statSync(`${root}/${key}/package.json`, { throwIfNoEntry: false })?.isFile()
+                  ? 'present' : 'missing';
+              }
+            } catch {
+              // Leave the marker at not-checked when the probe cannot decide.
+            }
+          }
+          console.log(`Setup: contract-build ts-native=${native}`);
+          NODE
+            fail_phase contract-build "$rc"
+          }
+
           run_phase env-before /dev/null reject_env_files
           run_phase node-24 /dev/null node -e 'if (process.versions.node.split(".")[0] !== "24") process.exit(1)'
 
@@ -105,7 +144,7 @@ jobs:
 
           # Keep this order in sync with the root package.json setup:ci script.
           run_phase contract-ci "$npm_stderr" npm --prefix packages/media-metadata-contract ci
-          run_phase contract-build "$npm_stderr" npm --prefix packages/media-metadata-contract run build
+          run_contract_build "$npm_stderr" npm --prefix packages/media-metadata-contract run build
           run_phase backend-ci "$npm_stderr" npm --prefix backend ci
           run_phase frontend-ci "$npm_stderr" npm --prefix frontend ci
           run_phase env-after /dev/null reject_env_files
