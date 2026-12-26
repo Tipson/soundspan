@@ -8,6 +8,12 @@ The [pilot workflow example](forgejo-soundspan.workflow.example.yml) is document
 
 Before any activation, obtain explicit owner approval for the staging repository, exact branch and revision, restricted runner, and test window. Verify the pinned checkout and expression support on the target Forgejo/runner. Use a disposable workspace with Git and Bash, no host mounts, and no credentials beyond read-only checkout access with persistence disabled. Confirm default-deny egress outside job control: allow only approved checkout/Actions and dependency sources; deny application providers, CT121, PVE and other unapproved destinations. If probing egress, use approved test canaries, never production endpoints.
 
+**If no run appears:** Actions enablement and runner connectivity are independent; an online runner does not mean Actions is enabled. A push made before Actions was enabled is not scheduled retroactively, and no run record is not the same as a queued run. Verify Actions is enabled at both the instance and repository levels. Check the exact branch (`feat/ss-forgejo-ci`), the `push` event SHA, and that the workflow is already in the active workflow directory at the revision to be tested. Then make one new authorized push to the pilot branch only. Do not retry with repeated pushes or re-register the runner.
+
+- **No record:** investigate event delivery and workflow activation or trigger matching.
+- **Queued:** check job routing, the `soundspan-ci` label, and runner availability.
+- **Failed:** inspect the failing step using only authorized, sanitized diagnostic evidence; never collect or share raw secrets.
+
 Inspect the **first Forgejo Actions run record** before accepting the pilot:
 
 | Check | Expected evidence |
