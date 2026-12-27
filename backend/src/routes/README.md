@@ -85,6 +85,7 @@ not a router; it pins one representation for each YouTube playback attempt.
 | `backend/src/routes/auth.ts`               | `/api/auth` (compatibility re-export of `auth/index.ts`)                                              |
 | `backend/src/routes/browse.ts`             | `/api/browse`                                                                                         |
 | `backend/src/routes/browseYtMusicErrors.ts` | Shared YouTube Music browse error mapping; not a router                                              |
+| `backend/src/routes/clientDiagnostics.ts`  | `/api/client-diagnostics` (authenticated, privacy-bounded mobile errors; process-local pre-parser limiter, sender owns shared dedupe and rate limits) |
 | `backend/src/routes/deviceLink.ts`         | `/api/device-link`                                                                                    |
 | `backend/src/routes/discover/index.ts`     | `/api/discover`                                                                                       |
 | `backend/src/routes/downloads.ts`          | `/api/downloads`                                                                                      |

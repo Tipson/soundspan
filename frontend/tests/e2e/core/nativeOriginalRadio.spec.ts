@@ -1,10 +1,7 @@
 import { expect } from "@playwright/test";
 import { CORE_ORIGIN } from "../../../playwright.core.config";
 import { test, login, expectPlaying, readAudio } from "./fixture";
-import {
-    createSyntheticWav,
-    fulfillAudioRange,
-} from "../fixtures/syntheticAudio";
+import { installNativeSourceLeases } from "./nativeSourceLeases";
 
 // Actual application and decoded media; only owned APIs and audio bytes are synthetic.
 for (const provider of ["vk", "yandex"] as const) {
@@ -67,37 +64,8 @@ for (const provider of ["vk", "yandex"] as const) {
                 },
             }),
         );
-        const audio = createSyntheticWav(45),
-            lease = "c".repeat(48);
-        await page.route(path("/api/music-sources/resolve"), (route) => {
-            const input = route.request().postDataJSON();
-            expect(input.provider).toBe(provider);
-            expect(input.providerTrackId).toBe(seed.musicSourceRecording.id);
-            expect(input.artists).toEqual(["First", "Guest"]);
-            expect(route.request().headers().authorization).toBe(
-                "Bearer core-regression-token",
-            );
-            return route.fulfill({
-                json: {
-                    playback: {
-                        provider,
-                        leaseId: lease,
-                        streamPath: `/api/music-sources/leases/${lease}/stream`,
-                    },
-                },
-            });
-        });
-        await page.route(
-            path(`/api/music-sources/leases/${lease}/stream`),
-            (route) => fulfillAudioRange(route, audio),
-        );
+        const foregroundSource = await installNativeSourceLeases(page, rows);
         for (const row of rows) {
-            await page.route(
-                path(
-                    `/api/music-sources/recordings/${provider}/${row.musicSourceRecording.id}/stream`,
-                ),
-                (route) => fulfillAudioRange(route, audio),
-            );
             await page.route(
                 path(`/api/library/remote-tracks/${row.id}/preference`),
                 (route) =>
@@ -159,7 +127,7 @@ for (const provider of ["vk", "yandex"] as const) {
             await page
                 .getByRole("button", { name: "Воспроизвести всё", exact: true })
                 .click();
-            await expectPlaying(page, lease);
+            await expectPlaying(page, foregroundSource(seed));
             await page
                 .getByRole("button", { name: "Открыть плеер", exact: true })
                 .click();
@@ -180,7 +148,7 @@ for (const provider of ["vk", "yandex"] as const) {
                 .getByRole("button", { name: "Следующий трек", exact: true })
                 .last()
                 .click();
-            const mediaPath = `/recordings/${provider}/${next.musicSourceRecording.id}/stream`;
+            const mediaPath = foregroundSource(next);
             await expectPlaying(page, mediaPath);
             await expect.poll(() => requests.length).toBe(2);
             const before = (await readAudio(page, mediaPath))!;

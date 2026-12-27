@@ -357,3 +357,110 @@ test("entering externally controlled playback drops staged next and repeat witho
         h.engine.destroy();
     }
 });
+
+test("repeated preload of the same recording reuses the current lease without restarting its read", async () => {
+    const preparedUrls: string[] = [];
+    const resolutions = new Map<
+        string,
+        (source: ContinuousAudioSource) => void
+    >();
+    const h = harness((url) =>
+        url === "blob:a"
+            ? Promise.resolve(recording(url))
+            : new Promise((resolve) => {
+                  preparedUrls.push(url);
+                  resolutions.set(url, resolve);
+              }),
+    );
+    await h.engine.load("blob:a", { autoplay: true });
+    const first = h.engine.preload("blob:b");
+    assert.ok(first, "blob preload must own a lease on the continuous path");
+    const again = h.engine.preload("blob:b");
+    assert.equal(
+        again,
+        first,
+        "same recording identity must reuse the current valid lease",
+    );
+    assert.deepEqual(
+        preparedUrls.filter((url) => url === "blob:b"),
+        ["blob:b"],
+        "a redundant reconcile must not restart the local read",
+    );
+    let staged = 0;
+    const originalStage = h.timeline.stage.bind(h.timeline);
+    h.timeline.stage = (source: ContinuousAudioSource) => {
+        staged++;
+        originalStage(source);
+    };
+    resolutions.get("blob:b")!(recording("blob:b"));
+    assert.deepEqual(await first.result, { state: "ready" });
+    assert.deepEqual(await again.result, { state: "ready" });
+    assert.equal(staged, 1, "the timeline receives exactly one staged copy");
+    h.engine.destroy();
+});
+
+test("preloading the next identity aborts the stale lease and never stages its late read", async () => {
+    const resolutions = new Map<
+        string,
+        (source: ContinuousAudioSource) => void
+    >();
+    const h = harness((url) =>
+        url === "blob:a"
+            ? Promise.resolve(recording(url))
+            : new Promise((resolve) => {
+                  resolutions.set(url, resolve);
+              }),
+    );
+    await h.engine.load("blob:a", { autoplay: true });
+    const stale = h.engine.preload("blob:b")!;
+    const current = h.engine.preload("blob:c")!;
+    assert.deepEqual(
+        await stale.result,
+        { state: "cancelled" },
+        "identity change cancels the obsolete lease",
+    );
+    const stagedIds: string[] = [];
+    const originalStage = h.timeline.stage.bind(h.timeline);
+    h.timeline.stage = (source: ContinuousAudioSource) => {
+        stagedIds.push(source.url);
+        originalStage(source);
+    };
+    resolutions.get("blob:b")!(recording("blob:b"));
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.deepEqual(
+        stagedIds,
+        [],
+        "the stale read must not be published after abort",
+    );
+    resolutions.get("blob:c")!(recording("blob:c"));
+    assert.deepEqual(await current.result, { state: "ready" });
+    assert.deepEqual(stagedIds, ["blob:c"]);
+    h.engine.destroy();
+});
+
+test("a failed lease is not reused: the same recording restarts cold", async () => {
+    let attempts = 0;
+    const h = harness((url) => {
+        if (url !== "blob:b") return Promise.resolve(recording(url));
+        attempts += 1;
+        return attempts === 1
+            ? Promise.reject(new Error("read failed"))
+            : Promise.resolve(recording(url));
+    });
+    await h.engine.load("blob:a", { autoplay: true });
+    const first = h.engine.preload("blob:b")!;
+    assert.deepEqual(await first.result, {
+        state: "failed",
+        code: "continuous_preload_failed",
+    });
+    const second = h.engine.preload("blob:b")!;
+    assert.notEqual(
+        second,
+        first,
+        "a failed lease is invalid and must fall back to a cold restart",
+    );
+    assert.equal(attempts, 2);
+    assert.deepEqual(await second.result, { state: "ready" });
+    h.engine.destroy();
+});

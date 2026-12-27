@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:soundspan/core/model/owner_key.dart';
@@ -24,7 +25,7 @@ void main() {
   late HeldAuthority authority;
   late FakeEngine engine;
   late QueueCoordinator queue;
-  final file = Uri.file('D:/CodexData/temp/synthetic-ready.wav');
+  final file = File('${Directory.systemTemp.path}/synthetic-ready.wav').uri;
   var revoked = 0;
   setUp(() async {
     authority = HeldAuthority();

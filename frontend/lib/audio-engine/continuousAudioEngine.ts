@@ -217,17 +217,28 @@ export class ContinuousAudioEngine implements AudioEngine {
         options?: AudioEngineLoadOptions,
     ): AudioPreloadLease | null {
         if (this.destroyed || this.repeatCurrent) return null;
+        const value = normalized(source);
         if (!this.timeline && !this.preparing)
             return this.options.base.preload?.(source, options) ?? null;
+        if (!value.url.startsWith("blob:")) {
+            // A network identity still releases the previous lease; only the
+            // continuous path below may reuse a current valid one.
+            this.preloadController?.lease.cancel();
+            return this.options.base.preload?.(source, options) ?? null;
+        }
+        // Reuse the current valid lease for the exact same recording; a
+        // redundant reconcile must not restart its read or restage it.
+        if (
+            this.preloadController &&
+            this.preloadController.lease.sourceUrl === value.url
+        ) {
+            return this.preloadController.lease;
+        }
         this.preloadController?.lease.cancel();
-        const value = normalized(source),
-            generation = this.generation;
+        const generation = this.generation;
         const pendingTimeline =
             this.pendingTimeline ?? Promise.resolve(this.timeline);
         let timeline = this.timeline;
-        if (!value.url.startsWith("blob:")) {
-            return this.options.base.preload?.(source, options) ?? null;
-        }
         const abort = (this.preloadAbort = new AbortController()),
             id = String(++this.occurrence);
         const controller = createAudioPreloadLease(value.url, () => {
@@ -252,6 +263,7 @@ export class ContinuousAudioEngine implements AudioEngine {
                         state: "failed",
                         code: "continuous_format_unsupported",
                     });
+                    this.releasePreload(controller);
                     return;
                 }
                 timeline = readyTimeline;
@@ -265,6 +277,7 @@ export class ContinuousAudioEngine implements AudioEngine {
                         code: "continuous_preload_failed",
                     });
                     timeline?.cancel(id);
+                    this.releasePreload(controller);
                 }
             });
         return controller.lease;
@@ -477,6 +490,13 @@ export class ContinuousAudioEngine implements AudioEngine {
                   Math.max(0, position - this.logical.startSec),
               )
             : position;
+    }
+    /** A settled-failed lease is invalid: the next reconcile restarts cold. */
+    private releasePreload(controller: AudioPreloadLeaseController): void {
+        if (this.preloadController === controller) {
+            this.preloadController = null;
+            this.preloadId = null;
+        }
     }
     private clearTransport(): void {
         this.settleTimeline?.(null);

@@ -229,7 +229,7 @@ router.get(
  * /api/music-sources/resolve:
  *   post:
  *     summary: Resolve an exact recording to a user-bound same-origin playback lease
- *     description: Recovery clients can send youtubeVideoId to use server-side recording metadata in place of display metadata.
+ *     description: Recovery clients can send youtubeVideoId to use server-side recording metadata in place of display metadata. Native warmup may mark purpose=preload with an exact provider identity to use the coalesced speculative probe.
  *     tags: [Streaming]
  *     responses:
  *       200: { description: Opaque playback lease or no exact candidate }
@@ -244,12 +244,18 @@ router.post(
             .extend({
                 provider: sourceSchema.optional(),
                 providerTrackId: z.string().min(1).max(42).optional(),
+                purpose: z.enum(["playback", "preload"]).optional(),
                 youtubeVideoId: z
                     .string()
                     .regex(/^[A-Za-z0-9_-]{11}$/)
                     .optional(),
             })
             .refine((value) => !value.youtubeVideoId || !value.provider)
+            .refine(
+                (value) =>
+                    value.purpose !== "preload" ||
+                    Boolean(value.provider && value.providerTrackId),
+            )
             .refine(
                 (value) =>
                     value.providerTrackId === undefined ||
@@ -261,8 +267,13 @@ router.post(
             .safeParse(req.body);
         if (!parsed.success) return sendRouteError(res, 400, "invalid_request");
         await jsonOperation(req, res, async (signal) => {
-            const { provider, providerTrackId, youtubeVideoId, ...display } =
-                parsed.data;
+            const {
+                provider,
+                providerTrackId,
+                youtubeVideoId,
+                purpose,
+                ...display
+            } = parsed.data;
             const recording = youtubeVideoId
                 ? await readYouTubeRecoveryRecording(youtubeVideoId)
                 : provider === undefined
@@ -288,13 +299,23 @@ router.post(
                               recording,
                               signal,
                           )
-                        : await musicSourceResolver.resolve(
-                              req.user!.id,
-                              recording,
-                              signal,
-                              provider,
-                              providerTrackId,
-                          )),
+                        : purpose === "preload" && providerTrackId !== undefined
+                          ? // Warmup probes coalesce speculatively and never
+                            // hold an opened stream; playback keeps the
+                            // foreground path.
+                            await musicSourceResolver.preload(
+                                req.user!.id,
+                                provider,
+                                providerTrackId,
+                                signal,
+                            )
+                          : await musicSourceResolver.resolve(
+                                req.user!.id,
+                                recording,
+                                signal,
+                                provider,
+                                providerTrackId,
+                            )),
             };
         });
     }),

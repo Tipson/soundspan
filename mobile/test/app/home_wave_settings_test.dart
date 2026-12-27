@@ -26,9 +26,9 @@ void main() {
         QueueSnapshot(fence: collectionFence),
       );
       await tester.runAsync(() async {
-        final created = await (await Directory(
-          'D:/CodexData/temp/soundspan-home-wave-tests',
-        ).create(recursive: true)).createTemp();
+        final created = await Directory.systemTemp.createTemp(
+          'soundspan-home-wave-',
+        );
         directory = Directory(await created.resolveSymbolicLinks());
         final store = ReportingStore();
         await store.transaction(
@@ -89,9 +89,7 @@ void main() {
         await authority.updates.close();
         await tester.runAsync(() async {
           final path = await directory.resolveSymbolicLinks();
-          if (!path
-              .replaceAll('\\', '/')
-              .startsWith('D:/CodexData/temp/soundspan-home-wave-tests/')) {
+          if (path != directory.path) {
             throw StateError('Unexpected test path');
           }
           await directory.delete(recursive: true);

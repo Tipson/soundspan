@@ -64,6 +64,15 @@ Status labels:
 
 ## Core Runtime Variables
 
+Diagnostic settings apply to `backend`, `backend-worker`, and `soundspan` (AIO):
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `TELEGRAM_ALERT_ENABLED` | `false` | Opt in to Telegram diagnostic alerts. |
+| `TELEGRAM_ALERT_BOT_TOKEN` | unset | Bot token; supply as a secret, not through application settings. |
+| `TELEGRAM_ALERT_CHAT_ID` | unset | Destination chat identifier. |
+| `MOBILE_DIAGNOSTICS_ENABLED` | `false` | Opt in to server-side mobile diagnostics payloads. |
+
 `MOBILE_RELEASE_ROOT` is optional for backend, backend-worker and AIO. It is
 unset by default: the authenticated mobile release manifest returns 204 without
 filesystem reads. Set an absolute path inside the API container to an

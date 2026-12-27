@@ -48,6 +48,75 @@ void main() {
       expect(result.ref, recordingRef);
     },
   );
+  test('native preload resolve posts purpose preload with exact owner and identity', () async {
+    final authority = await mediaAuthority(origin);
+    addTearDown(authority.invalidate);
+    final fence = authority.requireFence();
+    final cancellation = MediaCancellation();
+    final client = ScriptedJsonClient((request, token) async {
+      expect(request.origin, fence.owner.serverOrigin);
+      expect(request.path, '/api/music-sources/resolve');
+      expect(request.method, ApiMethod.post);
+      expect(request.body, {
+        'provider': 'yandex',
+        'providerTrackId': '42',
+        'title': 'Exact clean recording',
+        'artists': ['Artist'],
+        'duration': 180.0,
+        'contentVersion': 'clean',
+        'purpose': 'preload',
+      });
+      return const ApiResponse(200, {
+        'playback': {
+          'provider': 'yandex',
+          'leaseId': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          'streamPath': leasePath,
+        },
+      });
+    });
+    final result =
+        await PlaybackResolver(
+          transport: DartApiTransport(client: client, authority: authority),
+          authority: authority,
+          quality: 'original',
+        ).resolve(
+          recordingRef,
+          ResolvePurpose.preload,
+          fence,
+          cancellation: cancellation,
+        );
+    expect(result.purpose, ResolvePurpose.preload);
+    expect(result.fence, fence);
+    expect(result.uri, origin.resolve(leasePath));
+    expect(result.renewableUri, origin.resolve(recordingPath));
+    expect(result.ref, recordingRef);
+  });
+  test(
+    'native preload resolve respects cancellation before sending request',
+    () async {
+      final authority = await mediaAuthority(origin);
+      addTearDown(authority.invalidate);
+      var sent = false;
+      final client = ScriptedJsonClient((_, _) async {
+        sent = true;
+        throw StateError('Should not send when cancelled');
+      });
+      final cancellation = MediaCancellation()..cancel();
+      await expectLater(
+        PlaybackResolver(
+          transport: DartApiTransport(client: client, authority: authority),
+          authority: authority,
+        ).resolve(
+          recordingRef,
+          ResolvePurpose.preload,
+          authority.requireFence(),
+          cancellation: cancellation,
+        ),
+        throwsA(mediaCancelled),
+      );
+      expect(sent, false);
+    },
+  );
   for (final bad in [
     null,
     {

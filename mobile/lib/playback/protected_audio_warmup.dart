@@ -12,6 +12,8 @@ final class ProtectedAudioWarmup {
     required this.requireNetwork,
     this.revalidateNetwork,
   });
+  static const int maxWarmBytes = 65536;
+
   final PlaybackResolver resolver;
   final ProtectedMediaFetcher fetcher;
   final void Function() requireNetwork;
@@ -40,18 +42,22 @@ final class ProtectedAudioWarmup {
     final response = await fetcher.open(
       media,
       fence,
-      range: ByteRange(start: 0, end: 65535),
+      range: ByteRange(start: 0, end: maxWarmBytes - 1),
       cancellation: cancellation,
       admitRequest: check,
     );
     try {
       await check();
+      // Servers may ignore Range and return a full 200 body. Never drain it.
+      if (response.statusCode != 206) return;
       var bytes = 0;
       await for (final chunk in response.body) {
         await check();
-        bytes += chunk.length;
-        // Servers may ignore Range. Never turn prewarming into a full download.
-        if (bytes >= 65536) break;
+        if (chunk.isEmpty) continue;
+        final remaining = maxWarmBytes - bytes;
+        if (remaining <= 0) break;
+        bytes += chunk.length <= remaining ? chunk.length : remaining;
+        if (bytes >= maxWarmBytes) break;
       }
     } finally {
       await response.close();

@@ -32,10 +32,9 @@ void main() {
     ),
   ]) {
     test(scenario.name, () async {
-      const prefix =
-          'D:/CodexData/temp/soundspan-development-34-20261115/dev12-daypart-mobile/';
-      final created = await (await Directory(prefix).create(recursive: true))
-          .createTemp();
+      final created = await Directory.systemTemp.createTemp(
+        'soundspan-home-clock-',
+      );
       final root = Directory(await created.resolveSymbolicLinks());
       final authority = CollectionAuthority(), store = ReportingStore();
       await store.transaction(
@@ -77,11 +76,8 @@ void main() {
         await session.close();
         await owner.close();
         await authority.updates.close();
-        final resolved = (await root.resolveSymbolicLinks()).replaceAll(
-          '\\',
-          '/',
-        );
-        if (!resolved.startsWith(prefix)) {
+        final resolved = await root.resolveSymbolicLinks();
+        if (resolved != root.path) {
           throw StateError('Unexpected test path');
         }
         await root.delete(recursive: true);

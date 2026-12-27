@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../design_system/design_system.dart';
@@ -15,6 +16,8 @@ class SettingsScreen extends StatelessWidget {
     this.onShares,
     this.onInbox,
     this.onUpdates,
+    this.diagnosticsOptIn,
+    this.onDiagnosticsOptInChanged,
   });
   final VoidCallback onProfile,
       onTaste,
@@ -24,6 +27,8 @@ class SettingsScreen extends StatelessWidget {
       onHistory;
   final VoidCallback? onShares, onInbox;
   final VoidCallback? onUpdates;
+  final ValueListenable<bool>? diagnosticsOptIn;
+  final ValueChanged<bool>? onDiagnosticsOptInChanged;
   @override
   Widget build(BuildContext context) => ScreenScaffold(
     title: 'Настройки',
@@ -94,15 +99,43 @@ class SettingsScreen extends StatelessWidget {
               onInbox!,
             ),
         ]),
-        if (onUpdates != null)
+        if (onUpdates != null ||
+            (diagnosticsOptIn != null && onDiagnosticsOptInChanged != null))
           _group(context, 'Приложение', [
-            _entry(
-              context,
-              Icons.system_update_outlined,
-              'Обновление приложения',
-              'Проверить новую версию',
-              onUpdates!,
-            ),
+            if (onUpdates != null)
+              _entry(
+                context,
+                Icons.system_update_outlined,
+                'Обновление приложения',
+                'Проверить новую версию',
+                onUpdates!,
+              ),
+            if (diagnosticsOptIn != null && onDiagnosticsOptInChanged != null)
+              ValueListenableBuilder<bool>(
+                valueListenable: diagnosticsOptIn!,
+                builder: (context, enabled, _) => SwitchListTile(
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 4,
+                  ),
+                  secondary: const Icon(
+                    Icons.bug_report_outlined,
+                    size: 24,
+                    color: MusicColors.textSecondary,
+                  ),
+                  title: Text(
+                    'Диагностика ошибок',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  subtitle: Text(
+                    'Отправлять коды ошибок и время без текста исключений',
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(color: MusicColors.textSecondary),
+                  ),
+                  value: enabled,
+                  onChanged: onDiagnosticsOptInChanged,
+                ),
+              ),
           ]),
       ],
     ),

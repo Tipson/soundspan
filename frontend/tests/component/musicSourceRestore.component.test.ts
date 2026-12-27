@@ -150,6 +150,113 @@ for (const provider of ["vk", "yandex"] as const) {
         });
     }
 
+    test(`${provider} next-track hook sends only a bounded speculative resolve, not engine foreground stream`, async () => {
+        const { api } = await import("../../lib/api");
+        const { audioEngine } =
+            await import("../../lib/audio-engine/audioPlaybackOrchestratorRuntime");
+        const { useNextTrackPreload } =
+            await import("../../components/player/hooks/useNextTrackPreload");
+        const { createRoot } = await import("react-dom/client");
+        const current = toMusicSourcePlaybackTrack({
+            provider,
+            id: provider === "vk" ? "1_2" : "1",
+            title: "Current",
+            artists: ["A"],
+            duration: 180,
+            contentVersion: "unknown",
+            preview: false,
+        });
+        const next = toMusicSourcePlaybackTrack({
+            provider,
+            id: provider === "vk" ? "2_3" : "2",
+            title: "Next",
+            artists: ["A", "B"],
+            duration: 200,
+            contentVersion: "clean",
+            preview: false,
+        });
+        const calls: Array<{ url: string; options: RequestInit }> = [];
+        const leaseId = "a".repeat(48);
+        const fetchMock = mock.method(
+            globalThis,
+            "fetch",
+            async (url: unknown, options: RequestInit) => {
+                calls.push({ url: String(url), options });
+                if (String(url).endsWith("/music-sources/resolve"))
+                    return Response.json({
+                        playback: {
+                            leaseId,
+                            provider,
+                            streamPath: `/api/music-sources/leases/${leaseId}/stream`,
+                        },
+                    });
+                return new Response(new Uint8Array([1, 2, 3]), {
+                    status: 206,
+                    headers: { "Content-Range": "bytes 0-2/3" },
+                });
+            },
+        );
+        const warmup = mock.method(
+            api,
+            "reconcileYtMusicTailWarmup",
+            async () => ({}) as never,
+        );
+        const engine = mock.method(audioEngine, "preload", () => null);
+        const refs = {
+            iosBackgroundTrackHandoffRef: { current: { reset() {} } },
+            lastPreloadedTrackIdRef: { current: null },
+            enginePreloadLeaseRef: { current: null },
+            readyPreloadedTrackIdRef: { current: null },
+        } as never;
+        const queue = [current, next];
+        const shuffleIndices: number[] = [];
+        function Probe() {
+            useNextTrackPreload({
+                playbackType: "track",
+                currentTrack: current,
+                currentPodcast: null,
+                isPlaying: true,
+                queue,
+                currentIndex: 0,
+                isShuffle: false,
+                shuffleIndices,
+                repeatMode: "off",
+                refs,
+            });
+            return null;
+        }
+        const container = document.createElement("div"),
+            root = createRoot(container);
+        try {
+            await React.act(async () => {
+                root.render(React.createElement(Probe));
+                await new Promise<void>((resolve) => setImmediate(resolve));
+            });
+            await React.act(async () => {
+                await new Promise<void>((resolve) => setImmediate(resolve));
+            });
+            assert.equal(calls.length, 2);
+            assert.equal(
+                JSON.parse(String(calls[0].options.body)).purpose,
+                "preload",
+            );
+            assert.equal(
+                JSON.parse(String(calls[0].options.body)).providerTrackId,
+                next.provider!.providerTrackId,
+            );
+            assert.equal(
+                new Headers(calls[1].options.headers).get("Range"),
+                "bytes=0-65535",
+            );
+            assert.equal(engine.mock.callCount(), 0);
+        } finally {
+            await React.act(async () => root.unmount());
+            fetchMock.mock.restore();
+            warmup.mock.restore();
+            engine.mock.restore();
+        }
+    });
+
     test(`${provider} restored public recording reaches the existing source lease without reusing a signed URL`, async () => {
         const { api } = await import("../../lib/api");
         const { createPlaybackSourceLeaseController } =
