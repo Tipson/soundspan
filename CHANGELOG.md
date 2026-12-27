@@ -1,5 +1,9 @@
 # Changelog
 
+## Audio review
+
+- Report censored or shortened web streams from the track menu. Administrators review versions, see confirmed play counts and open the Sefon/manual upload editor without automatic publication.
+
 ## External-service recovery and proxy trust
 
 - Pin the patched proxy-addr dependency and require an explicit trusted proxy depth for forwarded client identity. Missing or invalid configuration trusts only the socket, preserving rate-limit identity against forged forwarded headers.

@@ -349,6 +349,7 @@ export const AudioPlaybackOrchestrator = memo(
             ],
         );
         const playEngagement = H.usePlayEngagementTracking({
+            getSourceUrl: playbackSourceLeaseController.getSourceUrl,
             currentTrack,
             currentIndex,
             localTrackPlaybackOccurrence,

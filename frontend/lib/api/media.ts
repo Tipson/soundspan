@@ -19,6 +19,16 @@ export interface TrackAudioCandidateQuery {
     duration: number;
 }
 
+/** Administrative review of one exact standard or published recording. */
+export interface AudioReview
+    extends TrackAudioTarget, TrackAudioCandidateQuery {
+    id: string;
+    version: string;
+    status: "PENDING" | "CENSORED" | "DISMISSED";
+    reports: number;
+    plays: number;
+}
+
 const trackAudioCandidateSource = z.enum(["youtube", "vk", "yandex"]);
 const trackAudioCandidatesSchema = z.object({
     candidates: z.array(
@@ -72,6 +82,47 @@ function preferWideYouTubeThumbnail(coverId: string): string {
 /** Add media-domain operations to an API client base class. */
 export function WithMedia<TBase extends ApiClientConstructor>(Base: TBase) {
     abstract class MediaApi extends Base {
+        /** Attach one actual web stream to its play receipt. */
+        attributeAudioListen(
+            target: TrackAudioTarget,
+            playId: string,
+            publishedId: string | null,
+        ) {
+            return this.request<void>(`${trackAudioEndpoint(target)}/listen`, {
+                method: "POST",
+                body: JSON.stringify({ playId, publishedId }),
+            });
+        }
+        /** Report a censored or shortened recording, without changing publication. */
+        reportCensoredAudio(
+            target: TrackAudioTarget,
+            playId: string,
+            hints: TrackAudioCandidateQuery,
+        ) {
+            return this.request<void>(`${trackAudioEndpoint(target)}/report`, {
+                method: "POST",
+                body: JSON.stringify({ playId, ...hints }),
+            });
+        }
+        /** Read the admin queue and aggregate count for confirmed versions. */
+        getAudioReviews(page: number, signal: AbortSignal) {
+            return this.request<{
+                items: AudioReview[];
+                confirmedPlays: number;
+                hasNext: boolean;
+            }>(`/track-audio/reviews?page=${page}`, {
+                signal,
+                cache: "no-store",
+            });
+        }
+        /** Decide only the revision under review. */
+        decideAudioReview(id: string, status: "CENSORED" | "DISMISSED") {
+            return this.request<void>(
+                `/track-audio/reviews/${encodeURIComponent(id)}`,
+                { method: "PATCH", body: JSON.stringify({ status }) },
+            );
+        }
+
         /** Read the optional default audio version within the startup budget. */
         async getPublishedTrackAudioUrl(
             target: TrackAudioTarget,

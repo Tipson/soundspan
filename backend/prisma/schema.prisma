@@ -22,6 +22,7 @@ model MusicSourceConnection {
 }
 
 model User {
+  audioReports               TrackAudioReport[]
   id                        String                     @id @default(cuid())
   username                  String                     @unique
   displayName               String?
@@ -578,6 +579,41 @@ model TrackAudioVersion {
   @@id([source, trackId])
 }
 
+enum TrackAudioReviewStatus {
+  PENDING
+  CENSORED
+  DISMISSED
+}
+
+/// Review applies to this exact published file or the standard catalog stream, never the draft.
+model TrackAudioRevision {
+  id        String                 @id @default(cuid())
+  source    String
+  trackId   String
+  version   String
+  status    TrackAudioReviewStatus @default(PENDING)
+  plays     Play[]
+  reports   TrackAudioReport[]
+
+  @@unique([source, trackId, version])
+  @@index([status, id])
+}
+
+/// Listener-supplied search hints, not authoritative catalog metadata.
+model TrackAudioReport {
+  revisionId String
+  userId     String
+  title      String
+  artist     String
+  duration   Float
+  createdAt  DateTime           @default(now())
+  revision   TrackAudioRevision @relation(fields: [revisionId], references: [id], onDelete: Cascade)
+  user       User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([revisionId, userId])
+  @@index([userId])
+}
+
 model TrackFingerprint {
   trackId          String    @id
   fingerprint      String    @db.Text
@@ -788,6 +824,8 @@ model PlayScrobbleDispatch {
 }
 
 model Play {
+  audioRevisionId            String?
+  audioRevision              TrackAudioRevision?       @relation(fields: [audioRevisionId], references: [id], onDelete: SetNull)
   id                         String                    @id @default(cuid())
   userId                     String
   trackId                    String?
@@ -820,6 +858,7 @@ model Play {
 
   @@index([userId, playedAt])
   @@index([trackId])
+  @@index([audioRevisionId])
   @@index([attributedExposureId])
   @@index([trackTidalId])
   @@index([trackYtMusicId])

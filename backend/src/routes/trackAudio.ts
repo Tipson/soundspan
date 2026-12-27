@@ -31,6 +31,7 @@ import {
     searchSefonTrackAudioCandidates,
     sefonTrackPageSchema,
 } from "../services/trackAudioSefon";
+import { prisma } from "../utils/db";
 import { sendRouteError } from "../utils/routeErrorResponse";
 import { createStreamProxyRequestAbort } from "./streamProxyRequestAbort";
 import { sendTrackAudioFile } from "./trackAudioFile";
@@ -91,6 +92,227 @@ router.use((_req, res, next) => {
     res.set("Cache-Control", "private, no-store");
     next();
 });
+
+const playId = z.string().min(1).max(128);
+const listenInput = z.strictObject({
+    playId,
+    publishedId: audioVersionIdSchema.nullable(),
+});
+const reportInput = candidateQuery.extend({
+    playId,
+    duration: z.number().positive().max(3600),
+});
+
+function ownedPlay(
+    userId: string,
+    id: string,
+    target: z.infer<typeof trackAudioTargetSchema>,
+) {
+    const { source, trackId } = target;
+    const identity =
+        source === "library"
+            ? { trackId }
+            : source === "youtube"
+              ? { trackYtMusic: { videoId: trackId } }
+              : {
+                    trackMusicSource: {
+                        provider: source,
+                        providerTrackId: trackId,
+                    },
+                };
+    return prisma.play.findFirst({
+        where: { id, userId, ...identity },
+        select: { audioRevisionId: true },
+    });
+}
+
+/**
+ * @openapi
+ * /api/track-audio/{source}/{trackId}/listen:
+ *   post:
+ *     summary: Attach the selected web stream to an owned Play once
+ *     parameters:
+ *       - { in: path, name: source, required: true, schema: { type: string } }
+ *       - { in: path, name: trackId, required: true, schema: { type: string } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema: {type: object, required: [playId, publishedId], properties: {playId: {type: string}, publishedId: {type: string, nullable: true}}}
+ *     responses:
+ *       204: { description: Attached }
+ *       409: { description: Version changed }
+ */
+router.post(
+    "/:source/:trackId/listen",
+    apiLimiter,
+    requireAuth,
+    asyncHandler(async (req, res) => {
+        const target = trackAudioTargetSchema.safeParse(req.params);
+        const input = listenInput.safeParse(req.body);
+        if (!target.success || !input.success)
+            return sendRouteError(res, 400, "Invalid listen");
+        const userId = req.user!.id;
+        const { playId: id, publishedId } = input.data;
+        const play = await ownedPlay(userId, id, target.data);
+        if (!play) return sendRouteError(res, 404, "Play not found");
+        if (
+            play.audioRevisionId ||
+            (publishedId &&
+                (await readTrackAudioVersions(target.data)).publishedId !==
+                    publishedId)
+        )
+            return sendRouteError(res, 409, "Version changed");
+        const key = { ...target.data, version: publishedId ?? "standard" };
+        const revision = await prisma.trackAudioRevision.upsert({
+            where: { source_trackId_version: key },
+            create: key,
+            update: {},
+            select: { id: true },
+        });
+        const result = await prisma.play.updateMany({
+            where: { id, userId, audioRevisionId: null },
+            data: { audioRevisionId: revision.id },
+        });
+        if (!result.count) return sendRouteError(res, 409, "Version changed");
+        return res.sendStatus(204);
+    }),
+);
+
+/**
+ * @openapi
+ * /api/track-audio/{source}/{trackId}/report:
+ *   post:
+ *     summary: Report censorship on a previously attributed play
+ *     parameters:
+ *       - { in: path, name: source, required: true, schema: { type: string } }
+ *       - { in: path, name: trackId, required: true, schema: { type: string } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema: {type: object, required: [playId, title, artist, duration], properties: {playId: {type: string}, title: {type: string}, artist: {type: string}, duration: {type: number}}}
+ *     responses:
+ *       204: { description: Report recorded once per listener and revision }
+ */
+router.post(
+    "/:source/:trackId/report",
+    apiLimiter,
+    requireAuth,
+    asyncHandler(async (req, res) => {
+        const target = trackAudioTargetSchema.safeParse(req.params);
+        const input = reportInput.safeParse(req.body);
+        if (!target.success || !input.success)
+            return sendRouteError(res, 400, "Invalid report");
+        const userId = req.user!.id;
+        const { playId, ...hints } = input.data;
+        const play = await ownedPlay(userId, playId, target.data);
+        if (!play?.audioRevisionId)
+            return sendRouteError(res, 404, "Attributed play not found");
+        const key = { revisionId: play.audioRevisionId, userId };
+        await prisma.trackAudioReport.upsert({
+            where: { revisionId_userId: key },
+            create: { ...key, ...hints },
+            update: {},
+        });
+        return res.sendStatus(204);
+    }),
+);
+
+/**
+ * @openapi
+ * /api/track-audio/reviews:
+ *   get:
+ *     summary: List reported audio revisions and confirmed censored play count
+ *     parameters:
+ *       - { in: query, name: page, schema: { type: integer, minimum: 0 } }
+ *     responses:
+ *       200: { description: Administrative queue and aggregate count }
+ */
+router.get(
+    "/reviews",
+    adminSurfaceLimiter,
+    requireAuth,
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+        const page = z.coerce
+            .number()
+            .int()
+            .min(0)
+            .max(100000)
+            .safeParse(req.query.page ?? 0);
+        if (!page.success) return sendRouteError(res, 400, "Invalid page");
+        const [confirmedPlays, rows] = await Promise.all([
+            prisma.play.count({
+                where: { audioRevision: { status: "CENSORED" } },
+            }),
+            prisma.trackAudioRevision.findMany({
+                where: { reports: { some: {} } },
+                orderBy: [{ status: "asc" }, { id: "desc" }],
+                take: 26,
+                skip: page.data * 25,
+                select: {
+                    id: true,
+                    source: true,
+                    trackId: true,
+                    status: true,
+                    version: true,
+                    _count: { select: { reports: true, plays: true } },
+                    reports: {
+                        take: 1,
+                        orderBy: { createdAt: "desc" },
+                        select: { title: true, artist: true, duration: true },
+                    },
+                },
+            }),
+        ]);
+        return res.json({
+            confirmedPlays,
+            hasNext: rows.length > 25,
+            items: rows
+                .slice(0, 25)
+                .map(({ reports, _count, ...revision }) => ({
+                    ...revision,
+                    ...reports[0],
+                    ..._count,
+                })),
+        });
+    }),
+);
+
+/**
+ * @openapi
+ * /api/track-audio/reviews/{id}:
+ *   patch:
+ *     summary: Confirm or dismiss a censorship report without publishing audio
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema: {type: object, required: [status], properties: {status: {type: string, enum: [CENSORED, DISMISSED]}}}
+ *     responses:
+ *       204: { description: Review saved }
+ */
+router.patch(
+    "/reviews/:id",
+    adminSurfaceLimiter,
+    requireAuth,
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+        const input = z
+            .strictObject({ status: z.enum(["CENSORED", "DISMISSED"]) })
+            .safeParse(req.body);
+        if (!input.success) return sendRouteError(res, 400, "Invalid decision");
+        const result = await prisma.trackAudioRevision.updateMany({
+            where: { id: String(req.params.id), reports: { some: {} } },
+            data: input.data,
+        });
+        if (!result.count) return sendRouteError(res, 404, "Review not found");
+        return res.sendStatus(204);
+    }),
+);
 
 /**
  * @openapi

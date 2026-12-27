@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
+import { captureAudioListen, clearAudioListen } from "@/lib/audio/audioReview";
+import { trackAudioTarget } from "@/lib/audio/trackAudioVersions";
 import { api } from "@/lib/api";
 import type { Track, WaveMode } from "@/lib/audio-state-context";
 import { frontendLogger } from "@/lib/logger";
@@ -21,6 +23,7 @@ import { captureAdaptiveWaveSkipOwner } from "@/lib/audio/adaptiveWaveFeedback";
 const logger = frontendLogger.child("PlayEngagement");
 
 interface UsePlayEngagementTrackingOptions {
+    getSourceUrl?(): string | null;
     currentTrack: Track | null;
     currentIndex: number;
     localTrackPlaybackOccurrence: number;
@@ -79,6 +82,7 @@ function remotePlayIdentity(
 
 /** Connects runtime playback events to one final recommendation signal. */
 export function usePlayEngagementTracking({
+    getSourceUrl,
     currentTrack,
     currentIndex,
     localTrackPlaybackOccurrence,
@@ -163,6 +167,21 @@ export function usePlayEngagementTracking({
                 currentTrack.smartShuffle,
             );
             getTracker().start({
+                captureListen: () => {
+                    const target = trackAudioTarget(currentTrack);
+                    return captureAudioListen(
+                        target,
+                        getSourceUrl?.() ?? null,
+                        async (id, version) => {
+                            if (target)
+                                await api.attributeAudioListen(
+                                    target,
+                                    id,
+                                    version,
+                                );
+                        },
+                    );
+                },
                 key: occurrence.key,
                 play: {
                     ...toPlayTrackRef(currentTrack),
@@ -189,6 +208,7 @@ export function usePlayEngagementTracking({
         }
     }, [
         currentTrack,
+        getSourceUrl,
         getTracker,
         isCurrentEngineOccurrence,
         recordingKey,
@@ -201,6 +221,7 @@ export function usePlayEngagementTracking({
     useEffect(() => {
         const tracker = getTracker();
         tracker.transitionTo(observeCurrentOccurrence().key);
+        return clearAudioListen;
     }, [getTracker, observeCurrentOccurrence]);
 
     useEffect(() => {
@@ -208,6 +229,7 @@ export function usePlayEngagementTracking({
         const finalize = () => trackerRef.current?.transitionTo(null);
         const unregister = scopeRef.current?.registerFinalizer(finalize);
         return () => {
+            clearAudioListen();
             finalize();
             unregister?.();
             trackerRef.current = undefined;
