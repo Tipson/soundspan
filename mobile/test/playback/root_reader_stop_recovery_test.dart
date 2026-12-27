@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:soundspan/playback/playback_controller.dart';
 import 'package:soundspan/playback/playback_engine.dart';
@@ -26,7 +28,8 @@ void main() {
       authority: CollectionAuthority(),
       engine: engine,
       prepare: (_, _) async => PreparedAudio(
-        uri: Uri.file('D:/CodexData/temp/owned-synthetic-reader.wav'),
+        uri: File('${Directory.systemTemp.path}/owned-synthetic-reader.wav')
+            .uri,
         revoke: () async {
           released++;
         },

@@ -32,9 +32,11 @@ final class QueueCoordinator implements PlaybackController {
     required this.prepare,
     this.prepareTimeout = const Duration(seconds: 30),
     Duration Function()? elapsed,
+    @visibleForTesting Stopwatch Function()? createStartupClock,
     Random? random,
     @visibleForTesting void Function(String)? debugStartupLog,
   }) : _elapsed = elapsed ?? (Stopwatch()..start()).elapsedDuration,
+       _createStartupClock = createStartupClock ?? Stopwatch.new,
        _random = random ?? Random.secure(),
        _debugStartupLog = kDebugMode
            ? debugStartupLog ??
@@ -82,6 +84,7 @@ final class QueueCoordinator implements PlaybackController {
   );
   final Duration prepareTimeout;
   final Duration Function() _elapsed;
+  final Stopwatch Function() _createStartupClock;
   final Random _random;
   final void Function(String)? _debugStartupLog;
   PlaybackStartupTrace? _startup;
@@ -388,7 +391,7 @@ final class QueueCoordinator implements PlaybackController {
           _pendingManualReplacementIntent = replacementIntent;
         }
       }
-      replacementClock = Stopwatch()..start();
+      replacementClock = _createStartupClock()..start();
     }
     if (command is Enqueue &&
         !command.automaticRecommendation &&
@@ -1313,7 +1316,7 @@ final class QueueCoordinator implements PlaybackController {
     PreparedAudio? resource;
     var handedToQueue = false;
     var abandoned = false;
-    preparationClock ??= Stopwatch()..start();
+    preparationClock ??= _createStartupClock()..start();
     _startup = _debugStartupLog == null
         ? null
         : PlaybackStartupTrace(generation, preparationClock.elapsed);
@@ -1471,7 +1474,7 @@ final class QueueCoordinator implements PlaybackController {
     _cancelPlayStartWatchdog();
     final attempt = _playStartAttempt;
     final revision = _intentRevision;
-    final startClock = Stopwatch()..start();
+    final startClock = _createStartupClock()..start();
     final available = budget ?? prepareTimeout;
     final startBudget = available < const Duration(seconds: 10)
         ? available
