@@ -334,7 +334,14 @@ export function createMusicSourceResolver(options: Options) {
             const candidate = chooseClosestRecording(context.wanted, matches);
             if (!candidate) {
                 if (!context.speculative)
-                    usage.resolutionFinished(source.provider, "noMatch");
+                    usage.noMatch(
+                        source.provider,
+                        matches.length
+                            ? "ambiguous"
+                            : candidates.length
+                              ? "rejected"
+                              : "empty",
+                    );
                 return null;
             }
             const prepare =

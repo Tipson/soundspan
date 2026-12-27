@@ -63,9 +63,14 @@ export function matchesRecording(
     )
         return false;
     if (sameIsrc) return true;
+    if (!wanted.artists.length) return false;
+    const title = normalize(wanted.title);
+    // Only catalog-side, two-digit track labels before a letter. Preserve
+    // numeric titles, years, decimals and unseparated lowercase compounds.
+    const numbered = /^(?:0[1-9]|[1-9]\d)(?:-\s+|\.\s+|-(?=\p{Lu}))(?=\p{L})/u;
     if (
-        normalize(wanted.title) !== normalize(candidate.title) ||
-        !wanted.artists.length
+        title !== normalize(candidate.title) &&
+        title !== normalize(candidate.title.replace(numbered, ""))
     )
         return false;
     const wantedArtists = wanted.artists.map(normalize);
@@ -95,6 +100,7 @@ export function chooseClosestRecording(
     const artistKey = (artists: string[]) =>
         artists.map(normalize).sort().join("|");
     const wantedArtists = artistKey(wanted.artists);
+    const wantedTitle = normalize(wanted.title);
     const rank = (candidate: MusicSourceTrack) => [
         Number(
             Boolean(
@@ -103,14 +109,29 @@ export function chooseClosestRecording(
             ),
         ),
         Number(wantedArtists === artistKey(candidate.artists)),
+        Number(wantedTitle === normalize(candidate.title)),
         -Math.abs(Math.round(candidate.duration) - Math.round(wanted.duration)),
     ];
     const compare = (a: number[], b: number[]) =>
-        b[0] - a[0] || b[1] - a[1] || b[2] - a[2];
+        b[0] - a[0] || b[1] - a[1] || b[2] - a[2] || b[3] - a[3];
     const ranked = candidates
         .map((candidate) => ({ candidate, rank: rank(candidate) }))
         .sort((a, b) => compare(a.rank, b.rank));
-    return compare(ranked[0].rank, ranked[1].rank) < 0
-        ? ranked[0].candidate
-        : undefined;
+    const best = ranked[0];
+    let winner = best.candidate;
+    // All top-ranked results must agree, not just the first two. Never
+    // break a tie across different guests, identifiers or content versions.
+    for (const { candidate, rank } of ranked.slice(1)) {
+        if (compare(best.rank, rank) !== 0) break;
+        if (
+            candidate.provider !== winner.provider ||
+            normalize(candidate.title) !== normalize(winner.title) ||
+            artistKey(candidate.artists) !== artistKey(winner.artists) ||
+            candidate.contentVersion !== winner.contentVersion ||
+            candidate.isrc?.toUpperCase() !== winner.isrc?.toUpperCase()
+        )
+            return undefined;
+        if (candidate.id < winner.id) winner = candidate;
+    }
+    return winner;
 }

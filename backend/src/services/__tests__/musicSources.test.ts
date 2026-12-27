@@ -315,13 +315,135 @@ describe("server music sources", () => {
             expect.any(AbortSignal),
         );
     });
-    it("rejects ambiguous candidates instead of playing the first search result", async () => {
-        const source = adapter();
-        source.search = jest.fn(async () => [track, { ...track, id: "124" }]);
+    it("selects the same Money Rain duplicate regardless of VK ordering", async () => {
+        const source = adapter("vk");
+        const wanted = {
+            ...track,
+            provider: source.provider,
+            title: "Money Rain",
+            duration: 156,
+        };
+        const results = [
+            { ...wanted, id: "1_2", duration: 155 },
+            { ...wanted, id: "1_1", duration: 157 },
+            { ...wanted, id: "1_0", title: "Money Rain (Live)" },
+        ];
         const resolver = createMusicSourceResolver({
             connections: async () => [source],
         });
-        expect(await resolver.resolve("a", track, signal())).toBeNull();
+        for (const order of [results, [...results].reverse()]) {
+            source.search = async () => order;
+            await expect(
+                resolver.resolve("a", wanted, signal()),
+            ).resolves.toMatchObject({ provider: "vk" });
+            expect(source.open).toHaveBeenLastCalledWith(
+                "1_1",
+                { range: "bytes=0-0" },
+                expect.any(AbortSignal),
+            );
+        }
+    });
+    it.each(["15-", "01. "])(
+        "accepts only a numbered copy in tolerance: %s",
+        (prefix) => {
+            const wanted = {
+                ...track,
+                title: "Пошло Всё В Жопу, Сяду На Коня",
+                duration: 120,
+            };
+            const copy = {
+                ...wanted,
+                title: prefix + wanted.title,
+                duration: 119,
+            };
+            expect(matchesRecording(wanted, copy)).toBe(true);
+            expect(matchesRecording(wanted, { ...wanted, duration: 116 })).toBe(
+                false,
+            );
+            expect(
+                matchesRecording(wanted, { ...copy, contentVersion: "clean" }),
+            ).toBe(false);
+            expect(
+                matchesRecording(wanted, { ...copy, artists: ["Другой"] }),
+            ).toBe(false);
+        },
+    );
+    it.each(["2024-", "15 ", "00-", "01.", "1-"])(
+        "preserves non-track prefixes: %s",
+        (prefix) => {
+            expect(
+                matchesRecording(track, {
+                    ...track,
+                    title: prefix + track.title,
+                }),
+            ).toBe(false);
+        },
+    );
+    it("does not break a tie across different guest credits", async () => {
+        const source = adapter("vk");
+        source.search = async () =>
+            ["A", "B"].map((id) => ({
+                ...track,
+                provider: source.provider,
+                id,
+                artists: [`${track.artists[0]} & ${id}`],
+            }));
+        const resolver = createMusicSourceResolver({
+            connections: async () => [source],
+        });
+        expect(
+            await resolver.resolve(
+                "a",
+                { ...track, artistCredit: "primary" },
+                signal(),
+            ),
+        ).toBeNull();
+        expect(source.open).not.toHaveBeenCalled();
+    });
+    it("reports empty, rejected and conflicting results without opening them", async () => {
+        const source = adapter();
+        const wanted = {
+            ...track,
+            title: "Без даты",
+            duration: 195,
+            contentVersion: "unknown" as const,
+        };
+        const resolver = createMusicSourceResolver({
+            connections: async () => [source],
+        });
+        const cases: [string, MusicSourceTrack[]][] = [
+            ["empty", []],
+            [
+                "rejected",
+                [
+                    { ...wanted, duration: 210 },
+                    { ...wanted, id: "124", title: "Без даты (Remix)" },
+                ],
+            ],
+            [
+                "ambiguous",
+                [
+                    wanted,
+                    { ...wanted, id: "124" },
+                    { ...wanted, id: "125", contentVersion: "explicit" },
+                ],
+            ],
+            [
+                "ambiguous",
+                [
+                    { ...wanted, isrc: "A" },
+                    { ...wanted, id: "124", isrc: "B" },
+                ],
+            ],
+        ];
+        for (const [reason, results] of cases) {
+            source.search = async () => results;
+            expect(await resolver.resolve("a", wanted, signal())).toBeNull();
+            expect(resolver.health().usage.providers.yandex).toMatchObject({
+                lastNoMatch: reason,
+            });
+        }
+        expect(source.open).not.toHaveBeenCalled();
     });
     it("falls back after a challenge and prevents subsequent requests hammering that source", async () => {
         const failed = adapter();
