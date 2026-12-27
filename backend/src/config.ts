@@ -600,6 +600,13 @@ const envSchema = z
         LISTEN_TOGETHER_STATE_STORE_ENABLED: booleanEnvSchema,
         CATALOG_PERSISTENCE: z.string().optional(),
         CATALOG_RETENTION_DAYS: positiveIntegerEnvSchema,
+        // Diagnostic alerts stay disabled unless explicitly enabled with
+        // credentials; the sender additionally validates the token/chat-id
+        // shapes at runtime and fails closed to "disabled" when malformed.
+        TELEGRAM_ALERT_ENABLED: booleanEnvSchema,
+        TELEGRAM_ALERT_BOT_TOKEN: z.string().optional(),
+        TELEGRAM_ALERT_CHAT_ID: z.string().optional(),
+        MOBILE_DIAGNOSTICS_ENABLED: booleanEnvSchema,
     })
     .superRefine((env, context) => {
         const encryptionKey = resolveSettingsEncryptionKey(env);
@@ -734,6 +741,12 @@ export const config = {
     // DATABASE_URL and REDIS_URL are validated by envSchema above, so they're guaranteed to exist
     databaseUrl: databaseUrl!,
     redisUrl: process.env.REDIS_URL!,
+    diagnosticAlerts: {
+        enabled: parseEnvBool(process.env.TELEGRAM_ALERT_ENABLED, false),
+        botToken: process.env.TELEGRAM_ALERT_BOT_TOKEN ?? "",
+        chatId: process.env.TELEGRAM_ALERT_CHAT_ID ?? "",
+    },
+    mobileDiagnosticsEnabled: parseEnvBool(process.env.MOBILE_DIAGNOSTICS_ENABLED, false),
 
     // Optional text/audio embedding provider base URL. An empty value disables
     // provider-backed text search and audio embedding consumption.

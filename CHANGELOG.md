@@ -19,6 +19,14 @@
 
 - Preserve the selected song or artist on each radio queue occurrence and in playback snapshots. Starting another collection clears the prior station intent; replacing only the upcoming radio tail preserves the current playback position and pause state.
 
+## Mobile client error diagnostics
+
+- Collect mobile error diagnostics only after an explicit per-owner opt-in; the Android settings screen carries a ready toggle that defaults to off and states that only error codes and time are sent.
+- Buffer events offline in an owner-scoped store bounded by 20 queued events, a 24-hour event window and a 16 KiB byte quota, dropping expired rows and rejecting excess events. Re-validate every stored payload before send.
+- Submit through authenticated POST /api/client-diagnostics/mobile-error under an 8 KiB JSON body limit with allowlisted fields only, UTC timestamps within 30 days past and 10 minutes future, and per-principal dedupe on a UUID event id.
+- Send asynchronously with bounded exponential backoff honoring Retry-After, keep retryable events durable across restarts, drop permanently rejected events, and never carry exception text, stack traces, URLs or tokens.
+- Keep the pipeline disabled by default: the server acknowledges submissions with 202 while disabled, and delivery is verified with simulated transport checks rather than real external delivery.
+
 ## Unreleased
 
 - Rank matching catalog recordings, try Sefon for exact playable audio and reuse the winning source response for the first matching playback request.
