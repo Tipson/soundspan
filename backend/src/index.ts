@@ -61,6 +61,7 @@ import streamingRoutes from "./routes/streaming";
 import lyricsRoutes from "./routes/lyrics";
 import listenTogetherRoutes from "./routes/listenTogether";
 import subsonicRoutes from "./routes/subsonic";
+import { createMobileDiagnosticsRouter } from "./routes/clientDiagnostics";
 import internalCanonicalIdentityRoutes from "./routes/internalCanonicalIdentity";
 import {
     setupListenTogetherSocket,
@@ -102,6 +103,7 @@ import { logPlayRequestStage } from "./services/playbackTrace";
 import { createMetricsRouter } from "./metrics/endpoint";
 import { registerQueueMetrics } from "./metrics/queueMetrics";
 import { backfillFederationOutboundTokens } from "./services/federationCredentials";
+import { sendDiagnosticAlert } from "./services/diagnosticAlertSender";
 import { warnIfLegacyDiscoveryMode } from "./utils/legacyDiscoveryDeprecation";
 
 const app = express();
@@ -208,9 +210,35 @@ app.use(
         },
     }),
 );
-app.use(express.json({ limit: "1mb" })); // Increased from 100KB default to support large queue payloads
+// Register HTTP metrics and drain handling before the diagnostics mount so
+// they also cover its early parser rejections; each stays registered exactly
+// once and behaves identically for every other route (metrics timing now
+// includes body parsing, nothing else changes).
 initializePlayRequestTraceLogger(logPlayRequestStage);
 app.use(httpMetricsMiddleware);
+// When the process is draining, force connection close so clients reconnect to healthy pods quickly.
+app.use((req, res, next) => {
+    if (getRuntimeDrainState()) {
+        res.setHeader("Connection", "close");
+    }
+    next();
+});
+// Mobile diagnostics mounts its own strict 8192-byte JSON parser, so it must
+// precede the global 1mb parser (and therefore the body-normalize wrapper
+// below); helmet/CORS/compression/metrics/drain above still apply. The
+// general API limiter runs before the router's auth and event limiter, and
+// cross-replica dedupe/rate limiting lives in the shared diagnostic alert
+// sender rather than process memory.
+app.use(
+    "/api/client-diagnostics",
+    apiLimiter,
+    createMobileDiagnosticsRouter({
+        requireAuth,
+        enabled: config.mobileDiagnosticsEnabled,
+        sendDiagnosticAlert,
+    }),
+);
+app.use(express.json({ limit: "1mb" })); // Increased from 100KB default to support large queue payloads
 app.use(
     createMetricsRouter({
         registry: metricsRegistry,
@@ -226,14 +254,6 @@ app.use(
 app.use((req, res, next) => {
     if (req.body === undefined) {
         req.body = {};
-    }
-    next();
-});
-
-// When the process is draining, force connection close so clients reconnect to healthy pods quickly.
-app.use((req, res, next) => {
-    if (getRuntimeDrainState()) {
-        res.setHeader("Connection", "close");
     }
     next();
 });

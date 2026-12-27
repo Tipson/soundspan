@@ -1067,6 +1067,10 @@ class _OwnerShellState extends State<OwnerShell>
                     _launch(const AppDestination(AppRouteKind.shares)),
                 onInbox: () =>
                     _launch(const AppDestination(AppRouteKind.inbox)),
+                diagnosticsOptIn: s.diagnosticsOptInNotifier,
+                onDiagnosticsOptInChanged: (enabled) {
+                  unawaited(s.setDiagnosticsOptIn(enabled));
+                },
               ),
             ),
           };
