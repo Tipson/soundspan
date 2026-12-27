@@ -2,7 +2,7 @@
 # the target Forgejo/runner before activation. The runner must provide Node 24,
 # Git and Bash in a disposable workspace with no host mounts or live credentials.
 # Block application-provider and production egress at the runner boundary; use
-# only approved checkout and dependency sources. No live services are needed.
+# only approved checkout and dependency sources. PostgreSQL is job-local and disposable.
 name: Soundspan verification pilot
 
 "on":
@@ -233,7 +233,133 @@ jobs:
         if: ${{ !cancelled() && steps.prisma.outcome == 'success' }}
         working-directory: backend
         shell: bash
-        run: NODE_ENV=test npm run test:coverage -- --maxWorkers=2 >/dev/null 2>&1
+        env:
+          NODE_ENV: test
+        run: |
+          set -euo pipefail
+          # Reject symlinks, external mounts and unexpected hardlinks before ownership changes.
+          root=$(realpath -e -- "$GITHUB_WORKSPACE")
+          [[ "$root" == "$GITHUB_WORKSPACE" && "$(pwd -P)" == "$root/backend" ]]
+          for component in backend packages packages/media-metadata-contract; do
+            [[ -d "$root/$component" && ! -L "$root/$component" ]]
+            [[ "$(realpath -e -- "$root/$component")" == "$root/$component" ]]
+            ! mountpoint -q -- "$root/$component"
+          done
+          for target in backend/coverage packages/media-metadata-contract/dist; do
+            path="$root/$target"
+            [[ ! -L "$path" ]]
+            if [[ ! -e "$path" ]]; then mkdir -- "$path"; fi
+            [[ -d "$path" && "$(realpath -e -- "$path")" == "$path" ]]
+            bad=$(find -P "$path" -xdev \( -type l -o -type f -links +1 \) -print -quit)
+            [[ -z "$bad" ]]
+            bad=$(find -P "$path" -type d -exec mountpoint -q -- {} \; -print -quit)
+            [[ -z "$bad" ]]
+            if [[ $(id -u) == 0 ]]; then chown -R -h node:node -- "$path"; fi
+          done
+          export HOME=/tmp npm_config_cache=/tmp/soundspan-ci-npm-cache npm_config_logs_max=0 TMPDIR=/tmp
+          if [[ $(id -u) == 0 ]]; then
+            as_test=(runuser -u node --)
+          else
+            as_test=()
+          fi
+
+          # Ephemeral loopback-only PostgreSQL 15 inside this disposable job container.
+          pg_tmp=$(mktemp -d "${TMPDIR}/ss-pg-loopback.XXXXXX")
+          chmod 0755 "$pg_tmp"
+          pg_started=0
+          cleanup_pg() {
+            if [[ "$pg_started" == 1 && -n "${pg_bin:-}" && -d "$pg_tmp/data" ]]; then
+              "${as_test[@]}" env LD_LIBRARY_PATH="$pg_ld" PATH="$pg_bin:$PATH" \
+                pg_ctl -D "$pg_tmp/data" stop -m fast >/dev/null 2>&1 || true
+            fi
+            if [[ "$pg_tmp" =~ ^/tmp/ss-pg-loopback\.[^/]+$ && ! -L "$pg_tmp" ]]; then rm -rf -- "$pg_tmp"; fi
+          }
+          trap cleanup_pg EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          mkdir -p "$pg_tmp/lists/partial" "$pg_tmp/cache/partial" "$pg_tmp/root" "$pg_tmp/data" "$pg_tmp/sock"
+          cat > "$pg_tmp/sources.list" <<'SRC'
+          deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian bookworm main
+          deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian-security bookworm-security main
+          SRC
+          sed -i 's/^          //' "$pg_tmp/sources.list"
+          node -e 'const fs=require("fs"),tls=require("tls"); fs.writeFileSync(process.argv[1], tls.rootCertificates.join("\n"));' "$pg_tmp/ca.pem"
+          apt_opts=(
+            -o Dir::Etc::sourcelist="$pg_tmp/sources.list"
+            -o Dir::Etc::sourceparts="-"
+            -o Dir::State::lists="$pg_tmp/lists"
+            -o Dir::Cache::archives="$pg_tmp/cache"
+            -o Acquire::https::CaInfo="$pg_tmp/ca.pem"
+            -o Acquire::https::Verify-Peer="true"
+            -o Acquire::https::Verify-Host="true"
+            -o Acquire::http::AllowRedirect="false"
+            -o Acquire::https::AllowRedirect="false"
+            -o Acquire::Retries="2"
+            -o Acquire::http::Timeout="20"
+            -o Acquire::https::Timeout="20"
+            -o APT::Update::Error-Mode="any"
+            -o APT::Get::AllowUnauthenticated="false"
+          )
+          if ! apt-get "${apt_opts[@]}" update -qq >/dev/null 2>&1 || \
+             ! apt-get "${apt_opts[@]}" install -y --download-only --no-install-recommends postgresql-15 >/dev/null 2>&1; then
+            printf 'Backend coverage failed (loopback postgres apt download)\n' >&2
+            exit 1
+          fi
+          for deb in "$pg_tmp"/cache/*.deb; do
+            dpkg-deb -x "$deb" "$pg_tmp/root"
+          done
+          pg_bin="$pg_tmp/root/usr/lib/postgresql/15/bin"
+          pg_share="$pg_tmp/root/usr/share/postgresql/15"
+          pg_ld="$pg_tmp/root/usr/lib/x86_64-linux-gnu:$pg_tmp/root/lib/x86_64-linux-gnu:$pg_tmp/root/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          touch "$pg_tmp/pg.log"
+          if [[ $(id -u) == 0 ]]; then
+            chown -R node:node -- "$pg_tmp/data" "$pg_tmp/sock" "$pg_tmp/pg.log"
+          fi
+          "${as_test[@]}" env LD_LIBRARY_PATH="$pg_ld" PATH="$pg_bin:$PATH" \
+            initdb -D "$pg_tmp/data" -L "$pg_share" -U fixture --auth=trust --encoding=UTF8 --no-sync >/dev/null 2>&1 || {
+              printf 'Backend coverage failed (loopback postgres initdb)\n' >&2
+              exit 1
+            }
+          "${as_test[@]}" env LD_LIBRARY_PATH="$pg_ld" PATH="$pg_bin:$PATH" \
+            pg_ctl -D "$pg_tmp/data" -l "$pg_tmp/pg.log" -o "-h 127.0.0.1 -p 5432 -k $pg_tmp/sock" -w -t 25 start >/dev/null 2>&1 || {
+              printf 'Backend coverage failed (loopback postgres start)\n' >&2
+              exit 1
+            }
+          pg_started=1
+          pg_ready=0
+          for _ in $(seq 1 30); do
+            if "${as_test[@]}" env LD_LIBRARY_PATH="$pg_ld" PATH="$pg_bin:$PATH" \
+               pg_isready -h 127.0.0.1 -p 5432 -U fixture -d postgres >/dev/null 2>&1; then
+              pg_ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [[ "$pg_ready" != 1 ]]; then
+            printf 'Backend coverage failed (loopback postgres readiness timeout)\n' >&2
+            exit 1
+          fi
+          "${as_test[@]}" env LD_LIBRARY_PATH="$pg_ld" PATH="$pg_bin:$PATH" \
+            createdb -h 127.0.0.1 -p 5432 -U fixture soundspan_ci >/dev/null 2>&1 || {
+              printf 'Backend coverage failed (loopback postgres createdb)\n' >&2
+              exit 1
+            }
+          printf 'Backend coverage: loopback postgresql-15 ready\n'
+
+          DATABASE_URL="postgresql://fixture:fixture@127.0.0.1:5432/soundspan_ci" \
+          "${as_test[@]}" bash -c '
+            [[ $(id -u) != 0 ]] || exit 1
+            # A mode-0500 directory must actually deny this user writes.
+            probe=$(mktemp -d) || exit 1
+            chmod 500 "$probe" || exit 1
+            if touch "$probe/check" 2>/dev/null; then
+              chmod 700 "$probe"; rm -rf -- "$probe"; exit 1
+            fi
+            chmod 700 "$probe"; rmdir -- "$probe"
+            printf "Backend coverage: nonroot permission probe passed\n"
+            exec npm run test:coverage -- --maxWorkers=2
+          ' >/dev/null 2>&1 || { printf 'Backend coverage failed (nonroot, permission probe or Jest)\n' >&2; exit 1; }
+          printf 'Backend coverage: nonroot permission probe and Jest passed\n'
       - name: Report coverage totals and apply the gate
         if: ${{ !cancelled() && (steps.coverage.outcome == 'success' || steps.coverage.outcome == 'failure') }}
         shell: bash
@@ -274,8 +400,17 @@ jobs:
         shell: bash
         # Match package.json's unit suite, with an explicit runner limit.
         run: |
-          npm run pretest:unit >/dev/null 2>&1
-          node --test --test-concurrency=2 --import tsx 'tests/unit/**/*.test.ts' >/dev/null 2>&1
+          if ! npm run pretest:unit >/dev/null 2>&1; then
+            printf 'Frontend unit: compile failed\n' >&2
+            exit 1
+          fi
+          printf 'Frontend unit: compile passed; running node tests\n'
+          if node --test --test-concurrency=2 --import tsx 'tests/unit/**/*.test.ts' >/dev/null 2>&1; then
+            printf 'Frontend unit: node runner passed\n'
+          else
+            printf 'Frontend unit: node runner failed\n' >&2
+            exit 1
+          fi
       - name: Lint frontend
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         working-directory: frontend
