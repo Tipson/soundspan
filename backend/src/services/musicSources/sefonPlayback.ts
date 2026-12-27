@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { Readable } from "node:stream";
 import { normalizeForFuzzyMatch } from "../../utils/artistNormalization";
 import { parseRangeHeader } from "../../utils/rangeParser";
+import { matchesRecordingText } from "../../utils/recordingTransliteration";
 import { fitsTrackAudioDuration } from "../trackAudioDuration";
 import type {
     MusicSourceStream,
@@ -45,12 +46,18 @@ export function createSefonPlayback() {
                 signal,
             );
             signal.throwIfAborted();
+            const titleKey = normalizeForFuzzyMatch(wanted.title);
+            const artistKey = normalizeForFuzzyMatch(artist);
             const exact = candidates.filter(
                 (entry) =>
-                    normalizeForFuzzyMatch(entry.title) ===
-                        normalizeForFuzzyMatch(wanted.title) &&
-                    normalizeForFuzzyMatch(entry.artist) ===
-                        normalizeForFuzzyMatch(artist) &&
+                    matchesRecordingText(
+                        normalizeForFuzzyMatch(entry.title),
+                        titleKey,
+                    ) &&
+                    matchesRecordingText(
+                        normalizeForFuzzyMatch(entry.artist),
+                        artistKey,
+                    ) &&
                     entry.duration !== null &&
                     fitsTrackAudioDuration(wanted.duration, entry.duration),
             );

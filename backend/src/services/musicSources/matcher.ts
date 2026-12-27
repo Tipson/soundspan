@@ -1,3 +1,4 @@
+import { matchesRecordingText } from "../../utils/recordingTransliteration";
 import type { MusicSourceTrack, RecordingRequest } from "./types";
 
 const versions =
@@ -13,6 +14,25 @@ const markers = (title: string) =>
         .map((m) => normalize(m[0]))
         .sort()
         .join("|");
+
+function matchesArtistCredits(wanted: string[], candidates: string[]): boolean {
+    if (wanted.length !== candidates.length) return false;
+    const remaining = [...candidates];
+    const untranslated = wanted.filter((artist) => {
+        const index = remaining.indexOf(artist);
+        if (index < 0) return true;
+        remaining.splice(index, 1);
+        return false;
+    });
+    return untranslated.every((artist) => {
+        const index = remaining.findIndex((credit) =>
+            matchesRecordingText(artist, credit),
+        );
+        if (index < 0) return false;
+        remaining.splice(index, 1);
+        return true;
+    });
+}
 
 /** Fail closed for mismatched versions, missing duration, unknown explicitness or previews. */
 export function matchesRecording(
@@ -69,17 +89,16 @@ export function matchesRecording(
     // numeric titles, years, decimals and unseparated lowercase compounds.
     const numbered = /^(?:0[1-9]|[1-9]\d)(?:-\s+|\.\s+|-(?=\p{Lu}))(?=\p{L})/u;
     if (
-        title !== normalize(candidate.title) &&
-        title !== normalize(candidate.title.replace(numbered, ""))
+        !matchesRecordingText(title, normalize(candidate.title)) &&
+        !matchesRecordingText(
+            title,
+            normalize(candidate.title.replace(numbered, "")),
+        )
     )
         return false;
     const wantedArtists = wanted.artists.map(normalize);
     const candidateArtists = candidate.artists.map(normalize);
-    if (
-        [...wantedArtists].sort().join("|") ===
-        [...candidateArtists].sort().join("|")
-    )
-        return true;
+    if (matchesArtistCredits(wantedArtists, candidateArtists)) return true;
     if (wanted.artistCredit !== "primary" || wantedArtists.length !== 1)
         return false;
     const credit = candidate.artists[0];
@@ -87,7 +106,9 @@ export function matchesRecording(
         candidate.provider === "vk"
             ? credit?.split(/,\s+|\s+&\s+/u, 1)[0]
             : credit;
-    return Boolean(lead && wantedArtists[0] === normalize(lead));
+    return Boolean(
+        lead && matchesRecordingText(wantedArtists[0], normalize(lead)),
+    );
 }
 
 /** Rank eligible candidates by recording identifier, full artist credit and duration. */

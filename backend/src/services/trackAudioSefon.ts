@@ -3,6 +3,7 @@ import { Agent, get } from "node:https";
 import { z } from "zod";
 import { config } from "../config";
 import { normalizeForFuzzyMatch } from "../utils/artistNormalization";
+import { matchesRecordingText } from "../utils/recordingTransliteration";
 import { retainOutboundLookupGuard } from "./outboundUrlSafety";
 import {
     MAX_TRACK_AUDIO_DRAFT_BYTES,
@@ -200,11 +201,14 @@ function readSearchCandidates(
         .flatMap((candidate) => {
             const artist = normalizeForFuzzyMatch(candidate.artist);
             const title = normalizeForFuzzyMatch(candidate.title);
+            const matchesArtist = matchesRecordingText(artist, expectedArtist);
+            const matchesTitle = matchesRecordingText(title, expectedTitle);
             if (
-                !`|${performerCredits(artist)}|`.includes(
-                    `|${expectedCredits}|`,
-                ) ||
-                (title !== expectedTitle &&
+                (!matchesArtist &&
+                    !`|${performerCredits(artist)}|`.includes(
+                        `|${expectedCredits}|`,
+                    )) ||
+                (!matchesTitle &&
                     !editionOf(title, expectedTitle) &&
                     !editionOf(expectedTitle, title))
             ) {
@@ -213,7 +217,7 @@ function readSearchCandidates(
             return [
                 {
                     candidate,
-                    exact: artist === expectedArtist && title === expectedTitle,
+                    exact: matchesArtist && matchesTitle,
                     distance:
                         candidate.duration === null
                             ? Number.MAX_SAFE_INTEGER

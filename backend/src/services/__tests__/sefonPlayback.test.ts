@@ -103,3 +103,27 @@ it("rejects equally ranked Sefon versions and invalid audio", async () => {
     parse.mockRejectedValue(new Error("not audio"));
     await expect(sefon.resolve("a", recording, signal)).resolves.toBeNull();
 });
+
+it("resolves cross-script metadata but skips a remix, wrong artist and wrong duration", async () => {
+    const copy = { ...result, title: "Ламбада", artist: "Агата Кристи" };
+    search.mockResolvedValue([
+        { ...copy, url: "remix", title: "Ламбада (Ремикс)" },
+        { ...copy, url: "wrong-artist", artist: "Другая группа" },
+        { ...copy, url: "wrong-duration", duration: 200 },
+        copy,
+    ]);
+    load.mockResolvedValue(Buffer.from("123456"));
+    parse.mockResolvedValue({
+        format: { container: "MPEG", codec: "MPEG 1 Layer 3", duration: 152 },
+    } as never);
+    const sefon = createSefonPlayback();
+    await expect(
+        sefon.resolve(
+            "a",
+            { ...recording, title: "Lambada", artists: ["Agata Kristi"] },
+            signal,
+        ),
+    ).resolves.toMatchObject({ provider: "sefon" });
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(load).toHaveBeenCalledWith(copy.url, search.mock.calls[0][1]);
+});

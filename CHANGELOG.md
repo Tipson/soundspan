@@ -5,6 +5,7 @@
 - Resolve equivalent Yandex and VK duplicates by stable track ID and accept two-digit catalog track labels without widening duration or version checks. Provider diagnostics distinguish empty, rejected and ambiguous results.
 - Race approved replacements with catalog discovery and YouTube startup. On retryable upstream failures, allow verified recovery and catalog playback to finish independently; keep the winning representation for range requests.
 - Limit Sefon playback discovery to four seconds and two concurrent attempts. Separate speculative YouTube challenge backoff from listener playback while preserving provider-wide minimum request spacing.
+- Match Russian Cyrillic and Latin-transliterated recording titles and artist names for Yandex, VK and Sefon fallback without relaxing duration or version checks.
 ## Playback diagnostics
 
 - Include available YouTube Music recording details, primary HTTP or network failure, alternate lookup outcome, timing and a short session fingerprint in terminal server diagnostics. Telegram documents carry a plain-text summary derived from the same filtered fields.

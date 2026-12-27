@@ -169,6 +169,33 @@ test("filters unrelated titles and artists even when durations match", async () 
     ).resolves.toEqual([]);
 });
 
+test("keeps cross-script Sefon results and filters unrelated tracks", async () => {
+    upstream(
+        200,
+        "text/html",
+        searchPage(
+            [
+                searchRow(12, "Ламбада", { artist: "Агата Кристи" }),
+                searchRow(13, "Ламбада", { artist: "Другая группа" }),
+                searchRow(14, "Другой трек", { artist: "Агата Кристи" }),
+            ].join(""),
+        ),
+    );
+    await expect(
+        searchSefonTrackAudioCandidates(
+            { title: "Lambada", artist: "Agata Kristi", duration: 230 },
+            signal,
+        ),
+    ).resolves.toEqual([
+        {
+            url: "https://sefon.pro/mp3/12-recording/",
+            title: "Ламбада",
+            artist: "Агата Кристи",
+            duration: 230,
+        },
+    ]);
+});
+
 test("caps the number of Sefon candidates returned to the editor", async () => {
     upstream(
         200,

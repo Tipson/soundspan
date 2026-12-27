@@ -43,6 +43,82 @@ describe("server music sources", () => {
             true,
         );
     });
+    const lambada = {
+        ...track,
+        title: "Lambada",
+        artists: ["N1NT3ND0"],
+        duration: 206,
+        contentVersion: "unknown" as const,
+    };
+    it.each([
+        ["Lambada", "Ламбада"],
+        ["Ламбада", "Lambada"],
+    ])("matches %s to %s without an ISRC", (title, otherTitle) => {
+        expect(
+            matchesRecording(
+                { ...lambada, title },
+                { ...lambada, title: otherTitle },
+            ),
+        ).toBe(true);
+    });
+    it("matches cross-script artist credits, including a VK primary artist", () => {
+        const wanted = { ...lambada, artists: ["Agata Kristi"] };
+        const copy = {
+            ...lambada,
+            title: "Ламбада",
+            artists: ["Агата Кристи"],
+        };
+        expect(matchesRecording(wanted, copy)).toBe(true);
+        expect(matchesRecording(copy, wanted)).toBe(true);
+        expect(
+            matchesRecording(
+                { ...wanted, artistCredit: "primary" },
+                { ...copy, provider: "vk", artists: ["Агата Кристи, Гость"] },
+            ),
+        ).toBe(true);
+    });
+    it.each<Partial<MusicSourceTrack>>([
+        { title: "Ламбада (Live)" },
+        { title: "Ламбада (Ремикс)" },
+        { title: "Ламбада (Без цензуры)" },
+        { contentVersion: "clean" },
+        { duration: 223 },
+        { artists: ["Другой"] },
+        { artists: ["N1NT3NDO"] },
+    ])(
+        "rejects a cross-script candidate with mismatched metadata: %j",
+        (overrides) => {
+            expect(
+                matchesRecording(lambada, {
+                    ...lambada,
+                    title: "Ламбада",
+                    ...overrides,
+                }),
+            ).toBe(false);
+        },
+    );
+    it("does not collapse two different Cyrillic titles to the same Latin spelling", () => {
+        expect(
+            matchesRecording(
+                { ...lambada, title: "Брат" },
+                { ...lambada, title: "Брать" },
+            ),
+        ).toBe(false);
+    });
+    it("matches reordered full credits without ignoring or reusing an artist", () => {
+        const wanted = { ...lambada, artists: ["Агата Кристи", "Гость"] };
+        const copy = { ...lambada, artists: ["Гость", "Agata Kristi"] };
+        expect(matchesRecording(wanted, copy)).toBe(true);
+        expect(
+            matchesRecording(wanted, { ...copy, artists: ["Agata Kristi"] }),
+        ).toBe(false);
+        expect(
+            matchesRecording(wanted, {
+                ...copy,
+                artists: ["Agata Kristi", "Agata Kristi"],
+            }),
+        ).toBe(false);
+    });
     it.each([
         { provider: "yandex" as const, artists: ["Папин Олимпос", "Гость"] },
         { provider: "vk" as const, artists: ["Папин Олимпос, Гость"] },
