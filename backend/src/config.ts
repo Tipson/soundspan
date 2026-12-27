@@ -746,7 +746,10 @@ export const config = {
         botToken: process.env.TELEGRAM_ALERT_BOT_TOKEN ?? "",
         chatId: process.env.TELEGRAM_ALERT_CHAT_ID ?? "",
     },
-    mobileDiagnosticsEnabled: parseEnvBool(process.env.MOBILE_DIAGNOSTICS_ENABLED, false),
+    mobileDiagnosticsEnabled: parseEnvBool(
+        process.env.MOBILE_DIAGNOSTICS_ENABLED,
+        false,
+    ),
 
     // Optional text/audio embedding provider base URL. An empty value disables
     // provider-backed text search and audio embedding consumption.

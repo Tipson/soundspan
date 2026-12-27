@@ -349,9 +349,9 @@ describe("diagnostic alert sender (injected dependencies only)", () => {
             { principalKey: 7, dedupeKey: "x" },
             { principalKey: "x", dedupeKey: 7 },
         ]) {
-            await expect(
-                send(event, bad as typeof scope),
-            ).resolves.toBe("retryable");
+            await expect(send(event, bad as typeof scope)).resolves.toBe(
+                "retryable",
+            );
         }
         expect(reserve).not.toHaveBeenCalled();
         expect(transport).not.toHaveBeenCalled();
@@ -534,16 +534,16 @@ describe("sendDiagnosticAlert production adapter (mocked store and transport)", 
         expect(reserveCall[3]).toMatch(
             /^diag:\{alert\}:dedupe:[a-f0-9]{64}:[a-f0-9]{64}$/,
         );
-        expect(reserveCall[4]).toMatch(
-            /^diag:\{alert\}:rate:[a-f0-9]{64}$/,
-        );
+        expect(reserveCall[4]).toMatch(/^diag:\{alert\}:rate:[a-f0-9]{64}$/);
         expect(reserveCall[5]).toBe("diag:{alert}:rate:global");
         // All keys share the {alert} hash tag: single-slot on clustered
         // Redis, plain literal names on standalone.
         for (const key of reserveCall.slice(3, 6)) {
             expect(key).toContain("{alert}");
         }
-        expect(reserveCall.join(" ")).not.toMatch(/user-private|session-private/);
+        expect(reserveCall.join(" ")).not.toMatch(
+            /user-private|session-private/,
+        );
 
         const attemptId = reserveCall[6];
         expect(attemptId).toMatch(
@@ -605,11 +605,17 @@ describe("sendDiagnosticAlert production adapter (mocked store and transport)", 
         expect(reserveScript).toContain("'confirmed'");
     });
 
-    it.each([[1, "duplicate"], [2, "rate_limited"], [3, "retryable"]] as const)(
+    it.each([
+        [1, "duplicate"],
+        [2, "rate_limited"],
+        [3, "retryable"],
+    ] as const)(
         "maps reserve result %i to %s without any transport call",
         async (result, outcome) => {
             mockRedis.sendCommand.mockResolvedValueOnce(result);
-            await expect(sendDiagnosticAlert(event, scope)).resolves.toBe(outcome);
+            await expect(sendDiagnosticAlert(event, scope)).resolves.toBe(
+                outcome,
+            );
             expect(mockRedis.sendCommand).toHaveBeenCalledTimes(1);
             expect(fetchMock).not.toHaveBeenCalled();
         },
@@ -617,20 +623,26 @@ describe("sendDiagnosticAlert production adapter (mocked store and transport)", 
 
     it("maps an unexpected reserve result to retryable without transport", async () => {
         mockRedis.sendCommand.mockResolvedValueOnce("bogus");
-        await expect(sendDiagnosticAlert(event, scope)).resolves.toBe("retryable");
+        await expect(sendDiagnosticAlert(event, scope)).resolves.toBe(
+            "retryable",
+        );
         expect(fetchMock).not.toHaveBeenCalled();
     });
 
     it("fails closed when Redis is not ready", async () => {
         mockRedis.isReady = false;
-        await expect(sendDiagnosticAlert(event, scope)).resolves.toBe("retryable");
+        await expect(sendDiagnosticAlert(event, scope)).resolves.toBe(
+            "retryable",
+        );
         expect(mockRedis.sendCommand).not.toHaveBeenCalled();
         expect(fetchMock).not.toHaveBeenCalled();
     });
 
     it("fails closed when the store command rejects", async () => {
         mockRedis.sendCommand.mockRejectedValueOnce(new Error("private"));
-        await expect(sendDiagnosticAlert(event, scope)).resolves.toBe("retryable");
+        await expect(sendDiagnosticAlert(event, scope)).resolves.toBe(
+            "retryable",
+        );
         expect(fetchMock).not.toHaveBeenCalled();
     });
 
@@ -665,7 +677,9 @@ describe("sendDiagnosticAlert production adapter (mocked store and transport)", 
     it("releases the pending mark only on a definitive non-ok response", async () => {
         reserveThen(0);
         fetchMock.mockResolvedValueOnce({ ok: false });
-        await expect(sendDiagnosticAlert(event, scope)).resolves.toBe("retryable");
+        await expect(sendDiagnosticAlert(event, scope)).resolves.toBe(
+            "retryable",
+        );
         expect(mockRedis.sendCommand).toHaveBeenCalledTimes(2);
         const releaseCall = mockRedis.sendCommand.mock.calls[1][0] as string[];
         expect(releaseCall[2]).toBe("1");
@@ -681,20 +695,17 @@ describe("sendDiagnosticAlert production adapter (mocked store and transport)", 
                 return controller.signal;
             });
         mockRedis.sendCommand.mockResolvedValueOnce(0);
-        fetchMock.mockImplementationOnce((_url: string, init: RequestInit) =>
-            new Promise((_resolve, reject) => {
-                init.signal!.addEventListener("abort", () =>
-                    reject(new Error("timeout")),
-                );
-            }),
+        fetchMock.mockImplementationOnce(
+            (_url: string, init: RequestInit) =>
+                new Promise((_resolve, reject) => {
+                    init.signal!.addEventListener("abort", () =>
+                        reject(new Error("timeout")),
+                    );
+                }),
         );
         try {
             const pending = sendDiagnosticAlert(event, scope);
-            for (
-                let i = 0;
-                i < 10 && !fetchMock.mock.calls.length;
-                i++
-            ) {
+            for (let i = 0; i < 10 && !fetchMock.mock.calls.length; i++) {
                 await Promise.resolve();
             }
             expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -712,17 +723,23 @@ describe("sendDiagnosticAlert production adapter (mocked store and transport)", 
     it("keeps the bounded pending mark when fetch rejects (uncertain outcome)", async () => {
         mockRedis.sendCommand.mockResolvedValueOnce(0); // reserve
         fetchMock.mockRejectedValueOnce(new Error("private"));
-        await expect(sendDiagnosticAlert(event, scope)).resolves.toBe("retryable");
+        await expect(sendDiagnosticAlert(event, scope)).resolves.toBe(
+            "retryable",
+        );
         // No reconciliation may run: the send may still land.
         expect(mockRedis.sendCommand).toHaveBeenCalledTimes(1);
     });
 
     it("stays disabled without touching store or transport when not configured", async () => {
         mockDiagnosticAlerts.enabled = false;
-        await expect(sendDiagnosticAlert(event, scope)).resolves.toBe("disabled");
+        await expect(sendDiagnosticAlert(event, scope)).resolves.toBe(
+            "disabled",
+        );
         mockDiagnosticAlerts.enabled = true;
         mockDiagnosticAlerts.botToken = "not-a-token";
-        await expect(sendDiagnosticAlert(event, scope)).resolves.toBe("disabled");
+        await expect(sendDiagnosticAlert(event, scope)).resolves.toBe(
+            "disabled",
+        );
         expect(mockRedis.sendCommand).not.toHaveBeenCalled();
         expect(fetchMock).not.toHaveBeenCalled();
     });

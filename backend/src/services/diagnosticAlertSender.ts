@@ -58,14 +58,8 @@ type Dependencies = {
         attemptId: string,
     ) => Promise<Reservation>;
     transport: (document: string) => Promise<boolean>;
-    confirm: (
-        scope: DiagnosticAlertScope,
-        attemptId: string,
-    ) => Promise<void>;
-    release: (
-        scope: DiagnosticAlertScope,
-        attemptId: string,
-    ) => Promise<void>;
+    confirm: (scope: DiagnosticAlertScope, attemptId: string) => Promise<void>;
+    release: (scope: DiagnosticAlertScope, attemptId: string) => Promise<void>;
 };
 
 const codes: Record<AlertKind, AlertCode> = {
@@ -103,9 +97,7 @@ function isLeapYear(year: number): boolean {
 
 function daysInMonth(year: number, month: number): number {
     if (month === 2) return isLeapYear(year) ? 29 : 28;
-    return month === 4 || month === 6 || month === 9 || month === 11
-        ? 30
-        : 31;
+    return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
 }
 
 /**
@@ -121,12 +113,7 @@ function canonicalOccurredAt(value: string): string | null {
     const year = Number(match[1]);
     const month = Number(match[2]);
     const day = Number(match[3]);
-    if (
-        month < 1 ||
-        month > 12 ||
-        day < 1 ||
-        day > daysInMonth(year, month)
-    ) {
+    if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) {
         return null;
     }
     if (

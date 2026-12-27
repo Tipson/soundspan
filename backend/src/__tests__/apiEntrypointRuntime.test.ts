@@ -334,10 +334,16 @@ describe("api entrypoint runtime behavior", () => {
             ensureFederationIdentity,
         }));
         const mobileDiagnosticsRouter = "mobile-diagnostics-router";
-        const createMobileDiagnosticsRouter = jest.fn(() => mobileDiagnosticsRouter);
+        const createMobileDiagnosticsRouter = jest.fn(
+            () => mobileDiagnosticsRouter,
+        );
         const sendDiagnosticAlert = jest.fn();
-        jest.doMock("../routes/clientDiagnostics", () => ({ createMobileDiagnosticsRouter }));
-        jest.doMock("../services/diagnosticAlertSender", () => ({ sendDiagnosticAlert }));
+        jest.doMock("../routes/clientDiagnostics", () => ({
+            createMobileDiagnosticsRouter,
+        }));
+        jest.doMock("../services/diagnosticAlertSender", () => ({
+            sendDiagnosticAlert,
+        }));
         jest.doMock("../middleware/errorHandler", () => ({ errorHandler }));
         jest.doMock("../middleware/auth", () => ({
             requireAuth,
@@ -794,7 +800,10 @@ describe("api entrypoint runtime behavior", () => {
         // its expected limiter fails this test. Router-level auth for the
         // routers themselves is asserted by their per-router authz tests.
         const expectedMounts: Record<string, unknown[]> = {
-            "/api/client-diagnostics": ["api-limiter", mocks.mobileDiagnosticsRouter],
+            "/api/client-diagnostics": [
+                "api-limiter",
+                mocks.mobileDiagnosticsRouter,
+            ],
             "/api/internal/canonical-identity": [
                 "internal-canonical-identity-limiter",
                 route("../routes/internalCanonicalIdentity"),
@@ -936,7 +945,9 @@ describe("api entrypoint runtime behavior", () => {
             enabled: false,
             sendDiagnosticAlert: mocks.sendDiagnosticAlert,
         });
-        const registration = mocks.app.use.mock.calls.map((args: unknown[]) => args[0]);
+        const registration = mocks.app.use.mock.calls.map(
+            (args: unknown[]) => args[0],
+        );
         expect(registration).toContain("json-middleware");
         expect(registration.indexOf("/api/client-diagnostics")).toBeLessThan(
             registration.indexOf("json-middleware"),
