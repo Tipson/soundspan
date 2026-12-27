@@ -30,6 +30,28 @@ const search = jest.mocked(searchSefonTrackAudioCandidates);
 const load = jest.mocked(loadSefonDraftMp3);
 const parse = jest.mocked(parseBuffer);
 
+it("bounds simultaneous Sefon searches and stops waiting for stalled providers", async () => {
+    jest.useFakeTimers();
+    try {
+        const sefon = createSefonPlayback();
+        search.mockImplementation(() => new Promise(() => {}));
+        const attempts = Array.from({ length: 3 }, () =>
+            sefon.resolve("a", recording, signal),
+        );
+        await jest.advanceTimersByTimeAsync(0);
+        expect(search).toHaveBeenCalledTimes(2);
+        await jest.advanceTimersByTimeAsync(4000);
+        expect(search.mock.calls[0][1]?.aborted).toBe(true);
+        await expect(Promise.all(attempts)).resolves.toEqual([
+            null,
+            null,
+            null,
+        ]);
+    } finally {
+        jest.useRealTimers();
+    }
+});
+
 it("uses the nearest exact Sefon entry and serves a private stable byte range", async () => {
     search.mockResolvedValue([
         { ...result, title: "Зеркало (Remix)" },
@@ -42,7 +64,7 @@ it("uses the nearest exact Sefon entry and serves a private stable byte range", 
     } as never);
     const sefon = createSefonPlayback();
     const lease = await sefon.resolve("a", recording, signal);
-    expect(load).toHaveBeenCalledWith(result.url, signal);
+    expect(load).toHaveBeenCalledWith(result.url, search.mock.calls[0][1]);
     expect(sefon.open("b", lease!.leaseId, {})).toBeNull();
     const stream = sefon.open("a", lease!.leaseId, { range: "bytes=1-3" });
     expect(stream).toMatchObject({

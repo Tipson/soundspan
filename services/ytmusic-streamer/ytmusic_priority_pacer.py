@@ -27,11 +27,14 @@ class PriorityRatePacer(ThreadSafeRatePacer):
         priority: Callable[[], Callable[[], int]],
         clock: Callable[[], float] = time.monotonic,
         max_wait: float = 60,
+        background_gap: float = 0,
         cancelled: Callable[[], bool] = lambda: False,
     ) -> None:
         super().__init__(min_delay, max_delay)
         self._priority = priority
         self._clock = clock
+        self._background_gap = background_gap
+        self._background_allowed = 0.0
         self._max_wait = max_wait
         self._cancelled = cancelled
         self._condition = threading.Condition(self._lock)
@@ -48,12 +51,20 @@ class PriorityRatePacer(ThreadSafeRatePacer):
                 while True:
                     if self._cancelled() or self._clock() - started >= self._max_wait:
                         raise ExtractionAbandoned("Paced extraction was abandoned")
-                    remaining = self._next_allowed - self._clock()
+                    # Promotion removes only the extra speculative delay. All
+                    # requests still observe the provider-wide minimum gap.
+                    background = requested_priority() < 2
+                    allowed = self._next_allowed
+                    if background:
+                        allowed = max(allowed, self._background_allowed)
+                    remaining = allowed - self._clock()
                     selected = max(self._waiters, key=lambda item: self._waiters[item]())
                     if selected is token and remaining <= 0:
                         admitted = self._clock()
                         gap = random.uniform(self._min, self._max)  # noqa: S311 -- non-security pacing jitter
                         self._next_allowed = admitted + gap
+                        if background:
+                            self._background_allowed = admitted + self._background_gap
                         return max(0.0, admitted - started)
                     self._condition.wait(timeout=min(0.05, max(0.01, remaining)))
             finally:

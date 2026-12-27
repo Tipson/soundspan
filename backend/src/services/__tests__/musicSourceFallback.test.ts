@@ -18,6 +18,89 @@ const input = () => ({
     }),
 });
 describe("transparent provider fallback", () => {
+    it("does not queue playback behind approvals and discards a late approval", async () => {
+        const late = { streamPath: "/approved", leaseId: "late" };
+        let finish!: (value: typeof late) => void;
+        const discardAlternate = jest.fn();
+        const fallback = createMusicSourceFallback({
+            raceInitialSources: true,
+            initialDeadlineMs: 500,
+            resolvePreferred: () =>
+                new Promise((resolve) => {
+                    finish = resolve;
+                }),
+            recording: async () => recording,
+            resolve: async () => null,
+            discardAlternate,
+        });
+        await expect(
+            fallback.acquire({ ...input(), original: async () => "ready" }),
+        ).resolves.toEqual({ stream: "ready" });
+        finish(late);
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(discardAlternate).toHaveBeenCalledWith("a", late);
+    });
+
+    it.each([404, 503])(
+        "races verified recovery against stalled search on %i",
+        async (status) => {
+            const resolve = jest.fn(
+                (_user: string, _recording: unknown, _signal: AbortSignal) =>
+                    new Promise<null>(() => {}),
+            );
+            const fallback = createMusicSourceFallback({
+                raceInitialSources: true,
+                initialDeadlineMs: 500,
+                recording: async () => recording,
+                resolve,
+                recoverVerified: async function* () {
+                    yield { redirect: "/verified", leaseId: "internal" };
+                },
+            });
+            const request = {
+                ...input(),
+                original: async () => {
+                    throw { response: { status } };
+                },
+            };
+            await expect(fallback.acquire(request)).resolves.toEqual({
+                redirect: "/verified",
+            });
+            expect(resolve.mock.calls[0][2].aborted).toBe(true);
+            await expect(
+                fallback.acquire({ ...request, range: "bytes=23-" }),
+            ).resolves.toEqual({ redirect: "/verified" });
+            expect(resolve).toHaveBeenCalledTimes(1);
+        },
+    );
+
+    it("lets a playable catalog beat pending verified recovery after a 404", async () => {
+        let ready!: (value: { streamPath: string }) => void;
+        const fallback = createMusicSourceFallback({
+            raceInitialSources: true,
+            initialDeadlineMs: 500,
+            recording: async () => recording,
+            resolve: () =>
+                new Promise((resolve) => {
+                    ready = resolve;
+                }),
+            recoverVerified: async function* (_user, _id, signal) {
+                ready({ streamPath: "/catalog" });
+                await new Promise((resolve) =>
+                    signal.addEventListener("abort", resolve),
+                );
+            },
+        });
+        await expect(
+            fallback.acquire({
+                ...input(),
+                original: async () => {
+                    throw { response: { status: 404 } };
+                },
+            }),
+        ).resolves.toEqual({ redirect: "/catalog" });
+    });
+
     it("ends an unresolved initial race within one shared deadline", async () => {
         jest.useFakeTimers();
         try {

@@ -9,6 +9,30 @@ from typing import Any, cast
 import pytest
 
 
+def test_background_spacing_does_not_reserve_the_playback_slot():
+    from ytmusic_priority_pacer import PriorityRatePacer
+
+    now = [0.0]
+    level = [1]
+    pacer = PriorityRatePacer(
+        1, 1, priority=lambda: lambda: level[0], clock=lambda: now[0], background_gap=5
+    )
+    pacer.wait()
+    now[0] = 1
+    level[0] = 2
+    pacer.wait()
+    level[0] = 0
+    now[0] = 2
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(pacer.wait)
+        try:
+            with pytest.raises(TimeoutError):
+                future.result(timeout=0.1)
+        finally:
+            now[0] = 5
+            assert future.result(timeout=1) == 3
+
+
 @pytest.mark.parametrize("fails", [False, True])
 def test_resolver_binds_priority_and_restores_thread_context(
     monkeypatch: pytest.MonkeyPatch, fails: bool

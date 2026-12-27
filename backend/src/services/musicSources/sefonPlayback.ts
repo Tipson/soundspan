@@ -19,6 +19,80 @@ export function createSefonPlayback() {
         string,
         { userId: string; bytes: Buffer; etag: string; expiresAt: number }
     >();
+    let active = 0;
+    async function discover(
+        userId: string,
+        wanted: RecordingRequest,
+        signal: AbortSignal,
+    ) {
+        signal.throwIfAborted();
+        if (
+            wanted.isrc ||
+            wanted.artists.length !== 1 ||
+            wanted.contentVersion !== "unknown"
+        )
+            return null;
+        for (const [id, lease] of leases)
+            if (lease.expiresAt <= Date.now()) leases.delete(id);
+        if (leases.size >= maxLeases) return null;
+        try {
+            const { loadSefonDraftMp3, searchSefonTrackAudioCandidates } =
+                await import("../trackAudioSefon");
+            signal.throwIfAborted();
+            const [artist] = wanted.artists;
+            const candidates = await searchSefonTrackAudioCandidates(
+                { title: wanted.title, artist, duration: wanted.duration },
+                signal,
+            );
+            signal.throwIfAborted();
+            const exact = candidates.filter(
+                (entry) =>
+                    normalizeForFuzzyMatch(entry.title) ===
+                        normalizeForFuzzyMatch(wanted.title) &&
+                    normalizeForFuzzyMatch(entry.artist) ===
+                        normalizeForFuzzyMatch(artist) &&
+                    entry.duration !== null &&
+                    fitsTrackAudioDuration(wanted.duration, entry.duration),
+            );
+            const distance = (entry: (typeof exact)[number]) =>
+                Math.abs((entry.duration ?? Infinity) - wanted.duration);
+            exact.sort((a, b) => distance(a) - distance(b));
+            if (
+                !exact[0] ||
+                (exact[1] && distance(exact[0]) === distance(exact[1]))
+            )
+                return null;
+            const bytes = await loadSefonDraftMp3(exact[0].url, signal);
+            signal.throwIfAborted();
+            const { parseBuffer } = await import("music-metadata");
+            const { format } = await parseBuffer(bytes, "audio/mpeg", {
+                duration: true,
+                skipCovers: true,
+            });
+            signal.throwIfAborted();
+            if (
+                leases.size >= maxLeases ||
+                format.container !== "MPEG" ||
+                !format.codec?.endsWith("Layer 3") ||
+                !fitsTrackAudioDuration(wanted.duration, format.duration ?? NaN)
+            )
+                return null;
+            const leaseId = randomBytes(24).toString("hex");
+            const expiresAt = Date.now() + leaseTtlMs;
+            const etag =
+                '"' + createHash("sha256").update(bytes).digest("hex") + '"';
+            leases.set(leaseId, { userId, bytes, etag, expiresAt });
+            return {
+                leaseId,
+                expiresAt,
+                provider: "sefon" as const,
+                streamPath: `/api/music-sources/leases/${leaseId}/stream`,
+            };
+        } catch {
+            signal.throwIfAborted();
+            return null;
+        }
+    }
     return {
         async resolve(
             userId: string,
@@ -26,73 +100,28 @@ export function createSefonPlayback() {
             signal: AbortSignal,
         ) {
             signal.throwIfAborted();
-            if (
-                wanted.isrc ||
-                wanted.artists.length !== 1 ||
-                wanted.contentVersion !== "unknown"
-            )
-                return null;
-            for (const [id, lease] of leases)
-                if (lease.expiresAt <= Date.now()) leases.delete(id);
-            if (leases.size >= maxLeases) return null;
+            if (active >= 2) return null;
+            const timeout = new AbortController();
+            const attempt = AbortSignal.any([signal, timeout.signal]);
+            let stop!: () => void;
+            const cancelled = new Promise<null>((resolve) => {
+                stop = () => resolve(null);
+                attempt.addEventListener("abort", stop, { once: true });
+            });
+            const timer = setTimeout(() => timeout.abort(), 4000).unref();
+            // Release capacity only after the actual work settles, even if a
+            // dependency ignores cancellation while parsing a large buffer.
+            active++;
+            const work = discover(userId, wanted, attempt).finally(() => {
+                active--;
+            });
             try {
-                const { loadSefonDraftMp3, searchSefonTrackAudioCandidates } =
-                    await import("../trackAudioSefon");
-                const [artist] = wanted.artists;
-                const candidates = await searchSefonTrackAudioCandidates(
-                    { title: wanted.title, artist, duration: wanted.duration },
-                    signal,
-                );
-                const exact = candidates.filter(
-                    (entry) =>
-                        normalizeForFuzzyMatch(entry.title) ===
-                            normalizeForFuzzyMatch(wanted.title) &&
-                        normalizeForFuzzyMatch(entry.artist) ===
-                            normalizeForFuzzyMatch(artist) &&
-                        entry.duration !== null &&
-                        fitsTrackAudioDuration(wanted.duration, entry.duration),
-                );
-                const distance = (entry: (typeof exact)[number]) =>
-                    Math.abs((entry.duration ?? Infinity) - wanted.duration);
-                exact.sort((a, b) => distance(a) - distance(b));
-                if (
-                    !exact[0] ||
-                    (exact[1] && distance(exact[0]) === distance(exact[1]))
-                )
-                    return null;
-                const bytes = await loadSefonDraftMp3(exact[0].url, signal);
-                const { parseBuffer } = await import("music-metadata");
-                const { format } = await parseBuffer(bytes, "audio/mpeg", {
-                    duration: true,
-                    skipCovers: true,
-                });
+                const result = await Promise.race([work, cancelled]);
                 signal.throwIfAborted();
-                if (
-                    leases.size >= maxLeases ||
-                    format.container !== "MPEG" ||
-                    !format.codec?.endsWith("Layer 3") ||
-                    !fitsTrackAudioDuration(
-                        wanted.duration,
-                        format.duration ?? NaN,
-                    )
-                )
-                    return null;
-                const leaseId = randomBytes(24).toString("hex");
-                const expiresAt = Date.now() + leaseTtlMs;
-                const etag =
-                    '"' +
-                    createHash("sha256").update(bytes).digest("hex") +
-                    '"';
-                leases.set(leaseId, { userId, bytes, etag, expiresAt });
-                return {
-                    leaseId,
-                    expiresAt,
-                    provider: "sefon" as const,
-                    streamPath: `/api/music-sources/leases/${leaseId}/stream`,
-                };
-            } catch {
-                signal.throwIfAborted();
-                return null;
+                return result;
+            } finally {
+                clearTimeout(timer);
+                attempt.removeEventListener("abort", stop);
             }
         },
         open(

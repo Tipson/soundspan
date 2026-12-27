@@ -77,21 +77,29 @@ export async function* resolveVerifiedYouTubeRecovery(
     const wanted = await readRecording(videoId);
     check();
     if (!wanted) return;
-    for (const alias of native) {
+    const selected = new AbortController();
+    const attempt = AbortSignal.any([signal, selected.signal]);
+    const requests = native.map(async (alias) => {
+        attempt.throwIfAborted();
         const [source, trackId] = alias.split(":");
         const provider = source === "vk" ? "vk" : "yandex";
-        try {
-            const lease = await musicSourceResolver.resolve(
-                userId,
-                wanted,
-                signal,
-                provider,
-                trackId,
-            );
-            check();
-            if (lease) yield { redirect: lease.streamPath };
-        } catch {
-            check();
-        }
-    }
+        const lease = await musicSourceResolver.resolve(
+            userId,
+            wanted,
+            attempt,
+            provider,
+            trackId,
+        );
+        if (!lease) throw new Error("Native alias unavailable");
+        if (attempt.aborted && lease.leaseId)
+            musicSourceResolver.discardLease(userId, lease.leaseId);
+        attempt.throwIfAborted();
+        selected.abort();
+        return lease;
+    });
+    const lease = await Promise.any(requests).catch(() => null);
+    if (signal.aborted && lease?.leaseId)
+        musicSourceResolver.discardLease(userId, lease.leaseId);
+    check();
+    if (lease) yield { redirect: lease.streamPath, leaseId: lease.leaseId };
 }

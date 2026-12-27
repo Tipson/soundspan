@@ -202,7 +202,8 @@ def stream_module(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[A
     ytmusic_stream._spool_background_pending_jobs = 0
     ytmusic_stream._spool_reserved_bytes = 0
     ytmusic_stream._spool_admitting = True
-    ytmusic_stream._provider_challenge_cooldown_until = 0.0
+    monkeypatch.setattr(ytmusic_stream, "_background_backoff", ytmusic_stream._ChallengeBackoff())
+    monkeypatch.setattr(ytmusic_stream, "_playback_backoff", ytmusic_stream._ChallengeBackoff())
     monkeypatch.setattr(ytmusic_stream, "YTMUSIC_SPOOL_DIR", tmp_path)
     executor = CapturingExecutor()
     transfer_executor = CapturingExecutor()
@@ -228,7 +229,6 @@ def stream_module(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[A
         ytmusic_stream._spool_background_pending_jobs = 0
         ytmusic_stream._spool_reserved_bytes = 0
         ytmusic_stream._spool_admitting = True
-        ytmusic_stream._provider_challenge_cooldown_until = 0.0
         executor.shutdown()
         transfer_executor.shutdown()
 
@@ -1967,6 +1967,25 @@ async def test_cancelled_request_cleans_up_its_waiter_task(
     pending.cancel()
 
 
+@pytest.mark.parametrize("priority", [0, 1])
+def test_background_challenge_does_not_pause_listeners(
+    stream_module: Any, monkeypatch: pytest.MonkeyPatch, priority: int
+) -> None:
+    from types import SimpleNamespace
+
+    session = SimpleNamespace(current_priority=lambda: priority)
+    monkeypatch.setattr(stream_module._spool_worker_context, "session", session, raising=False)
+    assert stream_module._arm_provider_challenge_cooldown() == 90
+    with pytest.raises(HTTPException):
+        stream_module._raise_if_provider_challenge_cooldown(VIDEO_ID)
+    session.current_priority = lambda: 2
+    stream_module._raise_if_provider_challenge_cooldown(VIDEO_ID)
+    stream_module._mark_provider_available(time.monotonic())
+    session.current_priority = lambda: priority
+    with pytest.raises(HTTPException):
+        stream_module._raise_if_provider_challenge_cooldown(VIDEO_ID)
+
+
 def test_provider_challenge_maps_to_retryable_503_and_arms_cooldown(
     stream_module: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1993,7 +2012,7 @@ def test_cached_spool_remains_available_during_provider_challenge_cooldown(
 ) -> None:
     cached = tmp_path / f"{VIDEO_ID}-{QUALITY}.webm"
     cached.write_bytes(b"cached-audio")
-    stream_module._provider_challenge_cooldown_until = time.monotonic() + 90
+    stream_module._playback_backoff.until = time.monotonic() + 90
 
     class UnexpectedYoutubeDL:
         def __init__(self, _options: dict[str, Any]) -> None:

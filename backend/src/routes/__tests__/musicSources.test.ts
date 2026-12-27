@@ -41,20 +41,12 @@ jest.mock("../../services/musicSources/youtubeRecoveryRecording", () => ({
     readLegacyYouTubeRecoveryRecording: jest.fn(async (recording) => recording),
 }));
 import { readYouTubeRecoveryRecording } from "../../services/musicSources/youtubeRecoveryRecording";
-jest.mock("../../services/musicSources/playbackAlternates", () => ({
-    resolvePlaybackAlternates: (
-        userId: string,
-        recording: unknown,
-        signal: AbortSignal,
-    ) =>
-        musicSourceResolver.resolve(
-            userId,
-            recording as never,
-            signal,
-            undefined,
-            undefined,
-        ),
-    sefonPlayback: { open: jest.fn(() => null) },
+jest.mock("../../services/musicSources/sefonPlayback", () => ({
+    createSefonPlayback: () => ({
+        open: jest.fn(() => null),
+        resolve: async () => null,
+        discard: jest.fn(),
+    }),
 }));
 import router from "../musicSources";
 import { saveMusicSourceConnection } from "../../services/musicSources/connections";
@@ -124,7 +116,7 @@ describe("music sources HTTP boundary", () => {
             spy.mockRestore();
         }
     });
-    it("returns an approved lease to the recovery request without a metadata search", async () => {
+    it("returns an approved lease without waiting for metadata search", async () => {
         const playback = {
             provider: "vk" as const,
             leaseId: "c".repeat(48),
@@ -140,7 +132,9 @@ describe("music sources HTTP boundary", () => {
             duration: 180,
             contentVersion: "unknown",
         };
-        const spy = jest.spyOn(musicSourceResolver, "resolve");
+        const spy = jest
+            .spyOn(musicSourceResolver, "resolve")
+            .mockImplementation(() => new Promise(() => {}));
         try {
             const response = await request(app)
                 .post("/api/music-sources/resolve")
@@ -153,7 +147,36 @@ describe("music sources HTTP boundary", () => {
                 wanted,
                 expect.any(AbortSignal),
             );
-            expect(spy).not.toHaveBeenCalled();
+            expect(spy.mock.calls[0][2].aborted).toBe(true);
+        } finally {
+            spy.mockRestore();
+        }
+    });
+    it("returns the catalog lease and cancels a stalled approval", async () => {
+        const playback = {
+            provider: "vk" as const,
+            leaseId: "d".repeat(48),
+            streamPath: "/fast",
+            expiresAt: 123,
+        };
+        const approval = jest.mocked(resolveApprovedYouTubePlayback);
+        approval.mockImplementationOnce(() => new Promise(() => {}));
+        const spy = jest
+            .spyOn(musicSourceResolver, "resolve")
+            .mockResolvedValueOnce(playback);
+        try {
+            const response = await request(app)
+                .post("/api/music-sources/resolve")
+                .set("x-user", "recover")
+                .send({
+                    title: "Song",
+                    artists: ["Artist"],
+                    duration: 180,
+                    contentVersion: "unknown",
+                })
+                .expect(200);
+            expect(response.body.playback).toEqual(playback);
+            expect(approval.mock.calls.at(-1)?.[2].aborted).toBe(true);
         } finally {
             spy.mockRestore();
         }
@@ -191,6 +214,7 @@ describe("music sources HTTP boundary", () => {
                 "recover",
                 recording,
                 expect.any(AbortSignal),
+                undefined,
                 undefined,
                 undefined,
             );

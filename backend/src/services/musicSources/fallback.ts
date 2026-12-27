@@ -9,7 +9,7 @@ import { withTimeout } from "../../utils/withTimeout";
 
 /** An alternate representation backed by published audio or verified identity. */
 export type VerifiedStreamRecovery =
-    | { redirect: string }
+    | { redirect: string; leaseId?: string }
     | { publishedAudioId: string }
     | { youtubeVideoId: string };
 
@@ -85,10 +85,12 @@ async function acquireVerifiedRecovery<T>(
     input: Input<T>,
     recover: NonNullable<Dependencies["recoverVerified"]>,
     allowYouTubeAlias: boolean,
+    discovery: AbortSignal,
+    onLease: (playback: AlternatePlayback) => void,
 ) {
     const deadline = performance.now() + recoveryBudgetMs;
     const signal = AbortSignal.any([
-        input.signal,
+        discovery,
         AbortSignal.timeout(recoveryBudgetMs),
     ]);
     for await (const candidate of recover(
@@ -96,7 +98,14 @@ async function acquireVerifiedRecovery<T>(
         input.videoId,
         signal,
     )) {
+        if ("redirect" in candidate && candidate.leaseId)
+            onLease({
+                streamPath: candidate.redirect,
+                leaseId: candidate.leaseId,
+            });
         signal.throwIfAborted();
+        if ("redirect" in candidate)
+            return { candidate, client: { redirect: candidate.redirect } };
         if (!("youtubeVideoId" in candidate))
             return { candidate, client: candidate };
         if (!allowYouTubeAlias) continue;
@@ -165,7 +174,9 @@ export function createMusicSourceFallback(deps: Dependencies) {
                             recovery.youtubeVideoId,
                         ),
                     };
-                return recovery;
+                return "redirect" in recovery
+                    ? { redirect: recovery.redirect }
+                    : recovery;
             }
             if (bindings.size >= 2000 || pending.size >= 64 || pending.has(key))
                 throw new MusicSourceError("busy", 3);
@@ -202,12 +213,14 @@ export function createMusicSourceFallback(deps: Dependencies) {
                 const initial: [MusicStreamRequest?] = input.initialRequest
                     ? [input.initialRequest]
                     : [];
-                const preferredRequest = deps.resolvePreferred?.(
-                    input.userId,
-                    input.videoId,
-                    discoverySignal,
-                    ...initial,
-                );
+                const preferredRequest = deps.raceInitialSources
+                    ? null
+                    : deps.resolvePreferred?.(
+                          input.userId,
+                          input.videoId,
+                          discoverySignal,
+                          ...initial,
+                      );
                 const preferred = preferredRequest
                     ? await Promise.race([preferredRequest, expired])
                     : null;
@@ -238,9 +251,30 @@ export function createMusicSourceFallback(deps: Dependencies) {
                           kind: "alternate";
                           playback: AlternatePlayback | null;
                       };
-                let completeAlternate!: (outcome: Outcome) => void;
+                let completeAlternate!: (
+                    outcome: Extract<Outcome, { kind: "alternate" }>,
+                ) => void;
                 const alternateResult = new Promise<Outcome>((finish) => {
-                    completeAlternate = finish;
+                    let pending =
+                        deps.raceInitialSources && deps.resolvePreferred
+                            ? 2
+                            : 1;
+                    completeAlternate = (outcome) => {
+                        if (outcome.playback) {
+                            if (
+                                alternateSignal.aborted ||
+                                resolvedAlternate.playback
+                            ) {
+                                deps.discardAlternate?.(
+                                    input.userId,
+                                    outcome.playback,
+                                );
+                                return;
+                            }
+                            resolvedAlternate.playback = outcome.playback;
+                        } else if (--pending) return;
+                        finish(outcome);
+                    };
                 });
                 let alternateFailure:
                     | "missing_metadata"
@@ -255,6 +289,29 @@ export function createMusicSourceFallback(deps: Dependencies) {
                 const startAlternate = () => {
                     if (alternateStarted || alternateSignal.aborted) return;
                     alternateStarted = true;
+                    if (deps.raceInitialSources && deps.resolvePreferred) {
+                        void Promise.resolve()
+                            .then(() =>
+                                deps.resolvePreferred!(
+                                    input.userId,
+                                    input.videoId,
+                                    alternateSignal,
+                                    ...initial,
+                                ),
+                            )
+                            .then(
+                                (playback) =>
+                                    completeAlternate({
+                                        kind: "alternate",
+                                        playback,
+                                    }),
+                                () =>
+                                    completeAlternate({
+                                        kind: "alternate",
+                                        playback: null,
+                                    }),
+                            );
+                    }
                     void Promise.resolve()
                         .then(async () => {
                             alternateSignal.throwIfAborted();
@@ -276,7 +333,6 @@ export function createMusicSourceFallback(deps: Dependencies) {
                                 deps.discardAlternate?.(input.userId, playback);
                                 return null;
                             }
-                            resolvedAlternate.playback = playback;
                             if (!playback)
                                 alternateFailure = "no_playable_match";
                             return playback;
@@ -337,6 +393,9 @@ export function createMusicSourceFallback(deps: Dependencies) {
                         (error: unknown) => ({ kind: "error", error }),
                     );
                 let primaryWon = false;
+                const verifiedController = new AbortController();
+                let verifiedWon = false;
+                let verifiedLease: AlternatePlayback | undefined;
                 try {
                     let waiting = [primary, alternateResult, cancelled];
                     let primaryFailure: { error: unknown } | undefined;
@@ -413,43 +472,81 @@ export function createMusicSourceFallback(deps: Dependencies) {
                             deps.recoverVerified
                         ) {
                             const recoverVerified = deps.recoverVerified;
-                            if (status !== 404 && enabled) {
-                                startAlternate();
-                                const alternate = await Promise.race([
-                                    alternateResult,
-                                    cancelled,
-                                    expired,
-                                ]);
-                                if (
-                                    alternate.kind === "alternate" &&
-                                    alternate.playback
-                                ) {
-                                    result = {
-                                        redirect: alternate.playback.streamPath,
-                                    };
-                                    break;
-                                }
-                            }
                             clearTimeout(fallbackTimer);
+                            const raceCatalog =
+                                enabled &&
+                                (status !== 404 || deps.raceInitialSources);
+                            if (raceCatalog) startAlternate();
                             try {
-                                const verified = await Promise.race([
-                                    withTimeout(
-                                        () =>
-                                            acquireVerifiedRecovery(
-                                                input,
-                                                recoverVerified,
-                                                status === 404,
-                                            ),
-                                        recoveryBudgetMs,
-                                        "verified recording recovery",
-                                        log,
-                                    ),
+                                // A miss must not win. If recovery misses first the normal
+                                // fallback below still awaits the same in-flight catalog.
+                                const verified = withTimeout(
+                                    () =>
+                                        acquireVerifiedRecovery(
+                                            {
+                                                ...input,
+                                                signal: AbortSignal.any([
+                                                    input.signal,
+                                                    verifiedController.signal,
+                                                ]),
+                                            },
+                                            recoverVerified,
+                                            status === 404,
+                                            AbortSignal.any([
+                                                discoverySignal,
+                                                verifiedController.signal,
+                                            ]),
+                                            (playback) => {
+                                                if (
+                                                    verifiedController.signal
+                                                        .aborted
+                                                )
+                                                    deps.discardAlternate?.(
+                                                        input.userId,
+                                                        playback,
+                                                    );
+                                                else verifiedLease = playback;
+                                            },
+                                        ),
+                                    recoveryBudgetMs,
+                                    "verified recording recovery",
+                                    log,
+                                );
+                                const winner = await Promise.race([
+                                    verified,
+                                    ...(raceCatalog
+                                        ? [
+                                              alternateResult.then(
+                                                  (outcome) => {
+                                                      if (
+                                                          outcome.kind !==
+                                                              "alternate" ||
+                                                          !outcome.playback
+                                                      )
+                                                          return verified;
+                                                      const redirect = {
+                                                          redirect:
+                                                              outcome.playback
+                                                                  .streamPath,
+                                                      };
+                                                      return {
+                                                          candidate: redirect,
+                                                          client: redirect,
+                                                      };
+                                                  },
+                                              ),
+                                          ]
+                                        : []),
                                     cancelled,
                                     expired,
                                 ]);
-                                if (verified) {
-                                    result = verified.client;
-                                    selectedRecovery = verified.candidate;
+                                if (winner) {
+                                    result = winner.client;
+                                    selectedRecovery = winner.candidate;
+                                    verifiedWon =
+                                        "youtubeVideoId" in selectedRecovery ||
+                                        ("redirect" in selectedRecovery &&
+                                            !!selectedRecovery.leaseId);
                                     break;
                                 }
                             } catch {
@@ -505,6 +602,14 @@ export function createMusicSourceFallback(deps: Dependencies) {
                             input.userId,
                             resolvedAlternate.playback,
                         );
+                    if (!verifiedWon || input.signal.aborted) {
+                        verifiedController.abort();
+                        if (verifiedLease)
+                            deps.discardAlternate?.(
+                                input.userId,
+                                verifiedLease,
+                            );
+                    }
                     if (!primaryWon) startup.abort();
                 }
             } finally {

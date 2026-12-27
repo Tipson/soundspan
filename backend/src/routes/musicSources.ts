@@ -1,3 +1,4 @@
+import { resolveApprovedYouTubePlayback } from "../services/musicSources/approvedYouTubePlayback";
 import {
     resolvePlaybackAlternates,
     sefonPlayback,
@@ -25,7 +26,6 @@ import {
     musicSourceResolver,
     musicSourceCatalog,
 } from "../services/musicSources/runtime";
-import { resolveApprovedYouTubePlayback } from "../services/musicSources/approvedYouTubePlayback";
 import { MusicSourceError } from "../services/musicSources/types";
 import { createStreamProxyRequestAbort } from "./streamProxyRequestAbort";
 
@@ -280,24 +280,22 @@ router.post(
                   ? await readLegacyYouTubeRecoveryRecording(display)
                   : display;
             if (!recording) return { playback: null };
-            const approved =
-                provider === undefined
-                    ? await resolveApprovedYouTubePlayback(
-                          req.user!.id,
-                          youtubeVideoId
-                              ? { videoId: youtubeVideoId }
-                              : recording,
-                          signal,
-                      )
-                    : null;
             return {
                 playback:
-                    approved ??
-                    (provider === undefined
+                    provider === undefined
                         ? await resolvePlaybackAlternates(
                               req.user!.id,
                               recording,
                               signal,
+                              undefined,
+                              (attempt) =>
+                                  resolveApprovedYouTubePlayback(
+                                      req.user!.id,
+                                      youtubeVideoId
+                                          ? { videoId: youtubeVideoId }
+                                          : recording,
+                                      attempt,
+                                  ),
                           )
                         : purpose === "preload" && providerTrackId !== undefined
                           ? // Warmup probes coalesce speculatively and never
@@ -315,7 +313,7 @@ router.post(
                                 signal,
                                 provider,
                                 providerTrackId,
-                            )),
+                            ),
             };
         });
     }),

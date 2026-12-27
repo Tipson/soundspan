@@ -6,6 +6,7 @@ const mockFindCanonicals = jest.fn();
 const mockReadPublishedAudio = jest.fn();
 const mockReadUnavailableIds = jest.fn();
 const mockResolveNative = jest.fn();
+const mockDiscard = jest.fn();
 
 jest.mock("../../utils/db", () => ({
     prisma: {
@@ -20,7 +21,10 @@ jest.mock("../youtubePlaybackAvailability", () => ({
     unavailablePublicYouTubeIds: mockReadUnavailableIds,
 }));
 jest.mock("../musicSources/runtime", () => ({
-    musicSourceResolver: { resolve: mockResolveNative },
+    musicSourceResolver: {
+        resolve: mockResolveNative,
+        discardLease: mockDiscard,
+    },
 }));
 
 import {
@@ -228,6 +232,31 @@ describe("verified YouTube recovery", () => {
         expect(mockResolveNative).not.toHaveBeenCalled();
     });
 
+    it("selects a fast second native alias and releases the late lease", async () => {
+        seedAliases(
+            nativeMapping("vk", "-12345_67890"),
+            nativeMapping("yandex", "119428527"),
+        );
+        let finish!: (value: unknown) => void;
+        mockResolveNative
+            .mockReturnValueOnce(
+                new Promise((resolve) => {
+                    finish = resolve;
+                }),
+            )
+            .mockResolvedValueOnce({ streamPath: "/ready", leaseId: "fast" });
+        const pending = recover();
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(mockResolveNative).toHaveBeenCalledTimes(2);
+        await expect(pending).resolves.toEqual([
+            { redirect: "/ready", leaseId: "fast" },
+        ]);
+        expect(mockResolveNative.mock.calls[0][2].aborted).toBe(true);
+        finish({ streamPath: "/late", leaseId: "slow" });
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(mockDiscard).toHaveBeenCalledWith(userId, "slow");
+    });
+
     it.each(["no lease", "lookup failed"])(
         "keeps checking native bindings if the first exact provider cannot stream (%s)",
         async (result) => {
@@ -252,8 +281,14 @@ describe("verified YouTube recovery", () => {
             ]);
             expect(readRecording).toHaveBeenCalledWith(videoId);
             expect(mockResolveNative.mock.calls).toEqual([
-                [userId, recording, signal, "vk", vkId],
-                [userId, recording, signal, "yandex", yandexId],
+                [userId, recording, expect.any(AbortSignal), "vk", vkId],
+                [
+                    userId,
+                    recording,
+                    expect.any(AbortSignal),
+                    "yandex",
+                    yandexId,
+                ],
             ]);
         },
     );

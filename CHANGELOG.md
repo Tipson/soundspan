@@ -1,5 +1,10 @@
 # Changelog
 
+## Playback startup
+
+- Race approved replacements with catalog discovery and YouTube startup. On retryable upstream failures, allow verified recovery and catalog playback to finish independently; keep the winning representation for range requests.
+- Limit Sefon playback discovery to four seconds and two concurrent attempts. Separate speculative YouTube challenge backoff from listener playback while preserving provider-wide minimum request spacing.
+
 ## External-service recovery and proxy trust
 
 - Pin the patched proxy-addr dependency and require an explicit trusted proxy depth for forwarded client identity. Missing or invalid configuration trusts only the socket, preserving rate-limit identity against forged forwarded headers.
