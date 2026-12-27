@@ -2,19 +2,19 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { Track } from "@/lib/audio-state-context";
+import { trackAudioTarget } from "@/lib/audio/trackAudioVersions";
 
 const reasons = [
     ["wrong_version", "Не та версия записи"],
+    ["broken", "Битый трек"],
+    ["censored", "Цензура"],
     ["no_sound", "Нет звука"],
     ["interruption", "Музыка прервалась"],
+    ["other", "Другое"],
 ] as const;
 
 /** Manual reporting for the current player track; choosing a reason captures its live engine state. */
-export function PlaybackReport({
-    track,
-}: {
-    track: Pick<Track, "id" | "title" | "artist">;
-}) {
+export function PlaybackReport({ track }: { track: Track }) {
     const [status, setStatus] = useState<
         "stored" | "memory" | "rejected" | null
     >(null);
@@ -47,8 +47,15 @@ export function PlaybackReport({
                         void import("@/lib/audio-engine/audioPlaybackOrchestratorRuntime")
                             .then(({ queueUserPlaybackReport }) => {
                                 if (!active.current) return;
+                                const target = trackAudioTarget(track);
                                 const result = queueUserPlaybackReport({
                                     reason,
+                                    reportSource:
+                                        target?.source ??
+                                        track.streamSource ??
+                                        undefined,
+                                    reportSourceId: target?.trackId,
+                                    reportDuration: track.duration,
                                     reportTrackId: track.id,
                                     reportTitle: track.title,
                                     reportArtist: track.artist.name,

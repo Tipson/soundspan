@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
@@ -11,23 +10,13 @@ import '../core/network/request_cancellation.dart';
 import '../core/session/session_authority.dart';
 import '../core/storage/owner_store.dart';
 
-String _newUuidV4() {
-  final rng = Random.secure();
-  final bytes = List<int>.generate(16, (_) => rng.nextInt(256));
-  bytes[6] = (bytes[6] & 0x0f) | 0x40;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  String h(int i) => bytes[i].toRadixString(16).padLeft(2, '0');
-  return '${h(0)}${h(1)}${h(2)}${h(3)}-'
-      '${h(4)}${h(5)}-'
-      '${h(6)}${h(7)}-'
-      '${h(8)}${h(9)}-'
-      '${h(10)}${h(11)}${h(12)}${h(13)}${h(14)}${h(15)}';
-}
+import 'preload_failure.dart';
 
 enum MobileErrorKind {
   flutterError('flutter_error'),
   platformError('platform_error'),
-  playbackFailure('playback_failure');
+  playbackFailure('playback_failure'),
+  preloadFailure('preload_failure');
 
   const MobileErrorKind(this.wire);
   final String wire;
@@ -36,7 +25,8 @@ enum MobileErrorKind {
 enum MobileErrorCode {
   flutterFramework('FLUTTER_FRAMEWORK'),
   platformRuntime('PLATFORM_RUNTIME'),
-  playbackTerminal('PLAYBACK_TERMINAL');
+  playbackTerminal('PLAYBACK_TERMINAL'),
+  preloadFailed('PRELOAD_FAILED');
 
   const MobileErrorCode(this.wire);
   final String wire;
@@ -59,6 +49,7 @@ bool _isValidKindCodePair(MobileErrorKind kind, MobileErrorCode code) =>
     switch (kind) {
       MobileErrorKind.flutterError => code == MobileErrorCode.flutterFramework,
       MobileErrorKind.platformError => code == MobileErrorCode.platformRuntime,
+      MobileErrorKind.preloadFailure => code == MobileErrorCode.preloadFailed,
       MobileErrorKind.playbackFailure =>
         code == MobileErrorCode.playbackTerminal,
     };
@@ -77,6 +68,7 @@ final class MobileErrorEvent {
     required this.code,
     required this.occurredAt,
     this.stage,
+    this.preload,
   });
 
   final String eventId;
@@ -84,6 +76,7 @@ final class MobileErrorEvent {
   final MobileErrorCode code;
   final DateTime occurredAt;
   final MobileErrorStage? stage;
+  final PreloadFailure? preload;
 
   Map<String, Object?> toWireJson() => <String, Object?>{
     'v': 1,
@@ -92,6 +85,7 @@ final class MobileErrorEvent {
     'code': code.wire,
     'occurredAt': _formatUtcMillis(occurredAt),
     if (stage != null) 'stage': stage!.wire,
+    if (preload != null) 'preload': preload!.fields,
   };
 
   /// Re-projects and validates an untrusted JSON map from storage.
@@ -139,6 +133,10 @@ final class MobileErrorEvent {
       if (stage == null) return null;
     }
 
+    final preload = PreloadFailure.tryParse(json['preload']);
+    if (kind == MobileErrorKind.preloadFailure
+        ? preload == null || stage != MobileErrorStage.playback
+        : json.containsKey('preload')) return null;
     final rawOccurredAt = json['occurredAt'];
     if (rawOccurredAt is! String) return null;
     final parsed = DateTime.tryParse(rawOccurredAt)?.toUtc();
@@ -158,6 +156,7 @@ final class MobileErrorEvent {
         isUtc: true,
       ),
       stage: stage,
+      preload: preload,
     );
   }
 }
@@ -207,7 +206,7 @@ final class MobileErrorReporter {
     DateTime Function()? now,
     String Function()? nextEventId,
   }) : _now = now ?? (() => DateTime.now().toUtc()),
-       _nextEventId = nextEventId ?? _newUuidV4;
+       _nextEventId = nextEventId ?? newDiagnosticId;
 
   static const namespace = 'mobile_error_diagnostics';
   static const prefsNamespace = 'mobile_error_diagnostics_prefs';
@@ -266,9 +265,13 @@ final class MobileErrorReporter {
     required MobileErrorKind kind,
     required MobileErrorCode code,
     MobileErrorStage? stage,
+    PreloadFailure? preload,
   }) {
     if (_disposed || !optIn()) return;
     if (!_isValidKindCodePair(kind, code)) return;
+    if (kind == MobileErrorKind.preloadFailure
+        ? preload == null || stage != MobileErrorStage.playback
+        : preload != null) return;
     final eventId = _nextEventId();
     if (!_uuidPattern.hasMatch(eventId)) return;
     final event = MobileErrorEvent(
@@ -277,6 +280,7 @@ final class MobileErrorReporter {
       code: code,
       occurredAt: _now().toUtc(),
       stage: stage,
+      preload: preload,
     );
     if (_ring.length >= maxQueuedEvents) {
       _ring.removeAt(0);

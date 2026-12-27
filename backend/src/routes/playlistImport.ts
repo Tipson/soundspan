@@ -10,6 +10,13 @@ import {
     sendRouteError,
 } from "../utils/routeErrorResponse";
 import { ImportDraftError } from "../services/importDraftParser";
+import { DeezerPlaylistImportError } from "../services/deezerPlaylistImport";
+import { YouTubePlaylistImportError } from "../services/youtubePlaylistImport";
+import {
+    IMPORT_RESYNC_MAX_INTERVAL_HOURS,
+    IMPORT_RESYNC_MIN_INTERVAL_HOURS,
+    importResyncService,
+} from "../services/importResyncService";
 
 const router = Router();
 const log = logger.child("PlaylistImportRoute");
@@ -267,6 +274,18 @@ const submitJobSchema = z.object({
 const reconnectJobSchema = z.object({
     url: z.string().url(),
 });
+
+const resyncSettingsSchema = z
+    .object({
+        enabled: z.boolean(),
+        intervalHours: z
+            .number()
+            .int()
+            .min(IMPORT_RESYNC_MIN_INTERVAL_HOURS)
+            .max(IMPORT_RESYNC_MAX_INTERVAL_HOURS)
+            .optional(),
+    })
+    .strict();
 
 function buildNormalizedSource(sourceType: string, sourceId: string): string {
     return `${sourceType.trim().toLowerCase()}:${sourceId.trim()}`;
@@ -609,6 +628,124 @@ router.post(
     },
 );
 
+/**
+ * @openapi
+ * /api/import/jobs/{jobId}/resync:
+ *   put:
+ *     summary: Enable or disable append-only periodic resync for one completed import job
+ *     tags: [Import]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [enabled]
+ *             properties:
+ *               enabled: { type: boolean }
+ *               intervalHours: { type: integer, minimum: 1, maximum: 168 }
+ *     responses:
+ *       200:
+ *         description: Owner import job with resync settings
+ *       400:
+ *         description: Invalid resync settings
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Not authorized to update this import job
+ *       404:
+ *         description: Import job not found
+ *       409:
+ *         description: Import job or its playlist cannot be resynced
+ */
+router.put(
+    "/jobs/:jobId/resync",
+    requireAuth,
+    async (req: Request<{ jobId: string }>, res: Response) => {
+        try {
+            const parsed = resyncSettingsSchema.safeParse(req.body);
+            if (!parsed.success) {
+                return sendRouteError(res, 400, "import_resync_settings_invalid");
+            }
+            const result = await importResyncService.setResyncSettings(
+                req.user!.id,
+                req.params.jobId,
+                parsed.data,
+            );
+            if (result.outcome === "not_found") {
+                return res.status(404).json({ error: "Import job not found" });
+            }
+            if (result.outcome === "forbidden") {
+                return res.status(403).json({
+                    error: "Not authorized to update this import job",
+                });
+            }
+            if (result.outcome === "unsupported") {
+                return res.status(409).json({
+                    error: "Import job cannot be resynced",
+                });
+            }
+            res.json({ job: result.job });
+        } catch (err) {
+            log.error("Job resync settings failed", { error: err });
+            sendInternalRouteError(res, "Failed to update import resync settings");
+        }
+    },
+);
+
+/**
+ * @openapi
+ * /api/import/jobs/{jobId}/resync/run:
+ *   post:
+ *     summary: Queue one immediate append-only resync for an opted-in owned import job
+ *     tags: [Import]
+ *     responses:
+ *       202:
+ *         description: Resync queued
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Not authorized to resync this import job
+ *       404:
+ *         description: Import job not found
+ *       409:
+ *         description: Resync is disabled or the import job is ineligible
+ */
+router.post(
+    "/jobs/:jobId/resync/run",
+    requireAuth,
+    async (req: Request<{ jobId: string }>, res: Response) => {
+        try {
+            const result = await importResyncService.requestManualRun(
+                req.user!.id,
+                req.params.jobId,
+            );
+            if (result.outcome === "not_found") {
+                return res.status(404).json({ error: "Import job not found" });
+            }
+            if (result.outcome === "forbidden") {
+                return res.status(403).json({
+                    error: "Not authorized to resync this import job",
+                });
+            }
+            if (result.outcome === "not_enabled") {
+                return res.status(409).json({
+                    error: "Import resync is not enabled",
+                });
+            }
+            if (result.outcome === "ineligible") {
+                return res.status(409).json({
+                    error: "Import job cannot be resynced",
+                });
+            }
+            res.status(202).json({ queued: true });
+        } catch (err) {
+            log.error("Job resync run failed", { error: err });
+            sendInternalRouteError(res, "Failed to queue import resync");
+        }
+    },
+);
+
 const m3uPreviewSchema = z.object({
     name: z.string().min(1).max(200).optional(),
     content: z.string().min(1),
@@ -692,6 +829,21 @@ router.post("/preview", requireAuth, async (req: Request, res: Response) => {
         );
         res.json(result);
     } catch (err: any) {
+        if (
+            err instanceof DeezerPlaylistImportError ||
+            err instanceof YouTubePlaylistImportError
+        ) {
+            if (err.providerFailure) {
+                logger.warn(
+                    "[Import] Provider playlist unavailable:",
+                    err.codeOwnedMessage(),
+                );
+                return res
+                    .status(502)
+                    .json({ error: err.codeOwnedMessage() });
+            }
+            return res.status(400).json({ error: err.codeOwnedMessage() });
+        }
         const msg = err.message || "";
         if (
             msg.includes("Unsupported") ||

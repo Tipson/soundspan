@@ -35,6 +35,10 @@ jest.mock("../../utils/logger", () => ({
 
 import { ytMusicService, normalizeYtMusicStreamQuality } from "../youtubeMusic";
 import { logger } from "../../utils/logger";
+import {
+    YOUTUBE_PLAYLIST_IMPORT_REQUEST_LIMIT,
+    YOUTUBE_PLAYLIST_IMPORT_TIMEOUT_MS,
+} from "../youtubePlaylistImport";
 
 describe("youtubeMusic service", () => {
     beforeEach(() => {
@@ -1136,6 +1140,29 @@ describe("youtubeMusic service", () => {
         ).resolves.toEqual([{ id: "a1" }]);
     });
 
+    it("requests an import playlist beyond the browse page with an import deadline", async () => {
+        const payload = {
+            id: "PLimport",
+            title: "Import playlist",
+            description: "",
+            trackCount: 1,
+            thumbnailUrl: null,
+            tracks: [],
+        };
+        mockClient.get.mockResolvedValueOnce({ data: payload });
+
+        await expect(
+            ytMusicService.getPlaylistForImport("PLimport", "user-1"),
+        ).resolves.toEqual(payload);
+        expect(mockClient.get).toHaveBeenCalledWith("/playlist/PLimport", {
+            params: {
+                limit: YOUTUBE_PLAYLIST_IMPORT_REQUEST_LIMIT,
+                user_id: "user-1",
+            },
+            timeout: YOUTUBE_PLAYLIST_IMPORT_TIMEOUT_MS,
+        });
+    });
+
     it("rejects provider identifiers that could escape a sidecar path", async () => {
         const unsafeIdentifiers = [
             "https://attacker.example/steal",
@@ -1163,6 +1190,9 @@ describe("youtubeMusic service", () => {
             ).rejects.toThrow(TypeError);
             await expect(
                 ytMusicService.getBrowsePlaylist(identifier),
+            ).rejects.toThrow(TypeError);
+            await expect(
+                ytMusicService.getPlaylistForImport(identifier),
             ).rejects.toThrow(TypeError);
             await expect(
                 ytMusicService.getBrowseAlbum(identifier),

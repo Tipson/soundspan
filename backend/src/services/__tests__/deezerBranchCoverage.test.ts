@@ -139,7 +139,7 @@ describe("deezer branch coverage", () => {
         await expect(deezerService.getPlaylist("boom")).resolves.toBeNull();
         expect(mockLoggerError).toHaveBeenCalledWith(
             "Deezer playlist fetch error:",
-            "playlist timeout",
+            "Сервис Deezer временно недоступен. Повторите импорт позже.",
         );
     });
 

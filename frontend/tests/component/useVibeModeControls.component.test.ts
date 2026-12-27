@@ -601,7 +601,7 @@ function makeAudioState(
             setVibeMode: () => mutations.push("vibe-mode"),
             setWaveMood: () => mutations.push("wave-mood"),
             setVibeSourceFeatures: () => mutations.push("vibe-features"),
-            setVibeQueueIds: () => mutations.push("vibe-ids"),
+            setVibeQueueIds: (_ids: string[]) => mutations.push("vibe-ids"),
             setQueue: () => mutations.push("queue"),
             setCurrentIndex: () => mutations.push("index"),
             setCurrentTrack: () => mutations.push("track"),
@@ -927,7 +927,14 @@ test("provider radio advances its cursor and sends the bounded queue exclusions 
     });
     assert.deepEqual(await firstResult, { success: true, trackCount: 1 });
 
-    const continuedControls = HookProbe(continued.state);
+    let waveIds: string[] = [];
+    const continuedControls = HookProbe({
+        ...continued.state,
+        setVibeQueueIds: (ids: string[]) => {
+            waveIds = ids;
+            return continued.state.setVibeQueueIds(ids);
+        },
+    });
     const secondResult = continuedControls.startVibeMode();
     await Promise.resolve();
     const secondUrl = new URL(feedRequestPaths[1], "https://soundspan.test");
@@ -950,6 +957,11 @@ test("provider radio advances its cursor and sends the bounded queue exclusions 
         nextCursor: 5,
     });
     assert.deepEqual(await secondResult, { success: true, trackCount: 1 });
+    assert.deepEqual(waveIds, [
+        seed.id,
+        firstFresh.id,
+        makeProviderTrack("CCCCCCCCCCC").id,
+    ]);
 });
 
 test("provider radio advances to another seed page when the first continuation only repeats queued tracks", async () => {

@@ -2,11 +2,16 @@ import express from "express";
 import request from "supertest";
 import { PassThrough } from "node:stream";
 import { get } from "node:http";
+import { channel } from "node:diagnostics_channel";
+import { EventEmitter } from "node:events";
 import {
     musicSourceResolver,
     musicSourceCatalog,
 } from "../../services/musicSources/runtime";
 import { MusicSourceError } from "../../services/musicSources/types";
+jest.mock("../../config", () => ({
+    config: { ytmusicStreamer: { url: "http://streamer.private-marker:8585" } },
+}));
 jest.mock("../../middleware/auth", () => ({
     requireAuth: (req: any, res: any, next: any) => {
         if (!req.headers["x-user"]) return res.sendStatus(401);
@@ -54,6 +59,115 @@ const app = express();
 app.use(express.json());
 app.use("/api/music-sources", router);
 describe("music sources HTTP boundary", () => {
+    it("returns only bounded passive transport observations to admins", async () => {
+        const snapshot = async () => {
+            const result = await request(app)
+                .get("/api/music-sources/connections")
+                .set("x-user", "operator")
+                .set("x-role", "admin")
+                .expect("Cache-Control", "no-store")
+                .expect(200);
+            expect(result.text).not.toContain("private-marker");
+            return result.body.health.sources;
+        };
+        const start = (host: string) => {
+            const req = Object.assign(new EventEmitter(), {
+                getHeader: () => host,
+                path: "/?key=private-marker",
+            });
+            channel("http.client.request.created").publish({ request: req });
+            return req;
+        };
+        const reply = (host: string, statusCode: number) => {
+            channel("http.client.response.finish").publish({
+                request: start(host),
+                response: { statusCode },
+            });
+        };
+        const initial = await snapshot();
+        expect(initial).toHaveLength(12);
+        expect(
+            initial.every(
+                (s: { checkedAt: number | null }) => s.checkedAt === null,
+            ),
+        ).toBe(true);
+        reply("ws.audioscrobbler.com", 403);
+        const streamer = express();
+        streamer.get("/", (_req, res) => res.sendStatus(200));
+        // Set Host at construction like Axios; Supertest overrides it later.
+        const server = streamer.listen(0, "127.0.0.1");
+        try {
+            await new Promise<void>((resolve, reject) => {
+                server.once("error", reject);
+                server.once("listening", () => {
+                    const { port } = server.address() as { port: number };
+                    get(
+                        {
+                            host: "127.0.0.1",
+                            port,
+                            headers: { Host: "streamer.private-marker:8585" },
+                        },
+                        (response) => {
+                            response.once("end", resolve);
+                            response.resume();
+                        },
+                    ).once("error", reject);
+                });
+            });
+        } finally {
+            server.close();
+        }
+        reply("ws.audioscrobbler.com.evil.example", 200);
+        reply("musicbrainz.org", 503);
+        reply("musicbrainz.org", 200);
+        reply("lrclib.net", 404);
+        start("coverartarchive.org").emit("timeout");
+        for (const [host, code] of [
+            ["api.listenbrainz.org", "ECONNRESET"],
+            ["api.deezer.com", "private-marker"],
+        ]) {
+            channel("http.client.request.error").publish({
+                request: start(host),
+                error: { code, message: "private-marker" },
+            });
+        }
+        const sources = await snapshot();
+        expect(sources).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    name: "YouTube Music",
+                    available: true,
+                }),
+                expect.objectContaining({
+                    name: "Last.fm",
+                    lastError: "HTTP 403",
+                    available: false,
+                    latencyMs: expect.any(Number),
+                    checkedAt: expect.any(Number),
+                }),
+                expect.objectContaining({
+                    name: "MusicBrainz",
+                    lastError: "HTTP 503",
+                    available: true,
+                    errors: 1,
+                }),
+                expect.objectContaining({
+                    name: "ListenBrainz",
+                    lastError: "ECONNRESET",
+                }),
+                expect.objectContaining({
+                    name: "Cover Art Archive",
+                    lastError: "TIMEOUT",
+                }),
+                expect.objectContaining({
+                    name: "LRCLIB",
+                    available: true,
+                    errors: 0,
+                }),
+            ]),
+        );
+        expect(await snapshot()).toEqual(sources);
+    });
     it("renews a stable recording stream through a private owned lease", async () => {
         const leaseId = "b".repeat(48);
         const spy = jest

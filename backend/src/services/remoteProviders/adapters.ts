@@ -11,6 +11,10 @@ import type {
     RemoteProvider,
     StreamingProvider,
 } from "./types";
+import {
+    YOUTUBE_PLAYLIST_IMPORT_MAX_TRACKS,
+    YouTubePlaylistImportError,
+} from "../youtubePlaylistImport";
 
 /**
  * Playback, playlist-import, and playlist-row dispatch for remote providers.
@@ -168,11 +172,39 @@ const youtubeAdapter: RemoteProviderAdapter = {
     },
     async fetchPlaylist(input) {
         const { ytMusicService } = await import("../youtubeMusic");
-        const playlist = await ytMusicService.getBrowsePlaylist(
-            input.sourceId,
-            100,
-            input.userId ?? "__public__",
-        );
+        let playlist: Awaited<
+            ReturnType<typeof ytMusicService.getPlaylistForImport>
+        >;
+        try {
+            playlist = await ytMusicService.getPlaylistForImport(
+                input.sourceId,
+                input.userId ?? "__public__",
+            );
+        } catch (error) {
+            if (error instanceof YouTubePlaylistImportError) throw error;
+            const status = (
+                error as { response?: { status?: unknown } } | null
+            )?.response?.status;
+            throw new YouTubePlaylistImportError(
+                status === 404 ? "not_found" : "unavailable",
+                { cause: error },
+            );
+        }
+        if (!playlist || !Array.isArray(playlist.tracks)) {
+            throw new YouTubePlaylistImportError("malformed");
+        }
+        if (playlist.tracks.length > YOUTUBE_PLAYLIST_IMPORT_MAX_TRACKS) {
+            throw new YouTubePlaylistImportError("limit");
+        }
+        if (
+            !Number.isSafeInteger(playlist.trackCount) ||
+            playlist.trackCount < 0
+        ) {
+            throw new YouTubePlaylistImportError("malformed");
+        }
+        if (playlist.tracks.length < playlist.trackCount) {
+            throw new YouTubePlaylistImportError("incomplete");
+        }
         return {
             name: playlist.title,
             tracks: playlist.tracks.map((track) => ({

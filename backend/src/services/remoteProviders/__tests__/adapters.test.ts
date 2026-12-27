@@ -6,7 +6,7 @@ const mockFindYoutube = jest.fn();
 jest.mock("../../youtubeMusic", () => ({
     ytMusicService: {
         getStreamProxy: mockYoutubeStream,
-        getBrowsePlaylist: mockYoutubePlaylist,
+        getPlaylistForImport: mockYoutubePlaylist,
     },
 }));
 jest.mock("../../../utils/db", () => ({
@@ -17,6 +17,7 @@ jest.mock("../../../utils/db", () => ({
 }));
 
 import { remoteProviderAdapters } from "../adapters";
+import { YOUTUBE_PLAYLIST_IMPORT_MAX_TRACKS } from "../../youtubePlaylistImport";
 
 describe("remote provider adapter table", () => {
     beforeEach(() => {
@@ -53,7 +54,14 @@ describe("remote provider adapter table", () => {
     it("routes YouTube operations to YouTube Music services", async () => {
         const adapter = remoteProviderAdapters.youtube;
         mockYoutubeStream.mockResolvedValueOnce(null);
-        mockYoutubePlaylist.mockResolvedValueOnce({ title: "YT", tracks: [] });
+        mockYoutubePlaylist.mockResolvedValueOnce({
+            id: "playlist-2",
+            title: "YT",
+            description: "",
+            trackCount: 0,
+            thumbnailUrl: null,
+            tracks: [],
+        });
         mockFindYoutube.mockResolvedValueOnce([]);
 
         await adapter.streamTrack({
@@ -77,13 +85,204 @@ describe("remote provider adapter table", () => {
         );
         expect(mockYoutubePlaylist).toHaveBeenCalledWith(
             "playlist-2",
-            100,
             "oauth-user",
         );
         expect(mockFindYoutube).toHaveBeenCalledWith({
             where: { id: { in: ["yt-row-1"] } },
         });
     });
+
+    it("imports every YouTube playlist position beyond the browse page", async () => {
+        const adapter = remoteProviderAdapters.youtube;
+        const tracks = Array.from({ length: 150 }, (_, index) => ({
+            videoId: `video-${index}`,
+            title: `Song ${index}`,
+            artist: "Artist",
+            artists: ["Artist"],
+            album: "Album",
+            duration: 180,
+            thumbnailUrl: null,
+        }));
+        mockYoutubePlaylist.mockResolvedValueOnce({
+            id: "PLlong",
+            title: "Long playlist",
+            description: "",
+            trackCount: tracks.length,
+            thumbnailUrl: null,
+            tracks,
+        });
+
+        const result = await adapter.fetchPlaylist({
+            sourceId: "PLlong",
+            userId: "__public__",
+            authenticated: false,
+            quality: "HIGH",
+        });
+
+        expect(result.name).toBe("Long playlist");
+        expect(result.tracks).toHaveLength(150);
+        expect(result.tracks[0]).toEqual(
+            expect.objectContaining({ videoId: "video-0", title: "Song 0" }),
+        );
+        expect(result.tracks[149]).toEqual(
+            expect.objectContaining({ videoId: "video-149" }),
+        );
+        expect(mockYoutubePlaylist).toHaveBeenCalledWith(
+            "PLlong",
+            "__public__",
+        );
+    });
+
+    it("fails closed when YouTube returns fewer positions than declared", async () => {
+        const adapter = remoteProviderAdapters.youtube;
+        mockYoutubePlaylist.mockResolvedValueOnce({
+            id: "PLshort",
+            title: "Short playlist",
+            description: "",
+            trackCount: 150,
+            thumbnailUrl: null,
+            tracks: Array.from({ length: 100 }, (_, index) => ({
+                videoId: `video-${index}`,
+                title: `Song ${index}`,
+                artist: "Artist",
+                artists: ["Artist"],
+                album: "Album",
+                duration: 180,
+                thumbnailUrl: null,
+            })),
+        });
+
+        await expect(
+            adapter.fetchPlaylist({
+                sourceId: "PLshort",
+                userId: "__public__",
+                authenticated: false,
+                quality: "HIGH",
+            }),
+        ).rejects.toMatchObject({
+            code: "incomplete",
+            providerFailure: false,
+        });
+    });
+
+    it("fails closed when YouTube omits the declared track count", async () => {
+        const adapter = remoteProviderAdapters.youtube;
+        mockYoutubePlaylist.mockResolvedValueOnce({
+            id: "PLuncounted",
+            title: "Uncounted playlist",
+            description: "",
+            trackCount: undefined as unknown as number,
+            thumbnailUrl: null,
+            tracks: [
+                {
+                    videoId: "video-0",
+                    title: "Song 0",
+                    artist: "Artist",
+                    artists: ["Artist"],
+                    album: "Album",
+                    duration: 180,
+                    thumbnailUrl: null,
+                },
+            ],
+        });
+
+        await expect(
+            adapter.fetchPlaylist({
+                sourceId: "PLuncounted",
+                userId: "__public__",
+                authenticated: false,
+                quality: "HIGH",
+            }),
+        ).rejects.toMatchObject({
+            code: "malformed",
+            providerFailure: false,
+        });
+    });
+
+    it("imports a playlist at the safe import limit", async () => {
+        const adapter = remoteProviderAdapters.youtube;
+        const tracks = Array.from(
+            { length: YOUTUBE_PLAYLIST_IMPORT_MAX_TRACKS },
+            (_, index) => ({
+                videoId: `video-${index}`,
+                title: `Song ${index}`,
+                artist: "Artist",
+                artists: ["Artist"],
+                album: "Album",
+                duration: 180,
+                thumbnailUrl: null,
+            }),
+        );
+        mockYoutubePlaylist.mockResolvedValueOnce({
+            id: "PLmax",
+            title: "Maximum playlist",
+            description: "",
+            trackCount: YOUTUBE_PLAYLIST_IMPORT_MAX_TRACKS,
+            thumbnailUrl: null,
+            tracks,
+        });
+
+        const result = await adapter.fetchPlaylist({
+            sourceId: "PLmax",
+            userId: "__public__",
+            authenticated: false,
+            quality: "HIGH",
+        });
+
+        expect(result.tracks).toHaveLength(YOUTUBE_PLAYLIST_IMPORT_MAX_TRACKS);
+        expect(result.tracks[YOUTUBE_PLAYLIST_IMPORT_MAX_TRACKS - 1]).toEqual(
+            expect.objectContaining({ videoId: "video-9999" }),
+        );
+    });
+
+    it("fails closed when YouTube exceeds the safe import limit", async () => {
+        const adapter = remoteProviderAdapters.youtube;
+        mockYoutubePlaylist.mockResolvedValueOnce({
+            id: "PLhuge",
+            title: "Huge playlist",
+            description: "",
+            trackCount: YOUTUBE_PLAYLIST_IMPORT_MAX_TRACKS + 1,
+            thumbnailUrl: null,
+            tracks: Array.from(
+                { length: YOUTUBE_PLAYLIST_IMPORT_MAX_TRACKS + 1 },
+                (_, index) => ({ videoId: `video-${index}` }),
+            ),
+        });
+
+        await expect(
+            adapter.fetchPlaylist({
+                sourceId: "PLhuge",
+                userId: "__public__",
+                authenticated: false,
+                quality: "HIGH",
+            }),
+        ).rejects.toMatchObject({
+            code: "limit",
+            providerFailure: false,
+        });
+    });
+
+    it("marks a failed YouTube playlist fetch as a retryable provider outage", async () => {
+        const adapter = remoteProviderAdapters.youtube;
+        mockYoutubePlaylist.mockRejectedValueOnce(
+            Object.assign(new Error("sidecar unavailable"), {
+                response: { status: 503 },
+            }),
+        );
+
+        await expect(
+            adapter.fetchPlaylist({
+                sourceId: "PLdown",
+                userId: "__public__",
+                authenticated: false,
+                quality: "HIGH",
+            }),
+        ).rejects.toMatchObject({
+            code: "unavailable",
+            providerFailure: true,
+        });
+    });
+
     it("passes cancellation through the YouTube adapter without changing legacy callers", async () => {
         const controller = new AbortController();
         mockYoutubeStream.mockResolvedValueOnce(null);

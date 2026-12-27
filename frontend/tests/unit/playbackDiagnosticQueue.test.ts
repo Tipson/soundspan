@@ -5,6 +5,24 @@ import {
     sanitizePlaybackDiagnosticFields,
 } from "../../lib/audio-engine/playbackDiagnosticQueue";
 
+test("manual reports retain the exact editor identity without stream URLs", () => {
+    const report = {
+        reason: "censored",
+        reportTrackId: "vk:-42_1",
+        reportSource: "vk",
+        reportSourceId: "-42_1",
+        currentTimeSec: 43.5,
+        sourceKind: "network",
+    };
+    assert.deepEqual(sanitizePlaybackDiagnosticFields(report), report);
+    assert.deepEqual(
+        sanitizePlaybackDiagnosticFields({
+            reportSourceId: "https://example.test/stream?key=private",
+        }),
+        {},
+    );
+});
+
 test("diagnostic command context accepts only closed commands and bounded ages", () => {
     for (const lastEngineCommand of [
         "load",

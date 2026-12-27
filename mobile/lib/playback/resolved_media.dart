@@ -77,6 +77,8 @@ final class ByteRange {
 /// Synchronous cancellation reaches pending headers and active sockets even
 /// when the consumer has paused its stream subscription.
 final class MediaCancellation implements RequestCancellation {
+  String? preloadCorrelation;
+  String preloadPhase = 'resolve';
   bool _cancelled = false;
   final Set<void Function()> _listeners = {};
   bool get isCancelled => _cancelled;

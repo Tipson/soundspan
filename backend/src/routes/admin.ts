@@ -34,6 +34,7 @@ import {
     handlePurgeRemovedTracksNow,
 } from "./adminLibraryHealthPurge";
 import { handleAdminRecommendationTrace } from "./adminRecommendationTrace";
+import { handleImportResyncStatus } from "./adminImportResync";
 
 const router = Router();
 
@@ -374,6 +375,24 @@ router.get(
     requireInteractiveSession,
     handleAdminRecommendationTrace,
 );
+
+/**
+ * @openapi
+ * /api/admin/import-resync:
+ *   get:
+ *     summary: Read import resync feature status and bounded recent failures
+ *     tags: [Admin]
+ *     security:
+ *       - apiKeyAuth: []
+ *     responses:
+ *       200:
+ *         description: Global switch, interval, eligible and due job counts, last success and recent failure codes
+ *       401:
+ *         description: Not authenticated
+ *       403:
+ *         description: Admin access required
+ */
+router.get("/import-resync", handleImportResyncStatus);
 
 // Per-model row fetchers for the secrets-status check. Keyed by the same model
 // names as ENCRYPTED_SETTINGS_COLUMNS so the column inventory stays the single

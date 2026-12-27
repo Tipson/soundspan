@@ -21,6 +21,7 @@ Playback volume varies wildly across a mixed library (quiet 90s masters next to 
 - Modes per user: `off | track | album | auto` (auto = album gain inside album context, track gain in shuffle/radio/mix). **Default: `auto` at ship** (maintainer decision 2026-08-16): the true-peak boost clamp is the safety mechanism, cut-only attenuation cannot clip, and `off` stays one toggle away. Release notes call out the behavior change prominently.
 - Engine application: both direct engines composite a gain factor into their volume pipeline (multiplicative with user volume). No new AudioContext requirement on the default path — element volume compositing suffices; where a context already exists (iOS-standalone bridge), a GainNode is acceptable but not required. Missing measurement ⇒ gain 0 for that track; **no mid-queue jump handling beyond that** (a measured→unmeasured boundary plays both at their natural relationship, same as today).
 - Transcoding/offline: measurement reflects the source file; client-side gain is codec-independent, so transcoded streams inherit correct leveling. Offline downloads play through the same player pipeline and use the same stored values.
+- Queue persistence: saved playback-state queues and cross-device continuation snapshots keep the track and album loudness measurements after validating them against the analyzer's EBU R128 ranges, so leveling survives a resume; unmeasured tracks carry no values and play unchanged.
 
 ### Subsonic surface
 

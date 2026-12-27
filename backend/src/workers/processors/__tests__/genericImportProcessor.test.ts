@@ -1,6 +1,11 @@
 const mockRunJob = jest.fn();
 const mockRecoverActiveJobs = jest.fn();
 const mockFinalizeQueueFailure = jest.fn();
+const mockResyncJob = jest.fn();
+
+jest.mock("../../../services/importResyncService", () => ({
+    importResyncService: { resyncJob: mockResyncJob },
+}));
 
 jest.mock("../../../services/genericImportJobRunner", () => ({
     genericImportJobRunner: {
@@ -61,6 +66,7 @@ describe("generic import queue processor", () => {
         mockRunJob.mockResolvedValue(undefined);
         mockRecoverActiveJobs.mockResolvedValue(0);
         mockFinalizeQueueFailure.mockResolvedValue(undefined);
+        mockResyncJob.mockResolvedValue({ outcome: "noop" });
     });
 
     it("executes a queued import and exposes whether Bull has retries left", async () => {
@@ -134,6 +140,40 @@ describe("generic import queue processor", () => {
         expect(mockRunJob).not.toHaveBeenCalled();
         expect(job.progress).toHaveBeenNthCalledWith(1, 0);
         expect(job.progress).toHaveBeenNthCalledWith(2, 100);
+    });
+
+    it("runs one owner import resync job through the shared import queue", async () => {
+        const job = {
+            id: "resync-job",
+            name: "generic-import-resync",
+            data: { jobId: "persisted-job-1" },
+            attemptsMade: 0,
+            opts: { attempts: 1 },
+            progress: jest.fn().mockResolvedValue(undefined),
+        } as any;
+
+        await processGenericImport(job);
+
+        expect(mockResyncJob).toHaveBeenCalledWith("persisted-job-1");
+        expect(mockRunJob).not.toHaveBeenCalled();
+        expect(job.progress).toHaveBeenNthCalledWith(1, 0);
+        expect(job.progress).toHaveBeenNthCalledWith(2, 100);
+    });
+
+    it("rejects an invalid import resync payload without invoking the service", async () => {
+        const job = {
+            id: "resync-poison",
+            name: "generic-import-resync",
+            data: { jobId: "", extra: true },
+            attemptsMade: 0,
+            opts: { attempts: 1 },
+            progress: jest.fn().mockResolvedValue(undefined),
+        } as any;
+
+        await expect(processGenericImport(job)).rejects.toThrow(
+            "Invalid generic import resync payload",
+        );
+        expect(mockResyncJob).not.toHaveBeenCalled();
     });
 
     it("rejects unknown queue job names", async () => {

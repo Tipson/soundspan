@@ -60,6 +60,8 @@ import { backgroundPlaylistImport } from "../backgroundPlaylistImport";
 import { genericImportJobRunner } from "../genericImportJobRunner";
 import { SpotifyPlaylistPaginationError } from "../spotifyPlaylistPagination";
 import { YandexPlaylistImportError } from "../yandexPlaylistImport";
+import { DeezerPlaylistImportError } from "../deezerPlaylistImport";
+import { YouTubePlaylistImportError } from "../youtubePlaylistImport";
 
 describe("generic import job runner", () => {
     const mockGetJob = importJobStore.getJob as jest.Mock;
@@ -1705,6 +1707,89 @@ describe("generic import job runner", () => {
             expect(mockImportPlaylist).not.toHaveBeenCalled();
         },
     );
+
+    it.each([
+        {
+            label: "Deezer incomplete",
+            error: new DeezerPlaylistImportError("incomplete"),
+            sourceUrl: "https://www.deezer.com/playlist/123",
+        },
+        {
+            label: "Deezer limit",
+            error: new DeezerPlaylistImportError("limit"),
+            sourceUrl: "https://www.deezer.com/playlist/123",
+        },
+        {
+            label: "Deezer not-found",
+            error: new DeezerPlaylistImportError("not_found"),
+            sourceUrl: "https://www.deezer.com/playlist/123",
+        },
+        {
+            label: "YouTube incomplete",
+            error: new YouTubePlaylistImportError("incomplete"),
+            sourceUrl: "https://music.youtube.com/playlist?list=PLtest",
+        },
+        {
+            label: "YouTube limit",
+            error: new YouTubePlaylistImportError("limit"),
+            sourceUrl: "https://music.youtube.com/playlist?list=PLtest",
+        },
+        {
+            label: "YouTube malformed",
+            error: new YouTubePlaylistImportError("malformed"),
+            sourceUrl: "https://music.youtube.com/playlist?list=PLtest",
+        },
+    ])(
+        "stops a $label import without automatic retries and preserves the actionable error",
+        async ({ error, sourceUrl }) => {
+            const job = installStatefulJob({
+                id: "job-provider-fail-closed",
+                userId: "user-1",
+                sourceUrl,
+                requestedPlaylistName: null,
+                playlistName: "Provider import",
+                status: "pending",
+                error: null as string | null,
+            });
+            mockPreviewImport.mockRejectedValueOnce(error);
+
+            await expect(
+                genericImportJobRunner.runJob(job.id, {
+                    retryFailures: true,
+                    finalAttempt: false,
+                }),
+            ).resolves.toBeUndefined();
+
+            expect(job.status).toBe("failed");
+            expect(job.error).toBe(error.codeOwnedMessage());
+            expect(mockImportPlaylist).not.toHaveBeenCalled();
+        },
+    );
+
+    it("lets Bull retry a transient YouTube playlist outage", async () => {
+        mockGetJob.mockResolvedValue({
+            id: "job-youtube-retry",
+            userId: "user-1",
+            sourceUrl: "https://music.youtube.com/playlist?list=PLtest",
+            requestedPlaylistName: null,
+            status: "pending",
+        });
+        const retryableError = new YouTubePlaylistImportError("unavailable");
+        mockPreviewImport.mockRejectedValueOnce(retryableError);
+
+        await expect(
+            genericImportJobRunner.runJob("job-youtube-retry", {
+                retryFailures: true,
+                finalAttempt: false,
+            }),
+        ).rejects.toBe(retryableError);
+
+        expect(mockTransitionJob).not.toHaveBeenCalledWith(
+            "job-youtube-retry",
+            expect.any(Array),
+            expect.objectContaining({ status: "failed" }),
+        );
+    });
 
     it("preserves a code-owned Spotify completeness error for the user", async () => {
         mockGetJob.mockResolvedValue({

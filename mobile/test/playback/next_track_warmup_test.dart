@@ -9,6 +9,47 @@ import '../support/media_fixtures.dart';
 import '../support/wave_reporting_fixtures.dart';
 
 void main() {
+  test('warm failure belongs to one generation and the actual entry', () async {
+    final authority = await mediaAuthority(Uri.parse('https://warm.test'));
+    final controller = ReportingController();
+    final entries = controller.createEntries([
+      waveTrack('a'), waveTrack('b'), waveTrack('b'),
+    ], const PlayContext(surface: PlaySurface.library));
+    QueueSnapshot state(int generation) => QueueSnapshot(
+      entries: entries,
+      effectiveOrder: entries.map((e) => e.entryId).toList(),
+      currentEntryId: entries.first.entryId,
+      fence: authority.requireFence(),
+      generation: generation,
+      lineage: 1,
+      playingIntent: true,
+      audible: true,
+      position: const Duration(seconds: 3),
+      processing: PlaybackProcessing.ready,
+    );
+    final reports = <String>[];
+    final warmer = NextTrackWarmup(
+      controller: controller,
+      authority: authority,
+      networkAllowed: () => true,
+      warm: (_, _, _) async => throw StateError('private'),
+      onFailure: (failure) => reports.add(failure.reason),
+    );
+    addTearDown(() async {
+      await warmer.close();
+      await controller.dispose();
+    });
+    controller.emit(state(1));
+    await settle();
+    expect(reports, ['unavailable']);
+    expect(warmer.takeFailed(state(1)), entries[1].entryId);
+    expect(warmer.takeFailed(state(1)), isNull);
+    controller.emit(state(2));
+    await settle();
+    expect(warmer.takeFailed(state(3)), isNull);
+    expect(controller.commands, isEmpty);
+  });
+
   test(
     'warms the exact next occurrence after progress, once, without Play',
     () async {
@@ -113,7 +154,7 @@ void main() {
       QueueSnapshot state({bool play = true, int generation = 1}) =>
           QueueSnapshot(
             entries: entries,
-            effectiveOrder: entries.map((e) => e.entryId),
+            effectiveOrder: entries.map((e) => e.entryId).toList(),
             currentEntryId: entries.first.entryId,
             fence: fence,
             generation: generation,
@@ -179,7 +220,7 @@ void main() {
       void emit(int generation) => controller.emit(
         QueueSnapshot(
           entries: entries,
-          effectiveOrder: entries.map((e) => e.entryId),
+          effectiveOrder: entries.map((e) => e.entryId).toList(),
           currentEntryId: entries[generation - 1].entryId,
           fence: fence,
           generation: generation,
@@ -231,7 +272,7 @@ void main() {
     void emit(int index, QueueRepeat repeat) => controller.emit(
       QueueSnapshot(
         entries: entries,
-        effectiveOrder: entries.map((e) => e.entryId),
+        effectiveOrder: entries.map((e) => e.entryId).toList(),
         currentEntryId: entries[index].entryId,
         fence: fence,
         playingIntent: true,

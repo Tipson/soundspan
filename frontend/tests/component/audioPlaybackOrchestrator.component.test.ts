@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { takeFailedPreload } from "../../lib/audio/preloadFailure";
 import { createRequire } from "node:module";
 import * as realPlaybackRecoveryPolicy from "../../lib/audio-engine/playbackRecoveryPolicy";
 import {
@@ -554,6 +555,7 @@ const controlCalls = {
 };
 
 const apiCalls = {
+    preloadFailures: [] as unknown[],
     resolveMusicSourcePlayback: [] as string[],
     preloadMusicSource: [] as Array<{
         recording: { id: string };
@@ -1080,11 +1082,18 @@ mock.module("@/lib/api", {
         api: {
             getMusicSourceStreamUrl: (provider: string, id: string) =>
                 `/api/music-sources/recordings/${provider}/${id}/stream`,
+            reportPreloadFailure: async (failure: unknown) => {
+                apiCalls.preloadFailures.push(failure);
+            },
             preloadMusicSource: (
                 recording: { id: string },
                 signal: AbortSignal,
             ) => {
                 apiCalls.preloadMusicSource.push({ recording, signal });
+                if (recording.id === "77_88")
+                    return Promise.reject(
+                        Object.assign(new Error("private"), { status: 503 }),
+                    );
                 // Leave the speculative request pending until the hook gives up its interest.
                 return new Promise<void>((resolve) => {
                     if (signal.aborted) resolve();
@@ -1473,6 +1482,7 @@ before(async () => {
 beforeEach(() => {
     resetHarnessState();
     apiCalls.preloadMusicSource.length = 0;
+    apiCalls.preloadFailures.length = 0;
     apiCalls.resolveMusicSourcePlayback.length = 0;
     excludedPreloadIds.clear();
     audioState.recommendationFeedback.revision = 0;
@@ -2462,6 +2472,24 @@ function catalogWarmupTrack(id: string) {
         },
     };
 }
+
+test("failed native warmup reports once and retires only its exact successor", async () => {
+    const current = makeTrack("warmup-current");
+    const next = catalogWarmupTrack("77_88");
+    audioState.currentTrack = current;
+    audioState.queue = [current, next, next];
+    playbackState.isPlaying = true;
+    renderOrchestrator();
+    await flushAsync(20);
+    assert.equal(apiCalls.preloadFailures.length, 1);
+    assert.match(JSON.stringify(apiCalls.preloadFailures), /"httpStatus":503/);
+    assert.doesNotMatch(
+        JSON.stringify(apiCalls.preloadFailures),
+        /private|77_88/,
+    );
+    assert.equal(takeFailedPreload(audioState.queue, 0, 0), 1);
+    assert.equal(takeFailedPreload(audioState.queue, 0, 0), null);
+});
 
 test("a speculative source waits for admission before the bounded request", async () => {
     const current = makeTrack("policy-source-current");

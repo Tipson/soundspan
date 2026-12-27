@@ -1,4 +1,9 @@
 import { resolveApprovedYouTubePlayback } from "../services/musicSources/approvedYouTubePlayback";
+import { randomUUID } from "node:crypto";
+import {
+    logPreloadFailure,
+    preloadCorrelation,
+} from "../services/preloadFailure";
 import {
     resolvePlaybackAlternates,
     sefonPlayback,
@@ -16,6 +21,7 @@ import {
     requireAdmin,
 } from "../middleware/auth";
 import { asyncHandler } from "../middleware/asyncHandler";
+import { musicSourceHealthSnapshot } from "../metrics/musicSourceHealth";
 import { sendRouteError } from "../utils/routeErrorResponse";
 import {
     listMusicSourceConnections,
@@ -50,11 +56,7 @@ const recordingSchema = z
     })
     .strict();
 
-function report(res: Response, error: unknown) {
-    if (res.headersSent) {
-        res.destroy();
-        return;
-    }
+function describeFailure(error: unknown) {
     const code = error instanceof MusicSourceError ? error.code : "unavailable";
     const status =
         code === "not_found"
@@ -68,6 +70,14 @@ function report(res: Response, error: unknown) {
                   : code === "unsupported_stream"
                     ? 422
                     : 503;
+    return { code, status };
+}
+function report(res: Response, error: unknown) {
+    if (res.headersSent) {
+        res.destroy();
+        return;
+    }
+    const { code, status } = describeFailure(error);
     if (status === 503)
         res.setHeader(
             "Retry-After",
@@ -114,7 +124,7 @@ router.use(
  *     summary: Inspect redacted server music connections as an administrator
  *     tags: [Admin]
  *     responses:
- *       200: { description: Connection state and bounded runtime health }
+ *       200: { description: "Connection state, playback counters and passive per-source HTTP availability, latency, error counts and timestamps for this API process" }
  *       401: { description: Authentication required }
  *       403: { description: Administrator required }
  */
@@ -125,7 +135,10 @@ router.get(
     asyncHandler(async (req, res) =>
         jsonOperation(req, res, async () => ({
             connections: await listMusicSourceConnections(),
-            health: musicSourceResolver.health(),
+            health: {
+                ...musicSourceResolver.health(),
+                sources: musicSourceHealthSnapshot(),
+            },
         })),
     ),
 );
@@ -229,7 +242,7 @@ router.get(
  * /api/music-sources/resolve:
  *   post:
  *     summary: Resolve an exact recording to a user-bound same-origin playback lease
- *     description: Recovery clients can send youtubeVideoId to use server-side recording metadata in place of display metadata. Native warmup may mark purpose=preload with an exact provider identity to use the coalesced speculative probe.
+ *     description: Recovery clients can send youtubeVideoId to use server-side recording metadata in place of display metadata. Native warmup may mark purpose=preload with an exact provider identity to use the coalesced speculative probe. Optional UUID v4 correlation links the probe to a client failure.
  *     tags: [Streaming]
  *     responses:
  *       200: { description: Opaque playback lease or no exact candidate }
@@ -244,6 +257,7 @@ router.post(
             .extend({
                 provider: sourceSchema.optional(),
                 providerTrackId: z.string().min(1).max(42).optional(),
+                correlation: preloadCorrelation.optional(),
                 purpose: z.enum(["playback", "preload"]).optional(),
                 youtubeVideoId: z
                     .string()
@@ -272,6 +286,7 @@ router.post(
                 providerTrackId,
                 youtubeVideoId,
                 purpose,
+                correlation,
                 ...display
             } = parsed.data;
             const recording = youtubeVideoId
@@ -280,6 +295,42 @@ router.post(
                   ? await readLegacyYouTubeRecoveryRecording(display)
                   : display;
             if (!recording) return { playback: null };
+            if (purpose === "preload" && provider && providerTrackId) {
+                const started = Date.now();
+                const log = (httpStatus: number) => {
+                    if (signal.aborted) return;
+                    const elapsedMs = Math.min(
+                        600000,
+                        Math.max(0, Date.now() - started),
+                    );
+                    logPreloadFailure("server", {
+                        phase: "probe",
+                        source: provider,
+                        reason:
+                            elapsedMs >= 16000
+                                ? "timeout"
+                                : httpStatus === 200
+                                  ? "unavailable"
+                                  : "http",
+                        httpStatus,
+                        elapsedMs,
+                        correlation: correlation ?? randomUUID(),
+                    });
+                };
+                try {
+                    const playback = await musicSourceResolver.preload(
+                        req.user!.id,
+                        provider,
+                        providerTrackId,
+                        signal,
+                    );
+                    if (!playback) log(200);
+                    return { playback };
+                } catch (error) {
+                    log(describeFailure(error).status);
+                    throw error;
+                }
+            }
             return {
                 playback:
                     provider === undefined
@@ -297,23 +348,13 @@ router.post(
                                       attempt,
                                   ),
                           )
-                        : purpose === "preload" && providerTrackId !== undefined
-                          ? // Warmup probes coalesce speculatively and never
-                            // hold an opened stream; playback keeps the
-                            // foreground path.
-                            await musicSourceResolver.preload(
-                                req.user!.id,
-                                provider,
-                                providerTrackId,
-                                signal,
-                            )
-                          : await musicSourceResolver.resolve(
-                                req.user!.id,
-                                recording,
-                                signal,
-                                provider,
-                                providerTrackId,
-                            ),
+                        : await musicSourceResolver.resolve(
+                              req.user!.id,
+                              recording,
+                              signal,
+                              provider,
+                              providerTrackId,
+                          ),
             };
         });
     }),

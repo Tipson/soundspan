@@ -36,6 +36,7 @@ import '../playback/local_first_preparation.dart';
 import '../playback/loudness_gain_policy.dart';
 import '../playback/native_loudness_controller.dart';
 import '../playback/media_gateway.dart';
+import '../diagnostics/preload_failure.dart';
 import '../playback/next_track_warmup.dart';
 import '../playback/notification_artwork_bridge.dart';
 import '../playback/playback_controller.dart';
@@ -89,6 +90,7 @@ final class NativeOwnerServices implements AppOwnerScope {
     transport: transport,
     authority: authority,
   );
+  void Function(PreloadFailure)? onPreloadFailure;
   NextTrackWarmup? _warmup;
   late final WaveContinuation wave;
   late final PlaybackReporter reporter;
@@ -373,9 +375,17 @@ final class NativeOwnerServices implements AppOwnerScope {
       authority: authority,
       networkAllowed: () => _current && policy.networkAllowed,
       warm: _warmNext,
+      onFailure: (failure) => onPreloadFailure?.call(failure),
       finiteAdmission: finiteAdmission,
     );
-    _retire.add(_warmup!.close);
+    final consume = _warmup!.takeFailed;
+    queue?.takeFailedPreload = consume;
+    _retire.add(() {
+      if (identical(queue?.takeFailedPreload, consume)) {
+        queue?.takeFailedPreload = null;
+      }
+      return _warmup!.close();
+    });
     reporter = PlaybackReporter(
       controller: playback,
       repository: recommendations,

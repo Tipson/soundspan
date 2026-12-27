@@ -161,6 +161,34 @@ enabled playback provider such as YouTube Music; importing does not create
 permanent audio files on the server. Availability remains dependent on
 Spotify's public web responses.
 
+### Imported playlist resync
+
+A completed Spotify, Yandex, YouTube Music or Deezer URL import can be marked
+for append-only refresh by its owner with `PUT /api/import/jobs/{jobId}/resync`
+(`{ "enabled": true, "intervalHours": 24 }`). The first successful run stores a
+baseline of source playlist positions and leaves the playlist untouched; later
+runs append only positions that have never been observed before in that job.
+Resync never removes, reorders or re-adds a known position, so manual removals,
+reordering and track replacements stay intact, and a new position is skipped
+when it resolves to a track already in the playlist. `POST
+/api/import/jobs/{jobId}/resync/run` queues an immediate run for an opted-in
+job and requires the same ownership.
+
+Each refresh inspects at most 2,000 source positions and appends at most 100 new
+positions, remembering up to 5,000 positions per job. Transient provider
+failures retry after one hour; permanent failures (missing playlist, oversized
+source, history limit) turn resync off for that job. A 15-minute lease plus the
+playlist mutation lock prevents duplicate work across workers.
+
+Automatic scheduling is off by default. Administrators enable it through the
+`importResyncEnabled` system setting with `importResyncIntervalHours` (1–168,
+default 24); the hourly scheduler sweep enqueues only due jobs, and the global
+switch stops new automatic sweeps without changing per-job opt-ins. Runs that
+were already queued or requested by their owner continue.
+`GET /api/admin/import-resync` reports the switch, interval, eligible and due
+job counts, the last success time and recent bounded failure codes without
+source URLs.
+
 ## Personalized recommendations
 
 Home, My Wave, Made For You, and Similar Tracks cross one Hybrid v2 service

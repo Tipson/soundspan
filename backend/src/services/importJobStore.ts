@@ -58,6 +58,14 @@ export interface StoredImportJob {
     resolutionAttempt: number;
     estimatedRemainingSeconds: number | null;
     error: string | null;
+    resyncEnabled?: boolean;
+    resyncIntervalHours?: number | null;
+    resyncNextRunAt?: Date | null;
+    resyncLastAttemptAt?: Date | null;
+    resyncLastSuccessAt?: Date | null;
+    resyncLastError?: string | null;
+    resyncFailureCount?: number;
+    resyncLeaseUntil?: Date | null;
     createdAt: Date;
     updatedAt: Date;
 }
@@ -216,6 +224,15 @@ type ImportJobPersistenceRecord = {
     resolutionProcessed: number;
     resolutionAttempt: number;
     error: string | null;
+    resyncEnabled?: boolean;
+    resyncIntervalHours?: number | null;
+    resyncNextRunAt?: Date | null;
+    resyncLastAttemptAt?: Date | null;
+    resyncLastSuccessAt?: Date | null;
+    resyncLastError?: string | null;
+    resyncFailureCount?: number;
+    resyncLeaseUntil?: Date | null;
+    resyncSnapshot?: Prisma.JsonValue | null;
     createdAt: Date;
     updatedAt: Date;
 };
@@ -244,8 +261,11 @@ function toStoredImportJob(
         startedAt && processed > 0 && remaining > 0
             ? Math.ceil(remaining / (processed / elapsedSeconds))
             : null;
+    // The resync baseline is internal planning state; keep it out of owner API
+    // payloads and list responses while preserving every other persisted field.
+    const { resyncSnapshot: _resyncSnapshot, ...publicRecord } = record;
     return {
-        ...record,
+        ...publicRecord,
         status: record.status as ImportJobLifecycleStatus,
         summary,
         resolutionStartedAt: startedAt,

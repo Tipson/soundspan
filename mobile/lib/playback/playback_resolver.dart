@@ -52,7 +52,11 @@ final class PlaybackResolver {
             'duration': r.durationSeconds,
             'contentVersion': r.contentVersion.name,
             if (r.isrc != null) 'isrc': r.isrc,
-            if (purpose == ResolvePurpose.preload) 'purpose': 'preload',
+            if (purpose == ResolvePurpose.preload) ...{
+              'purpose': 'preload',
+              if (cancellation?.preloadCorrelation != null)
+                'correlation': cancellation!.preloadCorrelation,
+            },
           },
         ),
         fence: fence,

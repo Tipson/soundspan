@@ -15,6 +15,8 @@ import {
 } from "./playlistImportService";
 import { SpotifyPlaylistPaginationError } from "./spotifyPlaylistPagination";
 import { YandexPlaylistImportError } from "./yandexPlaylistImport";
+import { DeezerPlaylistImportError } from "./deezerPlaylistImport";
+import { YouTubePlaylistImportError } from "./youtubePlaylistImport";
 import { backgroundPlaylistImport } from "./backgroundPlaylistImport";
 import type { ImportDraftFence } from "./importDraftService";
 
@@ -42,7 +44,9 @@ const CANCELLATION_COMPLETION_WARNING =
 function safeFailureMessage(error: unknown): string {
     if (
         error instanceof SpotifyPlaylistPaginationError ||
-        error instanceof YandexPlaylistImportError
+        error instanceof YandexPlaylistImportError ||
+        error instanceof DeezerPlaylistImportError ||
+        error instanceof YouTubePlaylistImportError
     ) {
         return error.codeOwnedMessage();
     }
@@ -71,6 +75,10 @@ function isNonRetryableImportFailure(error: unknown): boolean {
         (error instanceof SpotifyPlaylistPaginationError &&
             !error.providerFailure) ||
         (error instanceof YandexPlaylistImportError &&
+            !error.providerFailure) ||
+        (error instanceof DeezerPlaylistImportError &&
+            !error.providerFailure) ||
+        (error instanceof YouTubePlaylistImportError &&
             !error.providerFailure) ||
         responseStatus(error) === 429
     );

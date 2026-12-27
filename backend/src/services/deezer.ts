@@ -6,6 +6,11 @@ import {
     normalizeForFuzzyMatch,
 } from "../utils/artistNormalization";
 import { rateLimiter } from "./rateLimiter";
+import {
+    DEEZER_PLAYLIST_IMPORT_MAX_PAGES,
+    DEEZER_PLAYLIST_IMPORT_MAX_TRACKS,
+    DeezerPlaylistImportError,
+} from "./deezerPlaylistImport";
 
 /**
  * Deezer Service
@@ -496,55 +501,168 @@ class DeezerService {
         return null;
     }
 
+    private mapPlaylistTrack(track: any): DeezerTrack {
+        return {
+            deezerId: String(track.id),
+            title: track.title || "Unknown",
+            artist: track.artist?.name || "Unknown Artist",
+            artistId: String(track.artist?.id || ""),
+            album: track.album?.title || "Unknown Album",
+            albumId: String(track.album?.id || ""),
+            durationMs: (track.duration || 0) * 1000,
+            previewUrl: track.preview || null,
+            coverUrl: track.album?.cover_medium || track.album?.cover || null,
+        };
+    }
+
+    private validatePlaylistNextUrl(
+        nextUrl: string,
+        playlistId: string,
+    ): string {
+        let parsed: URL;
+        try {
+            parsed = new URL(nextUrl);
+        } catch (error) {
+            throw new DeezerPlaylistImportError("incomplete", { cause: error });
+        }
+        if (
+            parsed.protocol !== "https:" ||
+            parsed.hostname !== "api.deezer.com" ||
+            parsed.port !== "" ||
+            parsed.username !== "" ||
+            parsed.password !== "" ||
+            parsed.hash !== "" ||
+            parsed.pathname !== `/playlist/${playlistId}/tracks`
+        ) {
+            throw new DeezerPlaylistImportError("incomplete");
+        }
+        return parsed.toString();
+    }
+
     /**
-     * Fetch a playlist by ID
+     * Fetch a complete playlist by ID for import. Follows every declared
+     * Deezer tracks page and fails closed when the returned positions do not
+     * match a declared track count.
+     */
+    async getPlaylistForImport(playlistId: string): Promise<DeezerPlaylist> {
+        logger.debug(`Deezer: Fetching playlist ${playlistId}...`);
+
+        let response: AxiosResponse;
+        try {
+            response = await this.get(
+                `${DEEZER_API}/playlist/${playlistId}`,
+                { timeout: 15000 },
+            );
+        } catch (error: any) {
+            throw new DeezerPlaylistImportError("unavailable", {
+                cause: error,
+            });
+        }
+
+        const data = response.data;
+        if (data?.error) {
+            logger.error("Deezer API error:", data.error);
+            throw new DeezerPlaylistImportError("not_found");
+        }
+        if (!data || typeof data !== "object") {
+            throw new DeezerPlaylistImportError("incomplete");
+        }
+
+        const declaredTotal =
+            Number.isSafeInteger(data.nb_tracks) && data.nb_tracks >= 0
+                ? data.nb_tracks
+                : null;
+        if (
+            declaredTotal !== null &&
+            declaredTotal > DEEZER_PLAYLIST_IMPORT_MAX_TRACKS
+        ) {
+            throw new DeezerPlaylistImportError("limit");
+        }
+
+        const initialTracks = Array.isArray(data.tracks?.data)
+            ? data.tracks.data
+            : [];
+        const tracks = initialTracks.map((track: any) =>
+            this.mapPlaylistTrack(track),
+        );
+        let nextUrl: string | null =
+            typeof data.tracks?.next === "string" &&
+            data.tracks.next.length > 0
+                ? this.validatePlaylistNextUrl(data.tracks.next, playlistId)
+                : null;
+        const seenUrls = new Set<string>();
+        let pageCount = 1;
+
+        while (nextUrl) {
+            if (tracks.length > DEEZER_PLAYLIST_IMPORT_MAX_TRACKS) {
+                throw new DeezerPlaylistImportError("limit");
+            }
+            if (pageCount >= DEEZER_PLAYLIST_IMPORT_MAX_PAGES) {
+                throw new DeezerPlaylistImportError("incomplete");
+            }
+            if (seenUrls.has(nextUrl)) {
+                throw new DeezerPlaylistImportError("incomplete");
+            }
+            seenUrls.add(nextUrl);
+
+            let pageResponse: AxiosResponse;
+            try {
+                pageResponse = await this.get(nextUrl, { timeout: 15000 });
+            } catch (error: any) {
+                throw new DeezerPlaylistImportError("unavailable", {
+                    cause: error,
+                });
+            }
+
+            const page = pageResponse.data;
+            if (page?.error) {
+                throw new DeezerPlaylistImportError("unavailable");
+            }
+            if (!Array.isArray(page?.data)) {
+                throw new DeezerPlaylistImportError("incomplete");
+            }
+
+            tracks.push(
+                ...page.data.map((track: any) =>
+                    this.mapPlaylistTrack(track),
+                ),
+            );
+            nextUrl =
+                typeof page.next === "string" && page.next.length > 0
+                    ? this.validatePlaylistNextUrl(page.next, playlistId)
+                    : null;
+            pageCount += 1;
+        }
+
+        if (tracks.length > DEEZER_PLAYLIST_IMPORT_MAX_TRACKS) {
+            throw new DeezerPlaylistImportError("limit");
+        }
+        if (declaredTotal !== null && tracks.length !== declaredTotal) {
+            throw new DeezerPlaylistImportError("incomplete");
+        }
+
+        logger.debug(
+            `Deezer: Fetched playlist "${data.title}" with ${tracks.length} tracks`,
+        );
+
+        return {
+            id: String(data.id),
+            title: data.title || "Unknown Playlist",
+            description: data.description || null,
+            creator: data.creator?.name || "Unknown",
+            imageUrl: data.picture_medium || data.picture || null,
+            trackCount: declaredTotal ?? tracks.length,
+            tracks,
+            isPublic: data.public ?? true,
+        };
+    }
+
+    /**
+     * Fetch a playlist by ID; null means a complete playlist was unavailable.
      */
     async getPlaylist(playlistId: string): Promise<DeezerPlaylist | null> {
         try {
-            logger.debug(`Deezer: Fetching playlist ${playlistId}...`);
-
-            const response = await this.get(
-                `${DEEZER_API}/playlist/${playlistId}`,
-                {
-                    timeout: 15000,
-                },
-            );
-
-            const data = response.data;
-            if (data.error) {
-                logger.error("Deezer API error:", data.error);
-                return null;
-            }
-
-            const tracks: DeezerTrack[] = (data.tracks?.data || []).map(
-                (track: any) => ({
-                    deezerId: String(track.id),
-                    title: track.title || "Unknown",
-                    artist: track.artist?.name || "Unknown Artist",
-                    artistId: String(track.artist?.id || ""),
-                    album: track.album?.title || "Unknown Album",
-                    albumId: String(track.album?.id || ""),
-                    durationMs: (track.duration || 0) * 1000,
-                    previewUrl: track.preview || null,
-                    coverUrl:
-                        track.album?.cover_medium || track.album?.cover || null,
-                }),
-            );
-
-            logger.debug(
-                `Deezer: Fetched playlist "${data.title}" with ${tracks.length} tracks`,
-            );
-
-            return {
-                id: String(data.id),
-                title: data.title || "Unknown Playlist",
-                description: data.description || null,
-                creator: data.creator?.name || "Unknown",
-                imageUrl: data.picture_medium || data.picture || null,
-                trackCount: data.nb_tracks || tracks.length,
-                tracks,
-                isPublic: data.public ?? true,
-            };
+            return await this.getPlaylistForImport(playlistId);
         } catch (error: any) {
             logger.error("Deezer playlist fetch error:", error.message);
             return null;

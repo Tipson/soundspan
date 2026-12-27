@@ -21,6 +21,24 @@ mock.module("../../lib/api", {
                     },
                 ],
                 health: {
+                    sources: [
+                        {
+                            name: "Last.fm",
+                            available: false,
+                            errors: 2,
+                            lastError: "HTTP 403",
+                            latencyMs: 125,
+                            checkedAt: 1760000000000,
+                        },
+                        {
+                            name: "Deezer",
+                            available: null,
+                            errors: 0,
+                            lastError: null,
+                            latencyMs: null,
+                            checkedAt: null,
+                        },
+                    ],
                     activeStreams: { "yandex:1": 2 },
                     circuits: [
                         {
@@ -70,6 +88,15 @@ test("admin sees server connection state and can disable it without resending cr
     });
     assert.match(container.textContent ?? "", /Яндекс Музыка/);
     assert.match(container.textContent ?? "", /VK Музыка/);
+    assert.match(
+        container.textContent ?? "",
+        /Last.fm.*Ошибка.*125 мс.*HTTP 403/,
+    );
+    assert.match(container.textContent ?? "", /Deezer.*Нет данных/);
+    assert.equal(
+        container.querySelector("time")?.dateTime,
+        new Date(1760000000000).toISOString(),
+    );
     const fields = container.querySelectorAll<HTMLInputElement>(
         'input[type="password"]',
     );

@@ -19,6 +19,7 @@ import {
 
 interface UseQueueRecoveryEffectsOptions {
     refs: PlaybackOrchestratorRefs;
+    vibeMode?: boolean;
     playbackType: "track" | "audiobook" | "podcast" | null;
     queue: readonly unknown[];
     queueLength: number;
@@ -40,6 +41,7 @@ interface UseQueueRecoveryEffectsOptions {
 /** Preserves queue-end auto-match and pending recovery cleanup effects. */
 export function useQueueRecoveryEffects({
     refs,
+    vibeMode,
     playbackType,
     queue,
     queueLength,
@@ -199,20 +201,23 @@ export function useQueueRecoveryEffects({
     ]);
 
     const shouldContinueAtQueueEnd = useCallback(
-        () =>
+        (lookahead = 0) =>
             (typeof navigator === "undefined" || navigator.onLine !== false) &&
-            shouldAutoMatchVibeAtQueueEnd({
-                playbackSourcePolicy: currentTrack?.playbackSourcePolicy,
-                playbackType,
-                queueLength,
-                currentIndex,
-                isShuffle,
-                shuffleIndices,
-                repeatMode,
-                isListenTogether: Boolean(
-                    getListenTogetherSessionSnapshot()?.groupId,
-                ),
-            }),
+            shouldAutoMatchVibeAtQueueEnd(
+                {
+                    playbackSourcePolicy: currentTrack?.playbackSourcePolicy,
+                    playbackType,
+                    queueLength,
+                    currentIndex,
+                    isShuffle,
+                    shuffleIndices,
+                    repeatMode,
+                    isListenTogether: Boolean(
+                        getListenTogetherSessionSnapshot()?.groupId,
+                    ),
+                },
+                lookahead,
+            ),
         [
             currentTrack?.playbackSourcePolicy,
             playbackType,
@@ -224,13 +229,27 @@ export function useQueueRecoveryEffects({
         ],
     );
 
+    // Match Flutter's two-track buffer only for append-only personal Wave.
+    // Audio-DNA may replace the queue, so it must wait for the real end.
+    const lookahead =
+        vibeMode &&
+        currentTrack?.recommendationGenerationId &&
+        currentTrack.recommendationQueueMode !== "finite" &&
+        !currentTrack.radioOrigin
+            ? 2
+            : 0;
     useEffect(() => {
-        if (!shouldContinueAtQueueEnd() || !currentTrack?.id) {
+        if (!shouldContinueAtQueueEnd(lookahead) || !currentTrack?.id) {
             return;
         }
 
         void requestAutoMatchVibe(currentTrack.id);
-    }, [currentTrack?.id, requestAutoMatchVibe, shouldContinueAtQueueEnd]);
+    }, [
+        currentTrack?.id,
+        lookahead,
+        requestAutoMatchVibe,
+        shouldContinueAtQueueEnd,
+    ]);
 
     const continueQueueAfterAutoMatch = useCallback(
         (viaWatchdog: boolean): boolean => {

@@ -1,5 +1,10 @@
+import { preloadFailure, type PreloadFailure } from "./preloadFailure";
 import { createHash, randomUUID } from "node:crypto";
 import { config } from "../config";
+import {
+    diagnosticCaption,
+    projectPlaybackContext,
+} from "./playbackDiagnosticContext";
 
 /**
  * Low-cardinality send result.
@@ -22,12 +27,15 @@ type AlertKind =
     | "server_playback_failure"
     | "flutter_error"
     | "platform_error"
-    | "playback_failure";
+    | "playback_failure"
+    | "preload_failure"
+    | "web_preload_failure";
 type AlertCode =
     | "TRACK_FALLBACK_EXHAUSTED"
     | "FLUTTER_FRAMEWORK"
     | "PLATFORM_RUNTIME"
-    | "PLAYBACK_TERMINAL";
+    | "PLAYBACK_TERMINAL"
+    | "PRELOAD_FAILED";
 
 /** The complete set of fields eligible for the diagnostic document. */
 export interface DiagnosticAlert {
@@ -36,6 +44,18 @@ export interface DiagnosticAlert {
     occurredAt: string;
     stage?: string;
     appVersion?: string;
+    trackId?: string;
+    title?: string;
+    artist?: string;
+    source?: string;
+    reason?: string;
+    errorCode?: string;
+    correlation?: string;
+    httpStatus?: number;
+    elapsedMs?: number;
+    platform?: string;
+    os?: string;
+    preload?: PreloadFailure;
 }
 
 /** Identifies who/what the alert is about without embedding PII: both keys are
@@ -67,6 +87,8 @@ const codes: Record<AlertKind, AlertCode> = {
     flutter_error: "FLUTTER_FRAMEWORK",
     platform_error: "PLATFORM_RUNTIME",
     playback_failure: "PLAYBACK_TERMINAL",
+    preload_failure: "PRELOAD_FAILED",
+    web_preload_failure: "PRELOAD_FAILED",
 };
 
 /**
@@ -160,7 +182,7 @@ export function isValidChatId(chatId: string): boolean {
 
 /**
  * Authoritative validator/projection for the outbound diagnostic document:
- * canonical allowlist only (kind/code/stage/appVersion), no PII, validated
+ * canonical allowlist including bounded playback context, validated
  * and canonicalized UTC timestamp, and a hard 4 KiB bound. Returns the
  * in-memory JSON document or null when the event is not representable;
  * callers treat null as a retryable input rejection and never fall back to
@@ -171,6 +193,7 @@ export function buildDiagnosticAlertDocument(
 ): string | null {
     if (
         !event ||
+        typeof event.kind !== "string" ||
         !Object.hasOwn(codes, event.kind) ||
         codes[event.kind] !== event.code ||
         typeof event.occurredAt !== "string"
@@ -184,6 +207,13 @@ export function buildDiagnosticAlertDocument(
         code: event.code,
         occurredAt,
     };
+    if (event.kind === "web_preload_failure") return null;
+    projectPlaybackContext(event, projection);
+    if (event.kind === "preload_failure") {
+        const parsed = preloadFailure.safeParse(event.preload);
+        if (!parsed.success || event.stage !== "playback") return null;
+        projection.preload = parsed.data;
+    }
     if (typeof event.stage === "string") {
         const canonical =
             STAGES.has(event.stage) ||
@@ -439,6 +469,7 @@ async function transport(
 ): Promise<boolean> {
     const form = new FormData();
     form.set("chat_id", chatId);
+    form.set("caption", diagnosticCaption(body));
     form.set(
         "document",
         new Blob([body], { type: "application/json" }),

@@ -1,3 +1,5 @@
+import { beginPreload, preloadState } from "@/lib/audio/preloadFailure";
+import { resolveQueueAdvance } from "@/lib/audio/queue-advance-policy";
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import type { Podcast, Track } from "@/lib/audio-state-context";
 import type { QueueItem } from "@/lib/queue-item";
@@ -36,6 +38,7 @@ interface UseNextTrackPreloadOptions {
     currentTrack: Track | null;
     currentPodcast: Podcast | null;
     isPlaying: boolean;
+    occurrence?: number;
     queue: QueueItem[];
     currentIndex: number;
     isShuffle: boolean;
@@ -114,6 +117,7 @@ function createWarmupOwnerId(): string {
 
 /** Preloads the next music queue item without changing playback state. */
 export function useNextTrackPreload({
+    occurrence = 0,
     playbackType,
     currentTrack,
     currentPodcast,
@@ -397,26 +401,48 @@ export function useNextTrackPreload({
                           "preload",
                       )
                     : null;
-            const failedPreload = failedNetworkPreloadRef.current;
-            if (
-                failedPreload?.identity === preloadIdentity &&
-                failedPreload.sourceUrl === expectedNetworkYtMusicPreloadUrl &&
-                Date.now() < failedPreload.retryAt
-            ) {
-                // A failed speculative read must not be restarted by every
-                // progress tick. Foreground playback has its own recovery.
-                return;
+            const candidate = resolveQueueAdvance({
+                action: "next",
+                queue,
+                currentIndex,
+                isShuffle,
+                shuffleIndices,
+                repeatMode,
+                canAdvanceTo,
+            });
+            const target =
+                candidate.kind === "track" &&
+                queue[candidate.index] === nextTrack
+                    ? candidate.index
+                    : -1;
+            const previous = preloadState(
+                queue,
+                currentIndex,
+                target,
+                occurrence,
+            );
+            if (previous === "failed" && !hasDeviceCopy) {
+                const failed = failedNetworkPreloadRef.current;
+                if (
+                    !expectedNetworkYtMusicPreloadUrl ||
+                    (failed?.identity === preloadIdentity &&
+                        failed.sourceUrl === expectedNetworkYtMusicPreloadUrl &&
+                        Date.now() < failed.retryAt)
+                )
+                    return;
             }
-            if (preloadIdentity === lastPreloadedTrackIdRef.current) {
+            if (
+                (previous !== null || hasDeviceCopy) &&
+                preloadIdentity === lastPreloadedTrackIdRef.current
+            ) {
                 const existingLease = enginePreloadLeaseRef.current;
                 const existingLeaseMatchesSource =
                     expectedNetworkYtMusicPreloadUrl === null ||
                     existingLease?.sourceUrl ===
                         expectedNetworkYtMusicPreloadUrl;
                 if (existingLease && existingLeaseMatchesSource) {
-                    // The immediate item stayed stable, but a reorder may have
-                    // replaced its tail. Reconcile a fresh generation without
-                    // restarting the real browser preload.
+                    // A device lease can survive a tail edit; failures remain
+                    // attached to the original queue, never its replacement.
                     reconcileAdaptiveWarmup(nextTrack, existingLease);
                     return;
                 }
@@ -439,6 +465,7 @@ export function useNextTrackPreload({
                 !hasDeviceCopy &&
                 (nextTrack.streamSource === "vk" ||
                     nextTrack.streamSource === "yandex") &&
+                previous !== null &&
                 preloadIdentity === lastPreloadedTrackIdRef.current
             )
                 return;
@@ -470,6 +497,66 @@ export function useNextTrackPreload({
                 return;
             }
 
+            const native =
+                nextTrack.streamSource === "vk" ||
+                nextTrack.streamSource === "yandex";
+            const attempt =
+                target >= 0
+                    ? beginPreload(queue, currentIndex, target, occurrence)
+                    : null;
+            const started = Date.now();
+            const info: {
+                phase: "resolve" | "prefix" | "engine";
+                correlation?: string;
+                httpStatus?: number;
+            } = {
+                phase: native && !hasDeviceCopy ? "resolve" : "engine",
+                correlation: globalThis.crypto?.randomUUID?.(),
+            };
+            const fail = (error?: unknown) => {
+                if (!isCurrentRequest() || !attempt?.fail()) return;
+                if (expectedNetworkYtMusicPreloadUrl)
+                    failedNetworkPreloadRef.current = {
+                        identity: preloadIdentity,
+                        sourceUrl: expectedNetworkYtMusicPreloadUrl,
+                        retryAt: Date.now() + 60_000,
+                    };
+                if (!info.correlation) return;
+                const status =
+                    info.httpStatus ??
+                    (error as { status?: number } | undefined)?.status;
+                const httpStatus =
+                    typeof status === "number" && status >= 100 && status <= 599
+                        ? status
+                        : undefined;
+                void api
+                    .reportPreloadFailure({
+                        source:
+                            nextTrack.streamSource === "vk" ||
+                            nextTrack.streamSource === "yandex"
+                                ? nextTrack.streamSource
+                                : nextTrack.youtubeVideoId
+                                  ? "ytmusic"
+                                  : "library",
+                        phase: info.phase,
+                        correlation: info.correlation,
+                        elapsedMs: Math.min(
+                            600000,
+                            Math.max(0, Date.now() - started),
+                        ),
+                        httpStatus,
+                        reason:
+                            error instanceof Error &&
+                            error.name === "TimeoutError"
+                                ? "timeout"
+                                : httpStatus
+                                  ? httpStatus >= 400
+                                      ? "http"
+                                      : "invalid"
+                                  : "unavailable",
+                    })
+                    .catch(() => {});
+            };
             let streamUrl: string;
             let format: string | undefined = "mp3";
 
@@ -505,17 +592,31 @@ export function useNextTrackPreload({
                     lastPreloadedTrackIdRef.current = preloadIdentity;
                     void leaseController
                         .acquire(async (signal) => {
-                            await api.preloadMusicSource(recording, signal);
+                            await api.preloadMusicSource(
+                                recording,
+                                AbortSignal.any([
+                                    signal,
+                                    AbortSignal.timeout(25000),
+                                ]),
+                                info,
+                            );
                             return { url: "", release() {} };
                         }, isCurrentRequest)
                         .then(
-                            () => {
-                                if (isCurrentRequest())
-                                    leaseController.release();
+                            (result) => {
+                                if (!isCurrentRequest()) return;
+                                if (result === null) {
+                                    attempt?.cancel();
+                                    lastPreloadedTrackIdRef.current = null;
+                                } else attempt?.ready();
+                                leaseController.release();
                             },
-                            () => {
-                                if (isCurrentRequest())
-                                    leaseController.release();
+                            (error) => {
+                                if (!isCurrentRequest()) return;
+                                fail(error);
+                                lastPreloadedTrackIdRef.current = null;
+                                readyPreloadedTrackIdRef.current = null;
+                                leaseController.release();
                             },
                         );
                     reconcileAdaptiveWarmup(nextTrack, null);
@@ -584,6 +685,7 @@ export function useNextTrackPreload({
                                 : null;
                         pendingYtMusicPreloadRef.current = null;
                         if (!resolvedUrl) {
+                            attempt?.cancel();
                             lastPreloadedTrackIdRef.current = null;
                             readyPreloadedTrackIdRef.current = null;
                             void warmupCoordinatorRef.current?.clear();
@@ -594,6 +696,7 @@ export function useNextTrackPreload({
                             !options.allowNetworkYouTube &&
                             !isDevicePlaybackSourceUrl(resolvedUrl)
                         ) {
+                            attempt?.cancel();
                             leaseController.release();
                             lastPreloadedTrackIdRef.current = null;
                             readyPreloadedTrackIdRef.current = null;
@@ -605,6 +708,7 @@ export function useNextTrackPreload({
                             format,
                         );
                         if (!preloadLease) {
+                            attempt?.cancel();
                             leaseController.release();
                             lastPreloadedTrackIdRef.current = null;
                             readyPreloadedTrackIdRef.current = null;
@@ -623,20 +727,13 @@ export function useNextTrackPreload({
                                 return;
                             }
                             if (result.state === "ready") {
+                                attempt?.ready();
                                 readyPreloadedTrackIdRef.current =
                                     preloadIdentity;
                                 return;
                             }
-                            if (
-                                result.state === "failed" &&
-                                expectedNetworkYtMusicPreloadUrl !== null
-                            ) {
-                                failedNetworkPreloadRef.current = {
-                                    identity: preloadIdentity,
-                                    sourceUrl: expectedNetworkYtMusicPreloadUrl,
-                                    retryAt: Date.now() + 60_000,
-                                };
-                            }
+                            if (result.state === "failed") fail();
+                            else attempt?.cancel();
                             enginePreloadLeaseRef.current = null;
                             lastPreloadedTrackIdRef.current = null;
                             readyPreloadedTrackIdRef.current = null;
@@ -644,8 +741,9 @@ export function useNextTrackPreload({
                             void warmupCoordinatorRef.current?.clear();
                         });
                     },
-                    () => {
+                    (error) => {
                         if (isCurrentRequest()) {
+                            fail(error);
                             pendingYtMusicPreloadRef.current = null;
                             lastPreloadedTrackIdRef.current = null;
                             readyPreloadedTrackIdRef.current = null;
@@ -661,6 +759,13 @@ export function useNextTrackPreload({
             reconcileAdaptiveWarmup,
             readyPreloadedTrackIdRef,
             isPreloadAdmitted,
+            queue,
+            currentIndex,
+            isShuffle,
+            shuffleIndices,
+            repeatMode,
+            canAdvanceTo,
+            occurrence,
         ],
     );
 

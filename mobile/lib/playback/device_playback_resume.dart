@@ -263,6 +263,12 @@ Map<String, Object?>? _encodeEntry(QueueEntry? entry) {
     'duration':
         recording?.durationSeconds ??
         (track.duration?.inMicroseconds ?? 0) / 1000000,
+    if (track.loudnessLufs != null) 'loudnessLufs': track.loudnessLufs,
+    if (track.truePeakDb != null) 'truePeakDb': track.truePeakDb,
+    if (track.albumLoudnessLufs != null)
+      'albumLoudnessLufs': track.albumLoudnessLufs,
+    if (track.albumTruePeakDb != null)
+      'albumTruePeakDb': track.albumTruePeakDb,
     'mediaSource': source,
     'streamSource': source,
     'provider': {'source': source, ...extra},
@@ -272,7 +278,14 @@ Map<String, Object?>? _encodeEntry(QueueEntry? entry) {
       'name': recording?.artists.join(', ') ?? track.artist,
     },
     if (track.album case final album?)
-      'album': {'id': track.albumId ?? '', 'title': album},
+      'album': {
+        'id': track.albumId ?? '',
+        'title': album,
+        if (track.albumLoudnessLufs != null)
+          'albumLoudnessLufs': track.albumLoudnessLufs,
+        if (track.albumTruePeakDb != null)
+          'albumTruePeakDb': track.albumTruePeakDb,
+      },
     if (recording != null) 'musicSourceRecording': recording.toJson(),
   };
 }
@@ -309,6 +322,14 @@ Track? _decodeTrack(Object? value) {
       artistId: fields.optionalString(artist['id'], 'artist.id'),
       album: fields.optionalString(album['title'], 'album.title'),
       albumId: fields.optionalString(album['id'], 'album.id'),
+      albumLoudnessLufs: fields.number(
+        album['albumLoudnessLufs'] ?? row['albumLoudnessLufs'],
+        'album.albumLoudnessLufs',
+      ),
+      albumTruePeakDb: fields.number(
+        album['albumTruePeakDb'] ?? row['albumTruePeakDb'],
+        'album.albumTruePeakDb',
+      ),
     );
     return track.playable ? track : null;
   } on MappingFailure {

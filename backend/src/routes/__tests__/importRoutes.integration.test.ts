@@ -58,6 +58,15 @@ jest.mock("../../services/genericImportJobRunner", () => ({
     },
 }));
 
+jest.mock("../../services/importResyncService", () => ({
+    IMPORT_RESYNC_MIN_INTERVAL_HOURS: 1,
+    IMPORT_RESYNC_MAX_INTERVAL_HOURS: 168,
+    importResyncService: {
+        setResyncSettings: jest.fn(),
+        requestManualRun: jest.fn(),
+    },
+}));
+
 import { playlistImportService } from "../../services/playlistImportService";
 import { importJobStore } from "../../services/importJobStore";
 import { genericImportJobRunner } from "../../services/genericImportJobRunner";

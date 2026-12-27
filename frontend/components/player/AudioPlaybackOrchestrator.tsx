@@ -349,6 +349,7 @@ export const AudioPlaybackOrchestrator = memo(
             ],
         );
         const playEngagement = H.usePlayEngagementTracking({
+            getSourceUrl: playbackSourceLeaseController.getSourceUrl,
             currentTrack,
             currentIndex,
             localTrackPlaybackOccurrence,
@@ -367,6 +368,7 @@ export const AudioPlaybackOrchestrator = memo(
         });
         const continueQueueAfterAutoMatch = H.useQueueRecoveryEffects({
             refs: orchestratorRefs,
+            vibeMode,
             playbackType,
             queue,
             queueLength: queue.length,
@@ -414,6 +416,7 @@ export const AudioPlaybackOrchestrator = memo(
             preloadNetworkWhenDue,
             consumeReadyCurrentTrackPreload,
         } = H.useNextTrackPreload({
+            occurrence: localTrackPlaybackOccurrence,
             playbackType,
             currentTrack,
             currentPodcast,

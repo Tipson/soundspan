@@ -6,6 +6,7 @@ import { musicBrainzService } from "../musicbrainz";
 import { rateLimiter } from "../rateLimiter";
 import { coverArtService } from "../coverArt";
 import { deezerService } from "../deezer";
+import { DeezerPlaylistImportError } from "../deezerPlaylistImport";
 
 jest.mock("axios");
 
@@ -369,6 +370,187 @@ describe("deezerService", () => {
         ).toBeNull();
     });
 
+
+    describe("complete Deezer playlist import", () => {
+        const track = (id: number) => ({
+            id,
+            title: `Track ${id}`,
+            artist: { name: "Artist" },
+            album: { title: "Album" },
+            duration: 180,
+        });
+
+        it("follows pagination past the first 400 tracks", async () => {
+            const firstPage = Array.from({ length: 400 }, (_, index) =>
+                track(index + 1),
+            );
+            mockAxiosGet
+                .mockResolvedValueOnce({
+                    data: {
+                        id: 100,
+                        title: "Large playlist",
+                        nb_tracks: 401,
+                        tracks: {
+                            data: firstPage,
+                            next: "https://api.deezer.com/playlist/100/tracks?index=400&limit=400",
+                        },
+                    },
+                })
+                .mockResolvedValueOnce({
+                    data: { data: [track(401)], next: null },
+                });
+
+            const playlist = await deezerService.getPlaylistForImport("100");
+
+            expect(playlist.trackCount).toBe(401);
+            expect(playlist.tracks).toHaveLength(401);
+            expect(playlist.tracks[400].deezerId).toBe("401");
+            expect(mockAxiosGet).toHaveBeenCalledTimes(2);
+        });
+
+        it("follows every tracks.next page before reporting the declared count", async () => {
+            mockAxiosGet
+                .mockResolvedValueOnce({
+                    data: {
+                        id: 101,
+                        title: "Long playlist",
+                        nb_tracks: 3,
+                        tracks: {
+                            data: [track(1), track(2)],
+                            next: "https://api.deezer.com/playlist/101/tracks?index=2&limit=2",
+                        },
+                    },
+                })
+                .mockResolvedValueOnce({
+                    data: { data: [track(3)], next: null },
+                });
+
+            const playlist = await deezerService.getPlaylistForImport("101");
+
+            expect(playlist.trackCount).toBe(3);
+            expect(playlist.tracks.map((row) => row.deezerId)).toEqual([
+                "1",
+                "2",
+                "3",
+            ]);
+            expect(mockAxiosGet).toHaveBeenCalledTimes(2);
+            expect(mockAxiosGet).toHaveBeenLastCalledWith(
+                "https://api.deezer.com/playlist/101/tracks?index=2&limit=2",
+                { timeout: 15000 },
+            );
+        });
+
+        it("fails closed when Deezer returns fewer tracks than declared", async () => {
+            const response = {
+                data: {
+                    id: 102,
+                    title: "Short playlist",
+                    nb_tracks: 2,
+                    tracks: { data: [track(1)], next: null },
+                },
+            };
+            mockAxiosGet.mockResolvedValueOnce(response);
+            await expect(
+                deezerService.getPlaylistForImport("102"),
+            ).rejects.toMatchObject({
+                code: "incomplete",
+                providerFailure: false,
+            });
+
+            mockAxiosGet.mockResolvedValueOnce(response);
+            await expect(deezerService.getPlaylist("102")).resolves.toBeNull();
+        });
+
+        it("rejects unsafe continuation links without fetching them", async () => {
+            mockAxiosGet.mockResolvedValueOnce({
+                data: {
+                    id: 103,
+                    title: "Unsafe link",
+                    nb_tracks: 2,
+                    tracks: {
+                        data: [track(1)],
+                        next: "https://evil.example/playlist/103/tracks",
+                    },
+                },
+            });
+
+            await expect(
+                deezerService.getPlaylistForImport("103"),
+            ).rejects.toBeInstanceOf(DeezerPlaylistImportError);
+            expect(mockAxiosGet).toHaveBeenCalledTimes(1);
+        });
+
+        it("fails closed when Deezer repeats a continuation link", async () => {
+            const repeated =
+                "https://api.deezer.com/playlist/106/tracks?index=1&limit=1";
+            mockAxiosGet
+                .mockResolvedValueOnce({
+                    data: {
+                        id: 106,
+                        title: "Looping playlist",
+                        nb_tracks: 3,
+                        tracks: { data: [track(1)], next: repeated },
+                    },
+                })
+                .mockResolvedValueOnce({
+                    data: { data: [track(2)], next: repeated },
+                });
+
+            await expect(
+                deezerService.getPlaylistForImport("106"),
+            ).rejects.toMatchObject({
+                code: "incomplete",
+                providerFailure: false,
+            });
+            expect(mockAxiosGet).toHaveBeenCalledTimes(2);
+        });
+
+        it("fails closed when a continuation page request fails", async () => {
+            mockAxiosGet
+                .mockResolvedValueOnce({
+                    data: {
+                        id: 104,
+                        title: "Broken continuation",
+                        nb_tracks: 2,
+                        tracks: {
+                            data: [track(1)],
+                            next: "https://api.deezer.com/playlist/104/tracks?index=1&limit=1",
+                        },
+                    },
+                })
+                .mockRejectedValueOnce(new Error("page timeout"));
+
+            await expect(
+                deezerService.getPlaylistForImport("104"),
+            ).rejects.toMatchObject({
+                code: "unavailable",
+                providerFailure: true,
+            });
+        });
+
+        it("rejects playlists above the safe import limit before paging", async () => {
+            mockAxiosGet.mockResolvedValueOnce({
+                data: {
+                    id: 105,
+                    title: "Huge playlist",
+                    nb_tracks: 10_001,
+                    tracks: {
+                        data: [track(1)],
+                        next: "https://api.deezer.com/playlist/105/tracks?index=1&limit=1",
+                    },
+                },
+            });
+
+            await expect(
+                deezerService.getPlaylistForImport("105"),
+            ).rejects.toMatchObject({
+                code: "limit",
+                providerFailure: false,
+            });
+            expect(mockAxiosGet).toHaveBeenCalledTimes(1);
+        });
+    });
+
     it("fetches playlists, chart playlists, and search playlists with mapping and errors", async () => {
         mockAxiosGet.mockResolvedValueOnce({
             data: {
@@ -377,7 +559,7 @@ describe("deezerService", () => {
                 description: "desc",
                 creator: { name: "Curator" },
                 picture_medium: "https://img/p100.jpg",
-                nb_tracks: 2,
+                nb_tracks: 1,
                 public: false,
                 tracks: {
                     data: [
@@ -402,7 +584,7 @@ describe("deezerService", () => {
                 id: "100",
                 title: "Playlist 100",
                 creator: "Curator",
-                trackCount: 2,
+                trackCount: 1,
                 isPublic: false,
                 tracks: [
                     expect.objectContaining({

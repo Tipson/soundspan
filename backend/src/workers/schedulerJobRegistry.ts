@@ -44,6 +44,8 @@ export const SCHEDULER_JOB_IDS = {
         "scheduler:remote-album-mbid-resolution:startup",
     remoteAlbumMbidResolutionRepeat:
         "scheduler:remote-album-mbid-resolution:repeat",
+    importResyncStartup: "scheduler:import-resync:startup",
+    importResyncRepeat: "scheduler:import-resync:repeat",
 } as const;
 
 type SchedulerRegistration = {
@@ -344,6 +346,26 @@ export function buildSchedulerJobs(): SchedulerRegistration[] {
             data: { mode: "repeat" },
             opts: {
                 jobId: SCHEDULER_JOB_IDS.remoteAlbumMbidResolutionRepeat,
+                repeat: { every: ONE_HOUR_MS },
+                removeOnComplete: true,
+                removeOnFail: 10,
+            },
+        },
+        {
+            type: SCHEDULER_JOB_TYPES.importResync,
+            data: { mode: "startup" },
+            opts: {
+                jobId: SCHEDULER_JOB_IDS.importResyncStartup,
+                delay: 115_000,
+                removeOnComplete: true,
+                removeOnFail: 10,
+            },
+        },
+        {
+            type: SCHEDULER_JOB_TYPES.importResync,
+            data: { mode: "repeat" },
+            opts: {
+                jobId: SCHEDULER_JOB_IDS.importResyncRepeat,
                 repeat: { every: ONE_HOUR_MS },
                 removeOnComplete: true,
                 removeOnFail: 10,

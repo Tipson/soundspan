@@ -4,6 +4,7 @@ import { genericImportJobRunner } from "../../services/genericImportJobRunner";
 
 const RUN_JOB_NAME = "generic-import-run";
 const RECOVERY_JOB_NAME = "generic-import-recover";
+const RESYNC_JOB_NAME = "generic-import-resync";
 const runPayloadSchema = z
     .object({
         jobId: z.string().trim().min(1).max(128),
@@ -20,6 +21,11 @@ const runPayloadSchema = z
 const recoveryPayloadSchema = z
     .object({
         trigger: z.enum(["startup", "repeat"]),
+    })
+    .strict();
+const resyncPayloadSchema = z
+    .object({
+        jobId: z.string().trim().min(1).max(128),
     })
     .strict();
 
@@ -53,6 +59,16 @@ async function processRecoveryJob(job: Job<unknown>): Promise<void> {
     await genericImportJobRunner.recoverActiveJobs();
 }
 
+async function processResyncJob(job: Job<unknown>): Promise<void> {
+    const parsed = resyncPayloadSchema.safeParse(job.data);
+    if (!parsed.success) {
+        throw new Error("Invalid generic import resync payload");
+    }
+    const { importResyncService } =
+        await import("../../services/importResyncService");
+    await importResyncService.resyncJob(parsed.data.jobId);
+}
+
 /**
  * Validates and executes one generic-import queue operation.
  */
@@ -62,6 +78,8 @@ export async function processGenericImport(job: Job<unknown>): Promise<void> {
         await processRunJob(job);
     } else if (job.name === RECOVERY_JOB_NAME) {
         await processRecoveryJob(job);
+    } else if (job.name === RESYNC_JOB_NAME) {
+        await processResyncJob(job);
     } else {
         throw new Error(`Unsupported generic import queue job "${job.name}"`);
     }

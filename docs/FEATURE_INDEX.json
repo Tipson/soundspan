@@ -390,6 +390,7 @@
                     "shareLinks.ts"
                 ],
                 "services": [
+                    "importResyncService.ts",
                     "playlistImportService.ts",
                     "playlistTrackResolution.ts",
                     "spotify.ts",
@@ -408,9 +409,11 @@
             "tests": {
                 "backend_route": [
                     "playlistsRuntime.test.ts",
-                    "importRoutes.integration.test.ts"
+                    "importRoutes.integration.test.ts",
+                    "importResyncRoutes.test.ts"
                 ],
                 "backend_contract": [
+                    "importResyncService.test.ts",
                     "programmaticPlaylistArtistCap.test.ts",
                     "spotifyImportMatchConcurrency.test.ts",
                     "spotifyImportModuleBoundariesRuntime.test.ts",

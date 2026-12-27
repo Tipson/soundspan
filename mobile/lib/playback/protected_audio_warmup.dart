@@ -1,3 +1,4 @@
+import '../core/model/app_failure.dart';
 import '../core/model/owner_key.dart';
 import '../core/model/track_ref.dart';
 import '../downloads/protected_media_fetcher.dart';
@@ -39,6 +40,7 @@ final class ProtectedAudioWarmup {
       cancellation: cancellation,
     );
     await check();
+    cancellation.preloadPhase = 'prefix';
     final response = await fetcher.open(
       media,
       fence,
@@ -49,7 +51,13 @@ final class ProtectedAudioWarmup {
     try {
       await check();
       // Servers may ignore Range and return a full 200 body. Never drain it.
-      if (response.statusCode != 206) return;
+      if (response.statusCode == 200) return;
+      if (response.statusCode != 206) {
+        throw AppFailure(
+          code: 'prefix_http', message: 'Не удалось подготовить аудио.',
+          statusCode: response.statusCode,
+        );
+      }
       var bytes = 0;
       await for (final chunk in response.body) {
         await check();
@@ -58,6 +66,9 @@ final class ProtectedAudioWarmup {
         if (remaining <= 0) break;
         bytes += chunk.length <= remaining ? chunk.length : remaining;
         if (bytes >= maxWarmBytes) break;
+      }
+      if (bytes == 0) {
+        throw const AppFailure(code: 'invalid_prefix', message: 'Пустое аудио.');
       }
     } finally {
       await response.close();

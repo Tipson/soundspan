@@ -32,6 +32,7 @@ const SOURCE_RECOVERY_OUTCOMES = new Set([
     "exhausted",
 ]);
 const NUMBER_FIELDS = [
+    "reportDuration",
     "lastEngineCommandAgeMs",
     "diagnosticsVersion",
     "currentTimeSec",
@@ -61,6 +62,8 @@ const BOOLEAN_FIELDS = [
     "localSource",
 ];
 const CODE_FIELDS = [
+    "reportSource",
+    "reportSourceId",
     "frontendBuildId",
     "playbackRunId",
     "sourceKind",

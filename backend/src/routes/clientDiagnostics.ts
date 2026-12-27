@@ -1,3 +1,8 @@
+import {
+    logPreloadFailure,
+    preloadFailure,
+    type PreloadFailure,
+} from "../services/preloadFailure";
 import express, { Router } from "express";
 import type {
     ErrorRequestHandler,
@@ -8,8 +13,17 @@ import type {
 } from "express";
 import rateLimit from "express-rate-limit";
 
-type Kind = "flutter_error" | "platform_error" | "playback_failure";
-type Code = "FLUTTER_FRAMEWORK" | "PLATFORM_RUNTIME" | "PLAYBACK_TERMINAL";
+type Kind =
+    | "flutter_error"
+    | "platform_error"
+    | "playback_failure"
+    | "preload_failure"
+    | "web_preload_failure";
+type Code =
+    | "FLUTTER_FRAMEWORK"
+    | "PLATFORM_RUNTIME"
+    | "PLAYBACK_TERMINAL"
+    | "PRELOAD_FAILED";
 type Stage = "render" | "runtime" | "playback";
 
 /** Deliberately excludes eventId and all request/principal data. */
@@ -20,6 +34,7 @@ export interface MobileDiagnosticAlert {
     occurredAt: string;
     stage?: Stage;
     appVersion?: string;
+    preload?: PreloadFailure;
 }
 export type DiagnosticSenderResult =
     | "sent"
@@ -50,6 +65,8 @@ const CODES: Record<Kind, Code> = {
     flutter_error: "FLUTTER_FRAMEWORK",
     platform_error: "PLATFORM_RUNTIME",
     playback_failure: "PLAYBACK_TERMINAL",
+    preload_failure: "PRELOAD_FAILED",
+    web_preload_failure: "PRELOAD_FAILED",
 };
 const ALLOWED = new Set([
     "v",
@@ -59,6 +76,7 @@ const ALLOWED = new Set([
     "occurredAt",
     "stage",
     "appVersion",
+    "preload",
 ]);
 
 function parseEvent(
@@ -108,7 +126,15 @@ function parseEvent(
             !VERSION.test(body.appVersion))
     )
         return null;
+    const details = preloadFailure.safeParse(body.preload);
+    if (
+        body.code === "PRELOAD_FAILED"
+            ? !details.success || body.stage !== "playback"
+            : body.preload !== undefined
+    )
+        return null;
     const event: MobileDiagnosticAlert = {
+        ...(details.success ? { preload: details.data } : {}),
         v: 1,
         kind: body.kind as Kind,
         code: body.code as Code,
@@ -141,8 +167,20 @@ function parseEvent(
  *             properties:
  *               v: { type: integer, enum: [1] }
  *               eventId: { type: string, format: uuid, description: UUID v4 }
- *               kind: { type: string, enum: [flutter_error, platform_error, playback_failure] }
- *               code: { type: string, enum: [FLUTTER_FRAMEWORK, PLATFORM_RUNTIME, PLAYBACK_TERMINAL], description: Must match kind }
+ *               kind: { type: string, enum: [flutter_error, platform_error, playback_failure, preload_failure, web_preload_failure] }
+ *               code: { type: string, enum: [FLUTTER_FRAMEWORK, PLATFORM_RUNTIME, PLAYBACK_TERMINAL, PRELOAD_FAILED], description: Must match kind }
+ *               preload:
+ *                 type: object
+ *                 description: Required only for PRELOAD_FAILED at playback stage. Web reports are local only.
+ *                 additionalProperties: false
+ *                 required: [phase, source, reason, elapsedMs, correlation]
+ *                 properties:
+ *                   phase: { type: string, enum: [probe, resolve, prefix, engine] }
+ *                   source: { type: string, enum: [vk, yandex, library, ytmusic] }
+ *                   reason: { type: string, enum: [timeout, unavailable, http, invalid, network] }
+ *                   httpStatus: { type: integer, minimum: 100, maximum: 599 }
+ *                   elapsedMs: { type: integer, minimum: 0, maximum: 600000 }
+ *                   correlation: { type: string, format: uuid }
  *               occurredAt: { type: string, format: date-time, description: UTC timestamp }
  *               stage: { type: string, enum: [render, runtime, playback] }
  *               appVersion: { type: string, maxLength: 32, description: Numeric version with optional numeric build suffix }
@@ -219,6 +257,15 @@ export function createMobileDiagnosticsRouter(
                 return res
                     .status(400)
                     .json({ error: "Invalid diagnostic event" });
+            if (parsed.event.preload) {
+                const web = parsed.event.kind === "web_preload_failure";
+                logPreloadFailure(
+                    web ? "web" : "mobile",
+                    parsed.event.preload,
+                    Date.parse(parsed.event.occurredAt),
+                );
+                if (web) return res.status(202).end();
+            }
             if (!deps.enabled) return res.status(202).end();
             try {
                 const result = await deps.sendDiagnosticAlert(parsed.event, {

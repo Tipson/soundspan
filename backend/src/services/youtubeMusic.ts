@@ -26,6 +26,10 @@ import {
     classifyYouTubeRadioFailure,
     YouTubeRadioResponseError,
 } from "./youtubeRadioDiagnostics";
+import {
+    YOUTUBE_PLAYLIST_IMPORT_REQUEST_LIMIT,
+    YOUTUBE_PLAYLIST_IMPORT_TIMEOUT_MS,
+} from "./youtubePlaylistImport";
 export type {
     YtMusicPlayableAlternate,
     YtMusicPlayableAlternateInput,
@@ -2025,6 +2029,41 @@ class YouTubeMusicService {
         const { data } = await this.client.get(`/playlist/${encodedId}`, {
             params: { limit, ...(userId ? { user_id: userId } : {}) },
             timeout: 15_000,
+        });
+        return data;
+    }
+
+    /**
+     * Fetch a playlist for import without the browse response cap. Requests one
+     * entry beyond the safe import limit so a provider-side cap is observable
+     * before any playlist is created.
+     */
+    async getPlaylistForImport(
+        playlistId: string,
+        userId?: string,
+    ): Promise<{
+        id: string;
+        title: string;
+        description: string;
+        trackCount: number;
+        thumbnailUrl: string | null;
+        tracks: Array<{
+            videoId: string;
+            title: string;
+            artist: string;
+            artists: string[];
+            album: string;
+            duration: number;
+            thumbnailUrl: string | null;
+        }>;
+    }> {
+        const encodedId = encodeProviderPathSegment(playlistId, "playlist id");
+        const { data } = await this.client.get(`/playlist/${encodedId}`, {
+            params: {
+                limit: YOUTUBE_PLAYLIST_IMPORT_REQUEST_LIMIT,
+                ...(userId ? { user_id: userId } : {}),
+            },
+            timeout: YOUTUBE_PLAYLIST_IMPORT_TIMEOUT_MS,
         });
         return data;
     }

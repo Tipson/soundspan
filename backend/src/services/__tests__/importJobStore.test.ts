@@ -1207,4 +1207,61 @@ describe("import job store", () => {
             }),
         });
     });
+
+    it("keeps resync baseline internals out of owner job payloads", async () => {
+        const { prisma } = setupImportJobStoreMocks();
+        const persisted = {
+            id: "job-resync",
+            userId: "user-1",
+            sourceType: "spotify",
+            sourceId: "source-1",
+            sourceUrl: "https://open.spotify.com/playlist/source-1",
+            normalizedSource: "spotify:source-1",
+            playlistName: "Mix",
+            requestedPlaylistName: null,
+            status: "completed",
+            progress: 100,
+            summary: {
+                total: 1,
+                local: 1,
+                youtube: 0,
+                tidal: 0,
+                unresolved: 0,
+            },
+            resolvedTracks: null,
+            createdPlaylistId: "playlist-1",
+            resolutionStartedAt: null,
+            resolutionProcessed: 1,
+            resolutionAttempt: 0,
+            error: null,
+            resyncEnabled: true,
+            resyncIntervalHours: 12,
+            resyncNextRunAt: new Date("2026-12-27T12:00:00.000Z"),
+            resyncLastAttemptAt: null,
+            resyncLastSuccessAt: null,
+            resyncLastError: null,
+            resyncFailureCount: 0,
+            resyncLeaseUntil: null,
+            resyncSnapshot: {
+                version: 1,
+                knownSourceKeys: ["meta:a|b"],
+            },
+            createdAt: new Date("2026-12-27T10:00:00.000Z"),
+            updatedAt: new Date("2026-12-27T11:00:00.000Z"),
+        };
+        (prisma.importJob.findUnique as jest.Mock).mockResolvedValue(persisted);
+
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const { importJobStore } = require("../importJobStore");
+        const job = await importJobStore.getJob("job-resync");
+
+        expect(job).toEqual(
+            expect.objectContaining({
+                resyncEnabled: true,
+                resyncIntervalHours: 12,
+                resyncFailureCount: 0,
+            }),
+        );
+        expect(job).not.toHaveProperty("resyncSnapshot");
+    });
 });

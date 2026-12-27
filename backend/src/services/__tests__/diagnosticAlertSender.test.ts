@@ -63,6 +63,38 @@ async function sentDocument(
 }
 
 describe("authoritative validator (buildDiagnosticAlertDocument)", () => {
+    it.each([
+        "https://example.test",
+        "me@example.test",
+        "@someone",
+        "Cookie: sid=private",
+        "Bearer private",
+        "line\nstack",
+        "a".repeat(128),
+        "example.com",
+        "token private",
+    ])("drops unsafe catalog data: %s", async (value) => {
+        const unsafe = {
+            title: value,
+            artist: value,
+            trackId: value,
+            reason: value,
+            source: value,
+            correlation: value,
+            httpStatus: 600,
+            elapsedMs: -1,
+            errorCode: value,
+            platform: value,
+            os: value,
+        };
+        expect(await sentDocument({}, unsafe)).toEqual(event);
+        expect(
+            await sentDocument(
+                {},
+                { ...unsafe, source: "ytmusic", trackId: "invalid" },
+            ),
+        ).toEqual({ ...event, source: "ytmusic" });
+    });
     it("accepts the canonical kind/code pairs", () => {
         const pairs = {
             server_playback_failure: "TRACK_FALLBACK_EXHAUSTED",
@@ -516,12 +548,65 @@ describe("sendDiagnosticAlert production adapter (mocked store and transport)", 
         expect(cancel).toHaveBeenCalledTimes(1);
     });
 
+    it("summarizes opted-in preload details without accepting server fields", async () => {
+        reserveThen(0);
+        fetchMock.mockResolvedValue({ ok: true });
+        expect(
+            await sendDiagnosticAlert(
+                {
+                    ...event,
+                    kind: "preload_failure",
+                    code: "PRELOAD_FAILED",
+                    stage: "playback",
+                    source: "ytmusic",
+                    title: "Private",
+                    trackId: "Abc123_-XYZ",
+                    platform: "server",
+                    preload: {
+                        phase: "probe",
+                        source: "vk",
+                        reason: "http",
+                        httpStatus: 429,
+                        elapsedMs: 50,
+                        correlation: "11111111-1111-4111-8111-111111111111",
+                    },
+                },
+                scope,
+            ),
+        ).toBe("sent");
+        const form = fetchMock.mock.calls[0][1].body as FormData;
+        expect(form.get("caption")).toContain("vk · playback · probe · 50 мс");
+        expect(form.get("caption")).toContain("HTTP 429");
+        for (const text of [
+            form.get("caption"),
+            await (form.get("document") as File).text(),
+        ])
+            expect(text).not.toMatch(/Private|Abc123|ytmusic|server/);
+    });
+
     it("sends the canonical document to the fixed Telegram endpoint", async () => {
         reserveThen(0);
         fetchMock.mockResolvedValue({ ok: true });
+        const details = {
+            trackId: "Abc123_-XYZ",
+            title: "Путь",
+            artist: "Группа",
+            source: "ytmusic",
+            httpStatus: 503,
+            reason: "no_playable_match",
+            elapsedMs: 720,
+            correlation: "1234567890abcdef",
+            platform: "server",
+            os: "linux",
+        };
 
         const outcome = await sendDiagnosticAlert(
-            { ...event, stage: "terminal", appVersion: "1.2.3.4+45" },
+            {
+                ...event,
+                ...details,
+                stage: "terminal",
+                appVersion: "1.2.3.4+45",
+            },
             scope,
         );
 
@@ -571,10 +656,25 @@ describe("sendDiagnosticAlert production adapter (mocked store and transport)", 
 
         const form = init.body as FormData;
         expect(form.get("chat_id")).toBe(VALID_CHAT_ID);
+        const caption = form.get("caption") as string;
+        for (const part of [
+            "Группа — Путь",
+            details.trackId,
+            "ytmusic",
+            "terminal",
+            "HTTP 503",
+            "нет подходящей записи",
+            event.code,
+        ])
+            expect(caption).toContain(part);
+        expect(caption.length).toBeLessThanOrEqual(1024);
+        expect(caption).not.toMatch(/private|secret/);
+        expect(form.has("parse_mode")).toBe(false);
         const file = form.get("document") as File;
         expect(file.name).toBe("diagnostic.json");
         const body = JSON.parse(await file.text()) as DiagnosticAlert;
         expect(body).toEqual({
+            ...details,
             kind: event.kind,
             code: event.code,
             occurredAt: event.occurredAt,

@@ -50,6 +50,7 @@ final class QueueCoordinator implements PlaybackController {
   final SessionAuthority authority;
   final PlaybackEngine engine;
   final PrepareAudio prepare;
+  String? Function(QueueSnapshot)? takeFailedPreload;
   FiniteQueueAdmissionCoordinator? _finiteAdmission;
   StreamSubscription<void>? _finiteChanges;
   int _finiteObservedMutation = 0;
@@ -1793,7 +1794,10 @@ final class QueueCoordinator implements PlaybackController {
       if (!current()) return;
     }
     final byId = {for (final entry in _entries) entry.entryId: entry};
+    final failed = takeFailedPreload?.call(admission);
     bool allowed(String id) {
+      if (completion && _repeat != QueueRepeat.one && failed != null &&
+          (id == failed || id == _current)) return false;
       final entry = byId[id];
       return entry != null &&
           admission.allowsRecommendation(entry.track.ref, entry.context);

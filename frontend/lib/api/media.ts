@@ -6,6 +6,25 @@ import {
     type TrackAudioTarget,
 } from "../audio/trackAudioVersions";
 
+/** Shared moderation folders. */
+export type ReportStatus = "open" | "resolved" | "dismissed";
+
+/** Administrator-safe report projection with an optional validated editor target. */
+export interface PlaybackReportRow {
+    id: string;
+    reason: string;
+    trackId: string;
+    artist: string | null;
+    title: string | null;
+    source: string | null;
+    sourceKind: string | null;
+    position: number | null;
+    duration: number | null;
+    observedAt: string;
+    user: { username: string };
+    target: TrackAudioTarget | null;
+}
+
 /** Staged and published immutable audio IDs visible to an administrator. */
 export interface TrackAudioVersions {
     draftId: string | null;
@@ -17,6 +36,16 @@ export interface TrackAudioCandidateQuery {
     title: string;
     artist: string;
     duration: number;
+}
+
+/** Administrative review of one exact standard or published recording. */
+export interface AudioReview
+    extends TrackAudioTarget, TrackAudioCandidateQuery {
+    id: string;
+    version: string;
+    status: "PENDING" | "CENSORED" | "DISMISSED";
+    reports: number;
+    plays: number;
 }
 
 const trackAudioCandidateSource = z.enum(["youtube", "vk", "yandex"]);
@@ -72,6 +101,68 @@ function preferWideYouTubeThumbnail(coverId: string): string {
 /** Add media-domain operations to an API client base class. */
 export function WithMedia<TBase extends ApiClientConstructor>(Base: TBase) {
     abstract class MediaApi extends Base {
+        /** Read one page of shared playback reports. */
+        getPlaybackReports(status: ReportStatus, cursor?: string) {
+            const query = new URLSearchParams({ status });
+            if (cursor) query.set("cursor", cursor);
+            return this.request<{
+                items: PlaybackReportRow[];
+                next: string | null;
+            }>(`/track-audio/reports?${query}`);
+        }
+
+        /** Moderate independently of publishing audio. */
+        setPlaybackReportStatus(id: string, status: ReportStatus) {
+            return this.request<{ status: ReportStatus }>(
+                `/track-audio/reports/${encodeURIComponent(id)}`,
+                {
+                    method: "PATCH",
+                    body: JSON.stringify({ status }),
+                },
+            );
+        }
+
+        /** Attach one actual web stream to its play receipt. */
+        attributeAudioListen(
+            target: TrackAudioTarget,
+            playId: string,
+            publishedId: string | null,
+        ) {
+            return this.request<void>(`${trackAudioEndpoint(target)}/listen`, {
+                method: "POST",
+                body: JSON.stringify({ playId, publishedId }),
+            });
+        }
+        /** Report a censored or shortened recording, without changing publication. */
+        reportCensoredAudio(
+            target: TrackAudioTarget,
+            playId: string,
+            hints: TrackAudioCandidateQuery,
+        ) {
+            return this.request<void>(`${trackAudioEndpoint(target)}/report`, {
+                method: "POST",
+                body: JSON.stringify({ playId, ...hints }),
+            });
+        }
+        /** Read the admin queue and aggregate count for confirmed versions. */
+        getAudioReviews(page: number, signal: AbortSignal) {
+            return this.request<{
+                items: AudioReview[];
+                confirmedPlays: number;
+                hasNext: boolean;
+            }>(`/track-audio/reviews?page=${page}`, {
+                signal,
+                cache: "no-store",
+            });
+        }
+        /** Decide only the revision under review. */
+        decideAudioReview(id: string, status: "CENSORED" | "DISMISSED") {
+            return this.request<void>(
+                `/track-audio/reviews/${encodeURIComponent(id)}`,
+                { method: "PATCH", body: JSON.stringify({ status }) },
+            );
+        }
+
         /** Read the optional default audio version within the startup budget. */
         async getPublishedTrackAudioUrl(
             target: TrackAudioTarget,

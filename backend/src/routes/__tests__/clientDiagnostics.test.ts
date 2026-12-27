@@ -1,6 +1,12 @@
 import express, { RequestHandler } from "express";
 import request from "supertest";
 import { createMobileDiagnosticsRouter } from "../clientDiagnostics";
+import { logPreloadFailure } from "../../services/preloadFailure";
+
+jest.mock("../../services/preloadFailure", () => ({
+    ...jest.requireActual("../../services/preloadFailure"),
+    logPreloadFailure: jest.fn(),
+}));
 
 const now = Date.parse("2026-01-01T12:00:00.000Z");
 const event = {
@@ -45,6 +51,51 @@ const post = (app: express.Express) =>
         .set("x-test-user", "principal-a");
 
 describe("mobile diagnostics boundary", () => {
+    it("only accepts closed preload fields and projects the correlation", async () => {
+        const { app, send } = setup();
+        const preload = {
+            source: "vk",
+            phase: "prefix",
+            reason: "http",
+            httpStatus: 503,
+            elapsedMs: 214,
+            correlation: "123e4567-e89b-42d3-b456-426614174001",
+        };
+        const body = {
+            ...event,
+            kind: "preload_failure",
+            code: "PRELOAD_FAILED",
+            stage: "playback",
+            preload,
+        };
+        await post(app).send(body).expect(202);
+        expect(send.mock.calls[0][0].preload).toEqual(preload);
+        await post(app)
+            .send({ ...body, kind: "web_preload_failure" })
+            .expect(202);
+        expect(logPreloadFailure).toHaveBeenCalledWith(
+            "web",
+            preload,
+            Date.parse(event.occurredAt),
+        );
+        for (const extra of [
+            { url: "private" },
+            { reason: "private" },
+            { source: "private" },
+            { httpStatus: 700 },
+            { elapsedMs: -5 },
+            { correlation: "private" },
+        ]) {
+            await post(app)
+                .send({ ...body, preload: { ...preload, ...extra } })
+                .expect(400);
+        }
+        await post(app)
+            .send({ ...event, preload })
+            .expect(400);
+        expect(send).toHaveBeenCalledTimes(1);
+    });
+
     it("authenticates and projects the event independently of the principal and wire id", async () => {
         const { app, send } = setup();
         await request(app)

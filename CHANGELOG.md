@@ -5,6 +5,35 @@
 - Resolve equivalent Yandex and VK duplicates by stable track ID and accept two-digit catalog track labels without widening duration or version checks. Provider diagnostics distinguish empty, rejected and ambiguous results.
 - Race approved replacements with catalog discovery and YouTube startup. On retryable upstream failures, allow verified recovery and catalog playback to finish independently; keep the winning representation for range requests.
 - Limit Sefon playback discovery to four seconds and two concurrent attempts. Separate speculative YouTube challenge backoff from listener playback while preserving provider-wide minimum request spacing.
+## Playback diagnostics
+
+- Include available YouTube Music recording details, primary HTTP or network failure, alternate lookup outcome, timing and a short session fingerprint in terminal server diagnostics. Telegram documents carry a plain-text summary derived from the same filtered fields.
+
+## Next-track preparation
+
+- Skip a failed speculative successor once on natural advance in web and mobile queues. Manual selection and repeat-one remain independent of warmup failures.
+- Correlate server probes and client failures in a bounded local journal. Opted-in mobile diagnostics include the same closed failure fields without media URLs or exception text.
+## Playback reports
+
+- Report broken or censored recordings, wrong versions and other issues from the web player. Administrators can review the shared queue, open the exact recording in the audio editor, resolve, dismiss or reopen reports.
+## Audio review
+
+- Report censored or shortened web streams from the track menu. Administrators review versions, see confirmed play counts and open the Sefon/manual upload editor without automatic publication.
+## Music source diagnostics
+
+- Show administrators the last observed HTTP result, latency, timestamp and error counts for twelve music services without sending probe requests.
+## Personal Wave continuity
+
+- Web and PWA request the next personal Wave batch with two tracks left, preserving the queued next song and its audio preload. A slow earlier request cannot block a final attempt at the actual end.
+## Imported playlist refresh
+
+- Let an owner opt a completed Spotify, Yandex, YouTube Music or Deezer URL import into a periodic append-only refresh of its source playlist. Resync is off by default; `PUT /api/import/jobs/:jobId/resync` enables it and `POST /api/import/jobs/:jobId/resync/run` queues an immediate run only for an opted-in owned job.
+- Record a source-position baseline on the first successful run without changing the playlist, then append only positions not observed before in that job. Never remove, reorder or re-add a known position, so manual edits, removals and track replacements survive; skip a new position whose resolved track is already in the playlist.
+- Bound one refresh to 2,000 source positions and 100 appended positions, remember up to 5,000 positions per job, retry transient provider failures after an hour, and disable resync for permanent failures such as a missing playlist or oversized source. A 15-minute worker lease and the existing playlist mutation lock prevent duplicate work.
+- Gate automatic scheduling behind the default-off `importResyncEnabled` system setting and `importResyncIntervalHours` (1–168, default 24). An hourly scheduler sweep enqueues only due jobs, and `GET /api/admin/import-resync` reports the switch, interval, eligible and due job counts, last success and recent bounded failure codes without source URLs.
+## YouTube Music spool maintenance
+
+- Add opt-in idle expiry and bounded LRU trimming, with a read-only preview and the streamer's existing reader protections.
 
 ## External-service recovery and proxy trust
 
@@ -44,6 +73,8 @@
 
 ## Unreleased
 
+- Import complete Deezer, YouTube and YouTube Music playlists beyond the first provider page, and fail with an explicit error instead of creating a truncated playlist when the source omits tracks or exceeds the 10,000-track import limit.
+- Keep saved and cross-device resumed playback queues measured: stored track and album loudness values survive the playback-state round trip so volume leveling still applies after restoring a queue, while queues of unmeasured tracks stay unchanged.
 - Rank matching catalog recordings, try Sefon for exact playable audio and reuse the winning source response for the first matching playback request.
 
 - Race YouTube Music, Yandex and VK for new playback sessions and re-resolve the same YouTube recording when web playback loses its stream.

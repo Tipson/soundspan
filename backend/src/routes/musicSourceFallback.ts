@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readYouTubeRecoveryRecording } from "../services/musicSources/youtubeRecoveryRecording";
 import type { Readable } from "node:stream";
 import { waitForInitialStreamAudio } from "../utils/waitForInitialStreamAudio";
@@ -43,7 +44,7 @@ const fallback = createMusicSourceFallback({
             signal,
             readYouTubeRecoveryRecording,
         ),
-    exhausted: (userId, sessionId, videoId) => {
+    exhausted: (userId, sessionId, videoId, details) => {
         // Terminal server fallback exhaustion only: fire-and-forget, scrubbed
         // to server-owned scope; cancellation and recovery never reach here.
         void sendDiagnosticAlert(
@@ -52,6 +53,15 @@ const fallback = createMusicSourceFallback({
                 code: "TRACK_FALLBACK_EXHAUSTED",
                 occurredAt: new Date().toISOString(),
                 stage: "terminal",
+                ...details,
+                source: "ytmusic",
+                trackId: videoId,
+                correlation: createHash("sha256")
+                    .update(sessionId)
+                    .digest("hex")
+                    .slice(0, 16),
+                platform: "server",
+                os: process.platform,
             },
             { principalKey: userId, dedupeKey: `${sessionId}:${videoId}` },
         ).catch(() => {

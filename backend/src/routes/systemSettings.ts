@@ -90,6 +90,8 @@ const systemSettingsSchema = z.object({
     autoSync: z.boolean().optional(),
     autoEnrichMetadata: z.boolean().optional(),
     libraryDeletionEnabled: z.boolean().optional(),
+    importResyncEnabled: z.boolean().optional(),
+    importResyncIntervalHours: z.number().int().min(1).max(168).optional(),
 
     // Advanced Settings
     maxConcurrentDownloads: z.number().optional(),
@@ -197,6 +199,8 @@ router.get("/", async (req, res) => {
                     autoSync: true,
                     autoEnrichMetadata: true,
                     libraryDeletionEnabled: false,
+                    importResyncEnabled: false,
+                    importResyncIntervalHours: 24,
                     maxConcurrentDownloads: 3,
                     downloadRetryAttempts: 3,
                     transcodeCacheMaxGb: 10,

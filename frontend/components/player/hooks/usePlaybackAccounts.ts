@@ -98,7 +98,11 @@ export function useAutoMatchVibe({
                     if (requestRadioOriginKeyRef.current === radioOriginKey) {
                         return autoMatchVibePromiseRef.current;
                     }
-                } else return Promise.resolve(NO_AUTO_MATCH_VIBE_RESULT);
+                } else if (!options?.force) {
+                    // A previous seed's speculative request cannot commit after
+                    // navigation. It must not block recovery at the actual end.
+                    return Promise.resolve(NO_AUTO_MATCH_VIBE_RESULT);
+                }
             }
 
             const now = Date.now();

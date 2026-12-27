@@ -168,6 +168,57 @@ export function ServerMusicSources() {
                     </p>
                 ) : null}
             </div>
+            {health?.sources?.length ? (
+                <details className="text-sm text-content-secondary">
+                    <summary className="cursor-pointer py-3 font-medium text-content">
+                        Состояние источников
+                    </summary>
+                    <p>
+                        Последний HTTP-запрос и число ошибок с запуска этого
+                        экземпляра API. Для YouTube Music показан ответ
+                        стримера. Обновление не запускает проверок.
+                    </p>
+                    <ul className="mt-3 grid gap-2 sm:grid-cols-2">
+                        {health.sources.map((source) => (
+                            <li
+                                key={source.name}
+                                className="rounded-xl bg-white/5 p-3"
+                            >
+                                <strong className="text-content">
+                                    {source.name}
+                                </strong>{" "}
+                                ·{" "}
+                                {source.available === null
+                                    ? "Нет данных"
+                                    : source.available
+                                      ? "Доступен"
+                                      : "Ошибка"}
+                                {source.checkedAt !== null && (
+                                    <>
+                                        <p>
+                                            <time
+                                                dateTime={new Date(
+                                                    source.checkedAt,
+                                                ).toISOString()}
+                                            >
+                                                {new Date(
+                                                    source.checkedAt,
+                                                ).toLocaleString("ru-RU")}
+                                            </time>{" "}
+                                            · {source.latencyMs} мс
+                                        </p>
+                                        <p>
+                                            Ошибок: {source.errors}
+                                            {source.lastError &&
+                                                ` · Последняя: ${source.lastError}`}
+                                        </p>
+                                    </>
+                                )}
+                            </li>
+                        ))}
+                    </ul>
+                </details>
+            ) : null}
             {providers.map(({ id, name }) => {
                 const state = connections.find((c) => c.provider === id);
                 const usage = health?.usage?.providers[id];

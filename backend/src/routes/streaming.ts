@@ -116,12 +116,21 @@ async function acceptClientMetric(
         }
         if (event === "player.user_report") {
             try {
-                await recordPlaybackFeedback(
+                const feedback = await recordPlaybackFeedback(
                     userId,
                     data.diagnostic.id,
                     data.diagnostic.observedAtMs,
                     fields,
                 );
+                if (feedback === "throttled") {
+                    res.setHeader("Retry-After", "60");
+                    return sendRouteError(
+                        res,
+                        429,
+                        "Playback reports rate limited",
+                        { retryAfterSeconds: 60 },
+                    );
+                }
             } catch {
                 res.setHeader("Retry-After", "10");
                 return sendRouteError(

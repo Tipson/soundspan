@@ -90,6 +90,14 @@ jest.mock("music-metadata", () => ({ parseFile: jest.fn() }), {
 jest.mock("../../utils/db", () => ({
     prisma: {
         track: { findUnique: jest.fn() },
+        playbackReport: { findMany: jest.fn(), updateMany: jest.fn() },
+        play: { findFirst: jest.fn(), updateMany: jest.fn(), count: jest.fn() },
+        trackAudioRevision: {
+            upsert: jest.fn(),
+            findMany: jest.fn(),
+            updateMany: jest.fn(),
+        },
+        trackAudioReport: { upsert: jest.fn() },
         trackAudioVersion: {
             findUnique: jest.fn(),
             findFirst: jest.fn(),
@@ -104,6 +112,45 @@ const app = express();
 app.use(express.json());
 app.use("/api/track-audio", router);
 const base = "/api/track-audio/library/track-1";
+const reports = "/api/track-audio/reports";
+test("only administrators can read or moderate playback reports", async () => {
+    await request(app).get(reports).expect(401);
+    await request(app).get(reports).set("x-user", "listener").expect(403);
+    await request(app)
+        .patch(`${reports}/abc`)
+        .set("x-user", "listener")
+        .expect(403);
+    await request(app)
+        .patch(`${reports}/abc`)
+        .set("x-user", "admin")
+        .send({ status: "unknown" })
+        .expect(400);
+    jest.mocked(prisma.playbackReport.updateMany).mockResolvedValueOnce({
+        count: 1,
+    });
+    await request(app)
+        .patch(`${reports}/abc`)
+        .set("x-user", "admin")
+        .send({ status: "resolved" })
+        .expect(200);
+    expect(prisma.playbackReport.updateMany).toHaveBeenCalledWith({
+        where: { id: "abc" },
+        data: { status: "resolved" },
+    });
+});
+
+test("queue validates editor targets without guessing from titles", async () => {
+    jest.mocked(prisma.playbackReport.findMany).mockResolvedValueOnce([
+        { source: "vk", sourceId: "-12_34", reason: "broken" },
+        { source: "youtube", sourceId: "bad", reason: "other" },
+    ] as never);
+    const { body } = await request(app)
+        .get(reports)
+        .set("x-user", "admin")
+        .expect(200);
+    expect(body.items[0].target).toEqual({ source: "vk", trackId: "-12_34" });
+    expect(body.items[1].target).toBeNull();
+});
 const candidateSearch = { artist: "Группа", title: "Пример", duration: 180 };
 const file = Buffer.from("synthetic-audio-data");
 let root: string;
@@ -819,4 +866,84 @@ test("a missing published file leaves standard playback available and stays visi
         .get(`${base}/manage`)
         .set("x-user", "admin")
         .expect(200, { draftId: null, publishedId: id });
+});
+
+test("audio attribution requires an owned matching play, never changes an assigned revision", async () => {
+    const listen = () =>
+        request(app)
+            .post(`${base}/listen`)
+            .set("x-user", "alice")
+            .send({ playId: "p", publishedId: null });
+    const db = jest.mocked(prisma);
+    db.play.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValue({ audioRevisionId: null } as never);
+    await listen().expect(404);
+    expect(db.play.findFirst.mock.calls[0][0]?.where).toMatchObject({
+        userId: "alice",
+        id: "p",
+        trackId: "track-1",
+    });
+    db.trackAudioRevision.upsert.mockResolvedValue({ id: "r" } as never);
+    db.play.updateMany
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValueOnce({ count: 0 });
+    await listen().expect(204);
+    expect(db.play.updateMany).toHaveBeenCalledWith({
+        where: { id: "p", userId: "alice", audioRevisionId: null },
+        data: { audioRevisionId: "r" },
+    });
+    await listen().expect(409);
+});
+
+test("report binds to the heard revision even after replacement and deduplicates per listener", async () => {
+    const db = jest.mocked(prisma);
+    db.play.findFirst.mockResolvedValueOnce({ audioRevisionId: "old" } as never);
+    await request(app)
+        .post(`${base}/report`)
+        .set("x-user", "alice")
+        .send({ playId: "p", ...candidateSearch })
+        .expect(204);
+    expect(db.trackAudioReport.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+            where: {
+                revisionId_userId: { revisionId: "old", userId: "alice" },
+            },
+            update: {},
+        }),
+    );
+    expect(db.trackAudioVersion.update).not.toHaveBeenCalled();
+});
+
+test("only admins review and totals count confirmed plays, not reports", async () => {
+    const url = "/api/track-audio/reviews";
+    await request(app).get(url).expect(401);
+    await request(app).get(url).set("x-user", "listener").expect(403);
+    await request(app)
+        .patch(`${url}/r`)
+        .set("x-user", "listener")
+        .send({ status: "CENSORED" })
+        .expect(403);
+    const db = jest.mocked(prisma);
+    db.trackAudioRevision.findMany.mockResolvedValue([]);
+    db.play.count.mockResolvedValue(8);
+    await request(app)
+        .get(url)
+        .set("x-user", "admin")
+        .expect(200)
+        .expect(({ body }) => expect(body.confirmedPlays).toBe(8));
+    expect(db.play.count).toHaveBeenCalledWith({
+        where: { audioRevision: { status: "CENSORED" } },
+    });
+    await request(app)
+        .patch(`${url}/r`)
+        .set("x-user", "admin")
+        .send({ status: "invalid" })
+        .expect(400);
+    db.trackAudioRevision.updateMany.mockResolvedValue({ count: 1 });
+    await request(app)
+        .patch(`${url}/r`)
+        .set("x-user", "admin")
+        .send({ status: "CENSORED" })
+        .expect(204);
 });

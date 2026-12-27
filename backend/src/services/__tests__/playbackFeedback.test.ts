@@ -2,6 +2,14 @@ const notifications = new Map<string, any>();
 let administrators = [{ id: "admin-a" }, { id: "admin-b" }];
 jest.mock("../../utils/db", () => ({
     prisma: {
+        $transaction(fn: (tx: unknown) => unknown) {
+            return fn(this);
+        },
+        playbackReport: {
+            findFirst: jest.fn(),
+            count: jest.fn(async () => 0),
+            createMany: jest.fn(async () => ({ count: 1 })),
+        },
         user: {
             findMany: jest.fn(async () => administrators),
             findUnique: jest.fn(async () => ({ username: "listener" })),

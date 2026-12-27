@@ -740,6 +740,25 @@ async function processRemoteTrackMetadataRefreshJob(): Promise<boolean> {
     return claim.acquired;
 }
 
+async function processImportResyncSweepJob(): Promise<boolean> {
+    const claim = await runWithSchedulerClaim(
+        "scheduler-claim:import-resync",
+        ONE_HOUR_MS,
+        "import resync sweep",
+        async () => {
+            const { importResyncService } =
+                await import("../services/importResyncService");
+            const result = await importResyncService.sweepDueJobs();
+            if (result.enqueued > 0 || result.enqueueFailed > 0) {
+                log.info(
+                    `Enqueued ${result.enqueued} import resync job(s)${result.enqueueFailed > 0 ? `, ${result.enqueueFailed} enqueue failure(s)` : ""}`,
+                );
+            }
+        },
+    );
+    return claim.acquired;
+}
+
 async function registerSchedulerJobs(): Promise<void> {
     await schedulerQueue.isReady();
     await schedulerMaintenanceQueue.isReady();
@@ -980,6 +999,8 @@ async function processMaintenanceSchedulerJob(
         case SCHEDULER_JOB_TYPES.remoteTrackMetadataRefresh:
         case "remote-track-metadata-refresh":
             return processRemoteTrackMetadataRefreshJob();
+        case SCHEDULER_JOB_TYPES.importResync:
+            return processImportResyncSweepJob();
         case REQUEST_FULFILLMENT_JOB_NAME:
             if (config.features.requests) {
                 await processRequestFulfillmentBatch();

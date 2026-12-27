@@ -362,6 +362,17 @@ final class OwnerUiSession {
       onRecorded: () => errorReporter.scheduleFlush(fence),
     );
     lifetime.add(uninstallErrorHandlers);
+    owner.onPreloadFailure = (failure) {
+      if (!isCurrent) return;
+      errorReporter.record(
+        kind: MobileErrorKind.preloadFailure,
+        code: MobileErrorCode.preloadFailed,
+        stage: MobileErrorStage.playback,
+        preload: failure,
+      );
+      errorReporter.scheduleFlush(fence);
+    };
+    lifetime.add(() { owner.onPreloadFailure = null; });
     final playbackErrors = owner.playback.events.listen((event) {
       if (!isCurrent || event.kind != PlaybackEventKind.failure) return;
       errorReporter.record(

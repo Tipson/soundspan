@@ -178,6 +178,48 @@ function refsFor(track = seed) {
     } as unknown as PlaybackOrchestratorRefs;
 }
 
+test("personal Wave refills two tracks ahead without intercepting normal advance", async (t) => {
+    const currentTrack: Track = {
+        ...seed,
+        radioOrigin: undefined,
+        recommendationGenerationId: "wave-1",
+    };
+    const queue = [currentTrack, { ...seed, id: "b" }, { ...seed, id: "c" }];
+    const requests: Array<string | null> = [];
+    const options = {
+        refs: refsFor(currentTrack),
+        playbackType: "track" as const,
+        queue,
+        queueLength: queue.length,
+        currentIndex: 0,
+        isShuffle: false,
+        shuffleIndices: [],
+        repeatMode: "off" as const,
+        currentTrack,
+        vibeMode: true,
+        requestAutoMatchVibe: async (id: string | null) => {
+            requests.push(id);
+            return { didExtendQueue: false as const, queueMutation: null };
+        },
+        advanceQueue: () => assert.fail("refill must not advance playback"),
+        clearPendingTrackErrorSkip() {},
+        clearStartupPlaybackRecovery() {},
+        clearTransientTrackRecovery() {},
+    };
+    const probe = await mountHook(useQueueRecoveryEffects, options);
+    t.after(probe.unmount);
+    assert.deepEqual(requests, [currentTrack.id]);
+    assert.equal(probe.current(false), false);
+    await probe.render({ ...options, queue: [...queue, seed], queueLength: 4 });
+    await probe.render({ ...options, vibeMode: false });
+    await probe.render({
+        ...options,
+        currentTrack: { ...currentTrack, recommendationQueueMode: "finite" },
+    });
+    await probe.render({ ...options, currentTrack: seed });
+    assert.deepEqual(requests, [currentTrack.id]);
+});
+
 for (const replacement of [originB, undefined]) {
     test(`same-ID ${replacement ? "changed" : "cleared"} radio origin owns a fresh AutoMatch request`, async (t) => {
         const refs = refsFor();
@@ -236,6 +278,24 @@ test("equal normalized radio origin coalesces and retains the existing cooldown"
     await first;
     await probe.current(seed.id);
     assert.equal(calls, 1);
+});
+
+test("a forced Wave tail request supersedes a stale lookahead for a different track", async (t) => {
+    const first = deferred<VibeModeStartResult>();
+    let calls = 0;
+    const probe = await mountHook(useAutoMatchVibe, {
+        refs: refsFor(),
+        startVibeMode: async () => {
+            if (++calls === 1) return first.promise;
+            return { success: false, trackCount: 0 };
+        },
+    });
+    t.after(probe.unmount);
+    const stale = probe.current("before-tail");
+    await probe.current("tail", { force: true });
+    first.resolve({ success: false, trackCount: 0 });
+    await stale;
+    assert.equal(calls, 2);
 });
 
 test("changed same-ID station bypasses only the previous station cooldown", async (t) => {

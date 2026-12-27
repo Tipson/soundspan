@@ -29,7 +29,10 @@ const _localOnly = QueueEntry(
   context: PlayContext(surface: PlaySurface.library, fromDownloads: true),
 );
 
-Map<String, Object?> _remoteState({int duration = 180}) => {
+Map<String, Object?> _remoteState({
+  int duration = 180,
+  Map<String, Object?> extra = const {},
+}) => {
   'updatedAt': '2026-11-29T12:00:00Z',
   'state': {
     'playbackType': 'track',
@@ -43,6 +46,7 @@ Map<String, Object?> _remoteState({int duration = 180}) => {
         'duration': duration,
         'mediaSource': 'youtube-direct',
         'provider': {'source': 'youtube-direct', 'youtubeVideoId': _video},
+        ...extra,
       },
       {
         'itemType': 'track',
@@ -52,6 +56,7 @@ Map<String, Object?> _remoteState({int duration = 180}) => {
         'duration': duration,
         'mediaSource': 'youtube-direct',
         'provider': {'source': 'youtube-direct', 'youtubeVideoId': _video},
+        ...extra,
       },
     ],
     'currentIndex': 1,
@@ -139,6 +144,92 @@ void main() {
       );
     },
   );
+
+  test('posts measured loudness with nested album measurements', () async {
+    final authority = CollectionAuthority();
+    addTearDown(authority.updates.close);
+    final transport = CollectionTransport(
+      (_, _) => const ApiResponse(200, {}),
+    );
+    const entry = QueueEntry(
+      entryId: 'measured-occurrence',
+      track: Track(
+        ref: YoutubeTrackRef(_video, youtubeKind: YoutubeKind.regular),
+        title: 'Тихая песня',
+        artist: 'Артист',
+        album: 'Альбом',
+        albumId: 'album-1',
+        duration: Duration(minutes: 3),
+        loudnessLufs: -22.5,
+        truePeakDb: -3.2,
+        albumLoudnessLufs: -20.1,
+        albumTruePeakDb: -1.7,
+      ),
+      context: PlayContext(surface: PlaySurface.library),
+    );
+    final snapshot = QueueSnapshot(
+      entries: [entry],
+      effectiveOrder: [entry.entryId],
+      currentEntryId: entry.entryId,
+      fence: collectionFence,
+      position: const Duration(seconds: 12),
+      playingIntent: true,
+    );
+    final service = DevicePlaybackResume(
+      authority: authority,
+      fence: collectionFence,
+      playback: CollectionPlayback(snapshot),
+      transport: transport,
+      deviceId: _device,
+    );
+    addTearDown(service.close);
+    await service.offer(snapshot);
+    final queue = transport.requests.single.body!['queue'] as List;
+    final row = queue.single as Map<String, Object?>;
+    expect(row['loudnessLufs'], -22.5);
+    expect(row['truePeakDb'], -3.2);
+    expect(row['albumLoudnessLufs'], -20.1);
+    expect(row['albumTruePeakDb'], -1.7);
+    final album = row['album'] as Map<String, Object?>;
+    expect(album['albumLoudnessLufs'], -20.1);
+    expect(album['albumTruePeakDb'], -1.7);
+  });
+
+  test('explicit continuation restores flattened loudness measurements', () async {
+    final authority = CollectionAuthority();
+    addTearDown(authority.updates.close);
+    final transport = CollectionTransport(
+      (_, _) => ApiResponse(
+        200,
+        _remoteState(
+          extra: const {
+            'loudnessLufs': -22.5,
+            'truePeakDb': -3.2,
+            'albumLoudnessLufs': -20.1,
+            'albumTruePeakDb': -1.7,
+            'album': {'id': 'album-1', 'title': 'Альбом'},
+          },
+        ),
+      ),
+    );
+    final playback = CollectionPlayback(QueueSnapshot(fence: collectionFence));
+    final service = DevicePlaybackResume(
+      authority: authority,
+      fence: collectionFence,
+      playback: playback,
+      transport: transport,
+      deviceId: _device,
+    );
+    addTearDown(service.close);
+    await service.resumeFromOtherDevice();
+    final restore = playback.commands.single as RestoreQueue;
+    final track = restore.snapshot.entries.first.track;
+    expect(track.loudnessLufs, -22.5);
+    expect(track.truePeakDb, -3.2);
+    expect(track.albumLoudnessLufs, -20.1);
+    expect(track.albumTruePeakDb, -1.7);
+    expect(track.albumId, 'album-1');
+  });
 
   test('an explicit seek bypasses same-track position throttling', () async {
     final authority = CollectionAuthority();

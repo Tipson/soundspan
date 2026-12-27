@@ -27,6 +27,14 @@ export interface MusicSourceUsage {
 }
 /** Administrator diagnostics for the current playback API process. */
 export interface MusicSourceHealth {
+    sources?: Array<{
+        name: string;
+        available: boolean | null;
+        checkedAt: number | null;
+        latencyMs: number | null;
+        errors: number;
+        lastError: string | null;
+    }>;
     activeStreams: Record<string, number>;
     circuits: Array<{ connection: string; until: number; code: string }>;
     usage?: {
@@ -122,10 +130,39 @@ export function WithMusicSources<TBase extends ApiClientConstructor>(
                 throw new Error("Invalid selected recording stream");
             return path;
         }
+        /** Best effort, local-only diagnostic, with no exception or recording fields. */
+        async reportPreloadFailure(preload: {
+            source: "vk" | "yandex" | "ytmusic" | "library";
+            phase: "resolve" | "prefix" | "engine";
+            reason: "timeout" | "http" | "unavailable" | "invalid";
+            httpStatus?: number;
+            elapsedMs: number;
+            correlation: string;
+        }) {
+            await this.request("/client-diagnostics/mobile-error", {
+                method: "POST",
+                retryOnTimeout: false,
+                timeoutMs: 5000,
+                body: JSON.stringify({
+                    v: 1,
+                    eventId: preload.correlation,
+                    kind: "web_preload_failure",
+                    code: "PRELOAD_FAILED",
+                    stage: "playback",
+                    occurredAt: new Date().toISOString(),
+                    preload,
+                }),
+            });
+        }
         /** Resolve an exact speculative recording and consume only its bounded prefix. */
         async preloadMusicSource(
             candidate: MusicSourceCandidate,
             signal: AbortSignal,
+            attempt?: {
+                correlation?: string;
+                phase: "resolve" | "prefix" | "engine";
+                httpStatus?: number;
+            },
         ): Promise<void> {
             const selected = musicSourceCandidateSchema.parse(candidate);
             signal.throwIfAborted();
@@ -152,6 +189,9 @@ export function WithMusicSources<TBase extends ApiClientConstructor>(
                     contentVersion,
                     ...(isrc ? { isrc } : {}),
                     purpose: "preload",
+                    ...(attempt?.correlation
+                        ? { correlation: attempt.correlation }
+                        : {}),
                 }),
             });
             signal.throwIfAborted();
@@ -163,12 +203,14 @@ export function WithMusicSources<TBase extends ApiClientConstructor>(
                     `/api/music-sources/leases/${playback.leaseId}/stream`
             )
                 throw new Error("Invalid speculative recording stream");
+            if (attempt) attempt.phase = "prefix";
             const stream = await fetch(playback.streamPath, {
                 headers: { Range: "bytes=0-65535" },
                 signal,
                 redirect: "error",
                 credentials: "same-origin",
             });
+            if (attempt) attempt.httpStatus = stream.status;
             if (signal.aborted || stream.status !== 206 || !stream.body) {
                 await stream.body?.cancel();
                 signal.throwIfAborted();

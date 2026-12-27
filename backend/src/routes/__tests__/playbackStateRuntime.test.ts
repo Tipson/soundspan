@@ -218,6 +218,44 @@ describe("playbackState routes runtime", () => {
         },
     );
 
+    it("keeps loudness measurements in portable continuation queues", async () => {
+        const updatedAt = new Date();
+        const current = {
+            id: "local-song",
+            title: "Quiet song",
+            duration: 180,
+            loudnessLufs: -22.5,
+            truePeakDb: -3.2,
+            album: {
+                id: "album",
+                title: "Album",
+                albumLoudnessLufs: -20.1,
+                albumTruePeakDb: -1.7,
+            },
+        };
+        mockFindMany.mockResolvedValue([
+            {
+                updatedAt,
+                trackId: current.id,
+                currentIndex: 0,
+                currentTime: 12,
+                queue: [current],
+            },
+        ]);
+        const response = await request(createRuntimeApp())
+            .get("/continue")
+            .set("X-Playback-Device-Id", "receiver-1")
+            .expect(200);
+        expect(response.body.state.queue[0]).toMatchObject({
+            id: current.id,
+            loudnessLufs: -22.5,
+            truePeakDb: -3.2,
+            albumLoudnessLufs: -20.1,
+            albumTruePeakDb: -1.7,
+            album: { albumLoudnessLufs: -20.1, albumTruePeakDb: -1.7 },
+        });
+    });
+
     it("returns null when no portable current track can be identified", async () => {
         const id = "yt:abcdefghijk";
         mockFindMany.mockResolvedValue([
@@ -844,6 +882,66 @@ describe("playbackState routes runtime", () => {
         expect(saved.update.queue[1]).not.toHaveProperty(
             "playbackSourcePolicy",
         );
+    });
+
+    it("keeps measured loudness in saved queues and drops out-of-range values", async () => {
+        mockUpsert.mockResolvedValueOnce({ id: "state-loudness" });
+        const req = {
+            user: { id: "u1" },
+            header: () => "device-a",
+            body: {
+                playbackType: "track",
+                trackId: "t1",
+                queue: [
+                    {
+                        id: "t1",
+                        title: "Measured",
+                        duration: 200,
+                        loudnessLufs: -21.4,
+                        truePeakDb: -2.5,
+                        album: {
+                            id: "a1",
+                            title: "Album",
+                            albumLoudnessLufs: -19.8,
+                            albumTruePeakDb: -1.1,
+                        },
+                    },
+                    {
+                        id: "t2",
+                        title: "Hostile",
+                        loudnessLufs: 12,
+                        truePeakDb: "loud",
+                        albumLoudnessLufs: 5,
+                        albumTruePeakDb: 99,
+                        album: {
+                            id: "a1",
+                            title: "Album",
+                            albumLoudnessLufs: 6,
+                            albumTruePeakDb: -200,
+                        },
+                    },
+                    { id: "t3", title: "Unmeasured" },
+                ],
+            },
+        } as any;
+        await postState(req, createRes());
+        const saved = mockUpsert.mock.calls[0][0];
+        expect(saved.update.queue[0]).toMatchObject({
+            id: "t1",
+            loudnessLufs: -21.4,
+            truePeakDb: -2.5,
+            albumLoudnessLufs: -19.8,
+            albumTruePeakDb: -1.1,
+            album: {
+                albumLoudnessLufs: -19.8,
+                albumTruePeakDb: -1.1,
+            },
+        });
+        expect(saved.update.queue[1]).not.toHaveProperty("loudnessLufs");
+        expect(saved.update.queue[1]).not.toHaveProperty("truePeakDb");
+        expect(saved.update.queue[1]).not.toHaveProperty("albumLoudnessLufs");
+        expect(saved.update.queue[1]).not.toHaveProperty("albumTruePeakDb");
+        expect(saved.update.queue[2]).not.toHaveProperty("loudnessLufs");
     });
 
     it("sanitizes queue payload and upserts bounded values", async () => {

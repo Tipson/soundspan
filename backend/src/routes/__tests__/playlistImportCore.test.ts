@@ -62,6 +62,8 @@ import { importJobStore } from "../../services/importJobStore";
 import { playlistImportService } from "../../services/playlistImportService";
 import { logger } from "../../utils/logger";
 import router from "../playlistImport";
+import { DeezerPlaylistImportError } from "../../services/deezerPlaylistImport";
+import { YouTubePlaylistImportError } from "../../services/youtubePlaylistImport";
 import { createRouteTestApp } from "./helpers/createRouteTestApp";
 
 const app = createRouteTestApp("/api/import", router);
@@ -718,6 +720,51 @@ describe("playlistImport route core coverage", () => {
             );
         });
     });
+
+
+        it("returns explicit provider playlist errors without creating a partial preview", async () => {
+            const deezerIncomplete = new DeezerPlaylistImportError("incomplete");
+            mockPreviewImport.mockRejectedValueOnce(deezerIncomplete);
+            const deezerRes = await request(app)
+                .post("/api/import/preview")
+                .set(AUTH_HEADER, AUTH_VALUE)
+                .send({ url: "https://www.deezer.com/playlist/123" });
+
+            const youTubeIncomplete = new YouTubePlaylistImportError(
+                "incomplete",
+            );
+            mockPreviewImport.mockRejectedValueOnce(youTubeIncomplete);
+            const youTubeRes = await request(app)
+                .post("/api/import/preview")
+                .set(AUTH_HEADER, AUTH_VALUE)
+                .send({ url: "https://music.youtube.com/playlist?list=PLtest" });
+
+            const youTubeUnavailable = new YouTubePlaylistImportError(
+                "unavailable",
+            );
+            mockPreviewImport.mockRejectedValueOnce(youTubeUnavailable);
+            const unavailableRes = await request(app)
+                .post("/api/import/preview")
+                .set(AUTH_HEADER, AUTH_VALUE)
+                .send({ url: "https://music.youtube.com/playlist?list=PLtest" });
+
+            expect(deezerRes.status).toBe(400);
+            expect(deezerRes.body).toEqual({
+                error: deezerIncomplete.codeOwnedMessage(),
+            });
+            expect(youTubeRes.status).toBe(400);
+            expect(youTubeRes.body).toEqual({
+                error: youTubeIncomplete.codeOwnedMessage(),
+            });
+            expect(unavailableRes.status).toBe(502);
+            expect(unavailableRes.body).toEqual({
+                error: youTubeUnavailable.codeOwnedMessage(),
+            });
+            expect(mockLoggerWarn).toHaveBeenCalledWith(
+                "[Import] Provider playlist unavailable:",
+                youTubeUnavailable.codeOwnedMessage(),
+            );
+        });
 
     describe("POST /api/import/execute", () => {
         it("creates a playlist from preview data", async () => {

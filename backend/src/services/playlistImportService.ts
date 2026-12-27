@@ -432,8 +432,7 @@ class PlaylistImportService {
         }
 
         if (source === "deezer") {
-            const playlist = await deezerService.getPlaylist(sourceId);
-            if (!playlist) throw new Error("Deezer playlist not found");
+            const playlist = await deezerService.getPlaylistForImport(sourceId);
 
             return {
                 name: playlist.title,

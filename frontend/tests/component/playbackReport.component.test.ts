@@ -23,7 +23,15 @@ test("a reason sends current track evidence once with honest queued confirmation
     const host = document.createElement("div");
     document.body.append(host);
     const root = createRoot(host);
-    const track = { id: "yt:abc", title: "Song", artist: { name: "Artist" } };
+    const track = {
+        id: "yt:abc12345678",
+        title: "Song",
+        artist: { name: "Artist" },
+        album: { title: "Album" },
+        duration: 215,
+        streamSource: "youtube" as const,
+        youtubeVideoId: "abc12345678",
+    };
     try {
         await act(async () =>
             root.render(React.createElement(PlaybackReport, { track })),
@@ -35,7 +43,10 @@ test("a reason sends current track evidence once with honest queued confirmation
         assert.deepEqual(reports, [
             {
                 reason: "wrong_version",
-                reportTrackId: "yt:abc",
+                reportTrackId: track.id,
+                reportSource: "youtube",
+                reportSourceId: "abc12345678",
+                reportDuration: 215,
                 reportTitle: "Song",
                 reportArtist: "Artist",
             },

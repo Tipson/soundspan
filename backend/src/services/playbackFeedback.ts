@@ -5,11 +5,22 @@ import { sanitizePlaybackDiagnosticFields } from "./playbackDiagnostics";
 
 /** Manual incident reasons accepted by the player and the admin notification queue. */
 export const playbackFeedbackSchema = z.object({
-    reason: z.enum(["wrong_version", "no_sound", "interruption"]),
+    reason: z.enum([
+        "wrong_version",
+        "broken",
+        "censored",
+        "other",
+        "no_sound",
+        "interruption",
+    ]),
     reportTrackId: z.string().regex(/^[a-zA-Z0-9_:-]{1,128}$/),
 });
-const labels = {
+/** Localized reasons for both the shared queue and individual inboxes. */
+export const playbackReportLabels = {
     wrong_version: "Не та версия записи",
+    broken: "Битый трек",
+    censored: "Цензура",
+    other: "Другое",
     no_sound: "Нет звука",
     interruption: "Музыка прервалась",
 };
@@ -20,32 +31,88 @@ export async function recordPlaybackFeedback(
     eventId: string,
     observedAtMs: number,
     input: Record<string, unknown>,
-): Promise<void> {
+): Promise<"throttled" | void> {
     const report = playbackFeedbackSchema.parse(input);
     const fields = sanitizePlaybackDiagnosticFields(input);
-    const [admins, sender] = await Promise.all([
-        prisma.user.findMany({
-            where: { role: "admin" },
-            select: { id: true },
-            take: 50,
-        }),
-        prisma.user.findUnique({
-            where: { id: userId },
-            select: { username: true },
-        }),
-    ]);
-    if (!admins.length) throw new Error("No administrator available");
-    await prisma.notification.createMany({
-        skipDuplicates: true,
-        data: admins.map((admin) => ({
-            id: `playback-report-${createHash("sha256")
-                .update(JSON.stringify([userId, eventId, admin.id]))
-                .digest("hex")}`,
-            userId: admin.id,
-            type: "playback_report",
-            title: labels[report.reason],
-            message: `${sender?.username ?? "Пользователь"}: ${fields.reportArtist ? `${fields.reportArtist} — ` : ""}${fields.reportTitle ?? report.reportTrackId}`,
-            metadata: { reporterId: userId, eventId, observedAtMs, fields },
-        })),
-    });
+    const text = (key: string) =>
+        typeof fields[key] === "string" ? fields[key] : null;
+    const number = (key: string) =>
+        typeof fields[key] === "number" ? fields[key] : null;
+    return prisma.$transaction(
+        async (tx) => {
+            // Server time, not the client clock. Concurrent conflicts retry via the existing outbox.
+            const recent = {
+                userId,
+                createdAt: { gte: new Date(Date.now() - 600_000) },
+            };
+            if (
+                await tx.playbackReport.findFirst({
+                    where: {
+                        userId,
+                        OR: [
+                            { eventId },
+                            {
+                                ...recent,
+                                trackId: report.reportTrackId,
+                                reason: report.reason,
+                            },
+                        ],
+                    },
+                    select: { id: true },
+                })
+            )
+                return;
+            if ((await tx.playbackReport.count({ where: recent })) >= 10)
+                return "throttled" as const;
+            const saved = await tx.playbackReport.createMany({
+                skipDuplicates: true,
+                data: {
+                    userId,
+                    eventId,
+                    trackId: report.reportTrackId,
+                    reason: report.reason,
+                    observedAt: new Date(observedAtMs),
+                    title: text("reportTitle"),
+                    artist: text("reportArtist"),
+                    source: text("reportSource"),
+                    sourceId: text("reportSourceId"),
+                    sourceKind: text("sourceKind") ?? text("sourceType"),
+                    position: number("currentTimeSec"),
+                    duration: number("reportDuration") || number("durationSec"),
+                },
+            });
+            if (!saved.count) return;
+            const [admins, sender] = await Promise.all([
+                tx.user.findMany({
+                    where: { role: "admin" },
+                    select: { id: true },
+                    take: 50,
+                }),
+                tx.user.findUnique({
+                    where: { id: userId },
+                    select: { username: true },
+                }),
+            ]);
+            if (!admins.length) throw new Error("No administrator available");
+            await tx.notification.createMany({
+                skipDuplicates: true,
+                data: admins.map((admin) => ({
+                    id: `playback-report-${createHash("sha256")
+                        .update(JSON.stringify([userId, eventId, admin.id]))
+                        .digest("hex")}`,
+                    userId: admin.id,
+                    type: "playback_report",
+                    title: playbackReportLabels[report.reason],
+                    message: `${sender?.username ?? "Пользователь"}: ${fields.reportArtist ? `${fields.reportArtist} — ` : ""}${fields.reportTitle ?? report.reportTrackId}`,
+                    metadata: {
+                        reporterId: userId,
+                        eventId,
+                        observedAtMs,
+                        fields,
+                    },
+                })),
+            });
+        },
+        { isolationLevel: "Serializable" },
+    );
 }

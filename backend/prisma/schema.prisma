@@ -21,7 +21,39 @@ model MusicSourceConnection {
   createdAt DateTime @default(now())
 }
 
+enum PlaybackReportStatus {
+  open
+  resolved
+  dismissed
+}
+
+/// Shared moderation state, independent of each administrator's notification.
+model PlaybackReport {
+  id         String               @id @default(cuid())
+  userId     String
+  user       User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  eventId    String
+  trackId    String
+  source     String?
+  sourceId   String?
+  sourceKind String?
+  title      String?
+  artist     String?
+  reason     String
+  position   Float?
+  duration   Float?
+  observedAt DateTime
+  createdAt  DateTime             @default(now())
+  status     PlaybackReportStatus @default(open)
+
+  @@unique([userId, eventId])
+  @@index([userId, createdAt])
+  @@index([status, createdAt, id])
+}
+
 model User {
+  playbackReports           PlaybackReport[]
+  audioReports               TrackAudioReport[]
   id                        String                     @id @default(cuid())
   username                  String                     @unique
   displayName               String?
@@ -333,6 +365,8 @@ model SystemSettings {
   federationInstanceId        String?
   federationInstanceName      String?
   catalogEpoch                String?
+  importResyncEnabled         Boolean  @default(false)
+  importResyncIntervalHours   Int      @default(24)
 }
 
 model Artist {
@@ -578,6 +612,41 @@ model TrackAudioVersion {
   @@id([source, trackId])
 }
 
+enum TrackAudioReviewStatus {
+  PENDING
+  CENSORED
+  DISMISSED
+}
+
+/// Review applies to this exact published file or the standard catalog stream, never the draft.
+model TrackAudioRevision {
+  id        String                 @id @default(cuid())
+  source    String
+  trackId   String
+  version   String
+  status    TrackAudioReviewStatus @default(PENDING)
+  plays     Play[]
+  reports   TrackAudioReport[]
+
+  @@unique([source, trackId, version])
+  @@index([status, id])
+}
+
+/// Listener-supplied search hints, not authoritative catalog metadata.
+model TrackAudioReport {
+  revisionId String
+  userId     String
+  title      String
+  artist     String
+  duration   Float
+  createdAt  DateTime           @default(now())
+  revision   TrackAudioRevision @relation(fields: [revisionId], references: [id], onDelete: Cascade)
+  user       User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([revisionId, userId])
+  @@index([userId])
+}
+
 model TrackFingerprint {
   trackId          String    @id
   fingerprint      String    @db.Text
@@ -788,6 +857,8 @@ model PlayScrobbleDispatch {
 }
 
 model Play {
+  audioRevisionId            String?
+  audioRevision              TrackAudioRevision?       @relation(fields: [audioRevisionId], references: [id], onDelete: SetNull)
   id                         String                    @id @default(cuid())
   userId                     String
   trackId                    String?
@@ -820,6 +891,7 @@ model Play {
 
   @@index([userId, playedAt])
   @@index([trackId])
+  @@index([audioRevisionId])
   @@index([attributedExposureId])
   @@index([trackTidalId])
   @@index([trackYtMusicId])
@@ -997,6 +1069,18 @@ model ImportJob {
   resolutionProcessed   Int       @default(0)
   resolutionAttempt     Int       @default(0)
   error                 String?
+  /// Owner opt-in for periodic append-only refresh of this import's source playlist.
+  resyncEnabled         Boolean   @default(false)
+  /// Per-job interval override in hours; null uses the admin default.
+  resyncIntervalHours   Int?
+  resyncNextRunAt       DateTime?
+  resyncLastAttemptAt   DateTime?
+  resyncLastSuccessAt   DateTime?
+  resyncLastError       String?
+  resyncFailureCount    Int       @default(0)
+  resyncLeaseUntil      DateTime?
+  /// Versioned resync baseline: source track keys already observed, never re-added.
+  resyncSnapshot        Json?
   createdAt             DateTime  @default(now())
   updatedAt             DateTime  @updatedAt
   user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -1006,6 +1090,7 @@ model ImportJob {
   @@index([createdAt])
   @@index([normalizedSource])
   @@index([userId, normalizedSource, status])
+  @@index([resyncEnabled, resyncNextRunAt])
 }
 
 model Genre {

@@ -44,13 +44,13 @@ const mockSpotifyService = {
     getPlaylistForImport: jest.fn(),
 };
 const mockDeezerService = {
-    getPlaylist: jest.fn(),
+    getPlaylistForImport: jest.fn(),
 };
 
 const mockYtMusicService = {
     getSong: jest.fn(),
     findMatchesForAlbum: jest.fn(),
-    getBrowsePlaylist: jest.fn(),
+    getPlaylistForImport: jest.fn(),
     restoreOAuthWithCredentials: jest.fn(),
 };
 
@@ -92,6 +92,7 @@ import {
     type PlaylistImportProgressEvent,
 } from "../playlistImportService";
 import { parseImportDraftUpload } from "../importDraftParser";
+import { DeezerPlaylistImportError } from "../deezerPlaylistImport";
 
 describe("read-only uploaded draft matching", () => {
     beforeEach(() => {
@@ -579,7 +580,7 @@ describe("PlaylistImportService", () => {
         });
 
         it("fetches YouTube playlist tracks with videoId preserved", async () => {
-            mockYtMusicService.getBrowsePlaylist.mockResolvedValueOnce({
+            mockYtMusicService.getPlaylistForImport.mockResolvedValueOnce({
                 id: "PLtest123",
                 title: "YT Playlist",
                 description: "",
@@ -618,11 +619,82 @@ describe("PlaylistImportService", () => {
             expect(result.tracks[0].artist).toBe("Artist A");
         });
 
+        it("imports a complete public Deezer playlist", async () => {
+            mockDeezerService.getPlaylistForImport.mockResolvedValueOnce({
+                id: "123",
+                title: "Deezer playlist",
+                description: null,
+                creator: "Curator",
+                imageUrl: null,
+                trackCount: 2,
+                tracks: [
+                    {
+                        deezerId: "1",
+                        title: "Song A",
+                        artist: "Artist A",
+                        artistId: "11",
+                        album: "Album A",
+                        albumId: "21",
+                        durationMs: 180_000,
+                        previewUrl: null,
+                        coverUrl: null,
+                    },
+                    {
+                        deezerId: "2",
+                        title: "Song B",
+                        artist: "Artist B",
+                        artistId: "12",
+                        album: "Album B",
+                        albumId: "22",
+                        durationMs: 200_500,
+                        previewUrl: null,
+                        coverUrl: null,
+                    },
+                ],
+                isPublic: true,
+            });
+
+            const result = await (
+                playlistImportService as any
+            ).fetchSourceTracks("deezer", "123");
+
+            expect(result.name).toBe("Deezer playlist");
+            expect(result.tracks).toEqual([
+                {
+                    artist: "Artist A",
+                    title: "Song A",
+                    album: "Album A",
+                    duration: 180,
+                },
+                {
+                    artist: "Artist B",
+                    title: "Song B",
+                    album: "Album B",
+                    duration: 201,
+                },
+            ]);
+            expect(
+                mockDeezerService.getPlaylistForImport,
+            ).toHaveBeenCalledWith("123");
+        });
+
+        it("propagates a Deezer completeness failure before preparing tracks", async () => {
+            const error = new DeezerPlaylistImportError("incomplete");
+            mockDeezerService.getPlaylistForImport.mockRejectedValueOnce(error);
+
+            await expect(
+                playlistImportService.prepareImport(
+                    "owner-1",
+                    "https://www.deezer.com/playlist/123",
+                ),
+            ).rejects.toBe(error);
+        });
+
         it("uses authenticated user context for YouTube playlist fetch when userId is provided", async () => {
             mockPrisma.userSettings.findUnique.mockResolvedValueOnce({
                 ytMusicOAuthJson: "yt-oauth-json",
             });
-            mockYtMusicService.getBrowsePlaylist.mockResolvedValueOnce({
+            mockYtMusicService.getPlaylistForImport.mockResolvedValueOnce({
                 id: "PLowned123",
                 title: "Owned YT Playlist",
                 description: "",
@@ -654,15 +726,13 @@ describe("PlaylistImportService", () => {
                 undefined,
                 undefined,
             );
-            expect(mockYtMusicService.getBrowsePlaylist).toHaveBeenCalledWith(
-                "PLowned123",
-                100,
-                "user_1",
-            );
+            expect(
+                mockYtMusicService.getPlaylistForImport,
+            ).toHaveBeenCalledWith("PLowned123", "user_1");
         });
 
         it("falls back to public context for YouTube playlist fetch when user OAuth is unavailable", async () => {
-            mockYtMusicService.getBrowsePlaylist.mockResolvedValueOnce({
+            mockYtMusicService.getPlaylistForImport.mockResolvedValueOnce({
                 id: "PLpublicFallback",
                 title: "Public Fallback Playlist",
                 description: "",
@@ -689,11 +759,9 @@ describe("PlaylistImportService", () => {
             expect(
                 mockYtMusicService.restoreOAuthWithCredentials,
             ).not.toHaveBeenCalled();
-            expect(mockYtMusicService.getBrowsePlaylist).toHaveBeenCalledWith(
-                "PLpublicFallback",
-                100,
-                "__public__",
-            );
+            expect(
+                mockYtMusicService.getPlaylistForImport,
+            ).toHaveBeenCalledWith("PLpublicFallback", "__public__");
         });
     });
 
@@ -798,7 +866,7 @@ describe("PlaylistImportService", () => {
         it("YouTube playlist: creates TrackYtMusic directly from videoId without search", async () => {
             mockSpotifyService.parseUrl.mockReturnValue(null);
 
-            mockYtMusicService.getBrowsePlaylist.mockResolvedValueOnce({
+            mockYtMusicService.getPlaylistForImport.mockResolvedValueOnce({
                 id: "PLnative1",
                 title: "YT Native Playlist",
                 description: "",
@@ -838,7 +906,7 @@ describe("PlaylistImportService", () => {
         it("YouTube playlist: local match takes priority over direct videoId", async () => {
             mockSpotifyService.parseUrl.mockReturnValue(null);
 
-            mockYtMusicService.getBrowsePlaylist.mockResolvedValueOnce({
+            mockYtMusicService.getPlaylistForImport.mockResolvedValueOnce({
                 id: "PLpriority",
                 title: "Priority Playlist",
                 description: "",
@@ -883,7 +951,7 @@ describe("PlaylistImportService", () => {
         it("YouTube import: remaining unresolved tracks still search YT Music", async () => {
             mockSpotifyService.parseUrl.mockReturnValue(null);
 
-            mockYtMusicService.getBrowsePlaylist.mockResolvedValueOnce({
+            mockYtMusicService.getPlaylistForImport.mockResolvedValueOnce({
                 id: "PLmixed",
                 title: "Mixed Playlist",
                 description: "",

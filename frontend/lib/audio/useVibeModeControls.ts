@@ -715,7 +715,9 @@ export function useVibeModeControls({
                     state.setVibeMode(true);
                     state.setVibeSourceFeatures(null);
                     state.setVibeQueueIds([
-                        currentTrack.id,
+                        ...(state.vibeMode
+                            ? state.queue.map((track) => track.id)
+                            : [currentTrack.id]),
                         ...continuation.map((track) => track.id),
                     ]);
                     state.setQueue((previousQueue) => {

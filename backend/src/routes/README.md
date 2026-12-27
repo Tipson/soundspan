@@ -74,6 +74,7 @@ not a router; it pins one representation for each YouTube playback attempt.
 | Route File                                 | Mounted Prefixes                                                                                      |
 | ------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
 | `backend/src/routes/admin.ts`              | `/api/admin`                                                                                          |
+| `backend/src/routes/adminImportResync.ts`  | `/api/admin/import-resync` handler; not a router                                                      |
 | `backend/src/routes/adminLibraryHealthPurge.ts` | Library-health purge handler; not a router                                                       |
 | `backend/src/routes/adminRecommendationTrace.ts` | `/api/admin/recommendation-trace` (read-only exact-account diagnostics; interactive-admin handler) |
 | `backend/src/routes/analysis.ts`           | `/api/analysis`                                                                                       |
@@ -179,6 +180,19 @@ clients opt in with `includeDrafts=1` and use the separate draft DTO. The option
 entry; absent or unknown versions keep it hidden. A rollback must retain this
 read-compatible history behavior while file drafts exist; replacing the API with
 an unpatched older image does not provide that guarantee.
+
+### Import Resync
+
+URL-based import jobs (Spotify, Yandex, YouTube Music, Deezer) can opt into
+append-only periodic refresh through `PUT /api/import/jobs/:jobId/resync` and
+queue an immediate run with `POST /api/import/jobs/:jobId/resync/run`. The
+source-position baseline lives in `ImportJob.resyncSnapshot` and is stripped
+from owner job payloads by `importJobStore`. `importResyncService` owns
+eligibility, the 15-minute lease, per-run bounds and permanent/transient failure
+handling. The hourly scheduler sweep (`scheduler:import-resync`) enqueues due
+jobs on the `generic-import` queue only while the default-off
+`importResyncEnabled` system setting is on. `GET /api/admin/import-resync`
+returns bounded admin status without source URLs.
 
 ### Library Submodules
 

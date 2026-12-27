@@ -4,6 +4,7 @@ import {
     type RecordingRequest,
 } from "./types";
 import { getHttpErrorStatus } from "../../utils/httpErrorStatus";
+import { fallbackNetworkCodes } from "../playbackDiagnosticContext";
 import { logger } from "../../utils/logger";
 import { withTimeout } from "../../utils/withTimeout";
 
@@ -24,6 +25,11 @@ interface AlternatePlayback {
     streamPath: string;
     leaseId?: string;
 }
+
+type AlternateFailure =
+    | "missing_metadata"
+    | "no_playable_match"
+    | "resolver_error";
 
 interface Dependencies {
     enabled?(): Promise<boolean>;
@@ -62,6 +68,14 @@ interface Dependencies {
         userId: string,
         sessionId: string,
         videoId: string,
+        details: {
+            httpStatus?: number;
+            reason?: AlternateFailure;
+            errorCode?: string;
+            elapsedMs: number;
+            title?: string;
+            artist?: string;
+        },
     ): void | Promise<unknown>;
 }
 interface Input<T> {
@@ -146,7 +160,13 @@ export function createMusicSourceFallback(deps: Dependencies) {
             )
                 return { stream: await input.original(input.signal) };
             const key = `${input.userId}:${input.sessionId}:${input.videoId}`;
-            const reportExhausted = () => {
+            const acquisitionStart = now();
+            let metadata: RecordingRequest | null = null;
+            const reportExhausted = (
+                httpStatus: number | undefined,
+                reason: AlternateFailure | undefined,
+                errorCode?: string,
+            ) => {
                 if (!deps.exhausted || !input.sessionId) return;
                 void Promise.resolve()
                     .then(() =>
@@ -154,6 +174,14 @@ export function createMusicSourceFallback(deps: Dependencies) {
                             input.userId,
                             input.sessionId!,
                             input.videoId,
+                            {
+                                httpStatus,
+                                reason,
+                                errorCode,
+                                elapsedMs: now() - acquisitionStart,
+                                title: metadata?.title,
+                                artist: metadata?.artists[0],
+                            },
                         ),
                     )
                     .catch(() => {
@@ -276,11 +304,7 @@ export function createMusicSourceFallback(deps: Dependencies) {
                         finish(outcome);
                     };
                 });
-                let alternateFailure:
-                    | "missing_metadata"
-                    | "no_playable_match"
-                    | "resolver_error"
-                    | undefined;
+                let alternateFailure: AlternateFailure | undefined;
                 const resolvedAlternate: {
                     playback: AlternatePlayback | null;
                 } = { playback: null };
@@ -323,6 +347,7 @@ export function createMusicSourceFallback(deps: Dependencies) {
                                 alternateFailure = "missing_metadata";
                                 return null;
                             }
+                            metadata = recording;
                             const playback = await deps.resolve(
                                 input.userId,
                                 recording,
@@ -398,7 +423,13 @@ export function createMusicSourceFallback(deps: Dependencies) {
                 let verifiedLease: AlternatePlayback | undefined;
                 try {
                     let waiting = [primary, alternateResult, cancelled];
-                    let primaryFailure: { error: unknown } | undefined;
+                    let primaryFailure:
+                        | {
+                              error: unknown;
+                              errorCode?: string;
+                              status?: number;
+                          }
+                        | undefined;
                     let result: { stream: T } | ClientStreamRecovery;
                     let selectedRecovery: VerifiedStreamRecovery | undefined;
                     for (;;) {
@@ -452,13 +483,15 @@ export function createMusicSourceFallback(deps: Dependencies) {
                                 log.warn(
                                     "YouTube playback fallback exhausted",
                                     {
-                                        status: getHttpErrorStatus(
-                                            primaryFailure.error,
-                                        ),
+                                        status: primaryFailure.status,
                                         reason: alternateFailure,
                                     },
                                 );
-                                reportExhausted();
+                                reportExhausted(
+                                    primaryFailure.status,
+                                    alternateFailure,
+                                    primaryFailure.errorCode,
+                                );
                                 throw primaryFailure.error;
                             }
                             waiting = [primary, cancelled];
@@ -559,22 +592,22 @@ export function createMusicSourceFallback(deps: Dependencies) {
                         if (!enabled) throw error;
                         const networkCode = (error as { code?: string } | null)
                             ?.code;
+                        const errorCode = fallbackNetworkCodes.has(
+                            networkCode ?? "",
+                        )
+                            ? networkCode
+                            : startup.signal.aborted
+                              ? "PRIMARY_TIMEOUT"
+                              : undefined;
                         if (
                             !primarySignal.aborted &&
                             ![404, 429, 500, 502, 503, 504].includes(
                                 status ?? 0,
                             ) &&
-                            ![
-                                "ECONNABORTED",
-                                "ECONNREFUSED",
-                                "ECONNRESET",
-                                "ETIMEDOUT",
-                                "ENETUNREACH",
-                                "EHOSTUNREACH",
-                            ].includes(networkCode ?? "")
+                            !errorCode
                         )
                             throw error;
-                        primaryFailure = outcome;
+                        primaryFailure = { error, status, errorCode };
                         startAlternate();
                         waiting = [alternateResult, cancelled];
                     }

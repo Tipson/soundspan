@@ -221,7 +221,16 @@ function diagnosticContext(): Record<string, unknown> {
 
 /** Queue an explicitly requested report with the engine snapshot captured at submission. */
 export function queueUserPlaybackReport(input: {
-    reason: "wrong_version" | "no_sound" | "interruption";
+    reason:
+        | "wrong_version"
+        | "broken"
+        | "censored"
+        | "other"
+        | "no_sound"
+        | "interruption";
+    reportSource?: string;
+    reportSourceId?: string;
+    reportDuration?: number;
     reportTrackId: string;
     reportTitle: string;
     reportArtist: string;

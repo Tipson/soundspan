@@ -79,6 +79,22 @@ final class _FakeTransport implements ApiTransport {
 }
 
 void main() {
+  test('preload details survive persistence but reject untrusted strings', () {
+    final preload = <String, Object?>{
+      'source': 'vk', 'phase': 'prefix', 'reason': 'http', 'httpStatus': 503,
+      'elapsedMs': 214, 'correlation': '123e4567-e89b-42d3-b456-426614174001',
+    };
+    final event = <String, Object?>{
+      'v': 1, 'eventId': '123e4567-e89b-42d3-a456-426614174000',
+      'kind': 'preload_failure', 'code': 'PRELOAD_FAILED',
+      'occurredAt': '2026-01-01T11:59:00.000Z', 'stage': 'playback',
+      'preload': preload,
+    };
+    expect(MobileErrorEvent.tryParse(event)?.toWireJson(), event);
+    preload['reason'] = 'private';
+    expect(MobileErrorEvent.tryParse(event), isNull);
+  });
+
   test('encodes strict allowlisted wire payload without free-text fields', () {
     final event = MobileErrorEvent(
       eventId: '11111111-1111-4111-8111-111111111111',

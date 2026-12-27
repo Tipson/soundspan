@@ -65,6 +65,7 @@ import {
     type EpisodeQueueItem,
     type QueueItem,
 } from "./queue-item";
+import { takeFailedPreload } from "./audio/preloadFailure";
 import { resolveQueueAdvance } from "./audio/queue-advance-policy";
 import {
     captureRecommendationFeedback,
@@ -1520,6 +1521,11 @@ export function AudioControlsProvider({ children }: { children: ReactNode }) {
                     ? state.recommendationFeedback.readyFor(track)
                     : state.recommendationFeedback.allows(track);
 
+            const failed = takeFailedPreload(
+                state.queue,
+                state.currentIndex,
+                state.localTrackPlaybackOccurrence,
+            );
             // Handle repeat one
             if (
                 origin !== "error" &&
@@ -1574,13 +1580,23 @@ export function AudioControlsProvider({ children }: { children: ReactNode }) {
                     shuffleIndicesLen: feedbackQueue.shuffleIndices.length,
                 });
             }
+            const skip =
+                origin === null &&
+                state.repeatMode !== "one" &&
+                feedbackQueue.queue === state.queue
+                    ? failed
+                    : null;
             const advance = resolveQueueAdvance({
                 action: "next",
                 queue: feedbackQueue.queue,
                 currentIndex: feedbackQueue.currentIndex,
                 isShuffle: state.isShuffle,
                 shuffleIndices: feedbackQueue.shuffleIndices,
-                canAdvanceTo: (index) => admitsNext(feedbackQueue.queue[index]),
+                canAdvanceTo: (index) =>
+                    (skip === null ||
+                        (index !== skip &&
+                            index !== feedbackQueue.currentIndex)) &&
+                    admitsNext(feedbackQueue.queue[index]),
                 repeatMode:
                     origin === "feedback"
                         ? state.repeatMode === "all" &&

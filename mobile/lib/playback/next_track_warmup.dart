@@ -1,6 +1,9 @@
 import 'dart:async';
 
+import '../core/model/app_failure.dart';
 import '../core/model/owner_key.dart';
+import '../core/model/track_ref.dart';
+import '../diagnostics/preload_failure.dart';
 import '../core/session/session_authority.dart';
 import 'playback_controller.dart';
 import 'resolved_media.dart';
@@ -20,6 +23,8 @@ typedef _WarmKey = ({
   String current,
   String next,
   int mutation,
+  int queue,
+  int order,
 });
 
 /// Best-effort service work; never owns a decoder or changes playback intent.
@@ -29,7 +34,8 @@ final class NextTrackWarmup {
     required this.authority,
     required this.networkAllowed,
     required this.warm,
-    this.timeout = const Duration(seconds: 8),
+    this.timeout = const Duration(seconds: 20),
+    this.onFailure,
     this.finiteAdmission,
   }) {
     _snapshots = controller.snapshots.listen(_observe);
@@ -43,6 +49,24 @@ final class NextTrackWarmup {
   final SessionAuthority authority;
   final bool Function() networkAllowed;
   final WarmNextAudio warm;
+  final void Function(PreloadFailure)? onFailure;
+  (_WarmKey, QueueEntry)? _failed;
+
+  String? takeFailed(QueueSnapshot state) {
+    final failed = _failed;
+    _failed = null;
+    if (failed == null || _closed || !networkAllowed()) return null;
+    final (key, entry) = failed;
+    if (state.fence != key.fence || !authority.isCurrent(key.fence) ||
+        state.generation != key.generation || state.lineage != key.lineage ||
+        state.currentEntryId != key.current || entry.entryId == key.current ||
+        key.mutation != (finiteAdmission?.mutationEpoch ?? 0) ||
+        key.queue != (finiteAdmission?.queueEpoch ?? 0) ||
+        key.order != (finiteAdmission?.orderEpoch ?? 0)) return null;
+    return state.entries.any((e) => e.entryId == entry.entryId &&
+        e.track.ref == entry.track.ref) ? entry.entryId : null;
+  }
+
   final Duration timeout;
   final FiniteQueueAdmissionCoordinator? finiteAdmission;
   late final StreamSubscription<QueueSnapshot> _snapshots;
@@ -94,6 +118,8 @@ final class NextTrackWarmup {
             current: state.currentEntryId!,
             next: entry.entryId,
             mutation: finiteAdmission?.mutationEpoch ?? 0,
+            queue: finiteAdmission?.queueEpoch ?? 0,
+            order: finiteAdmission?.orderEpoch ?? 0,
           )
         : null;
     if (key != _active) cancelNetwork();
@@ -101,7 +127,52 @@ final class NextTrackWarmup {
     _active = _attempted = key;
     _running = true;
     final cancellation = _cancellation = MediaCancellation();
-    _deadline = Timer(timeout, cancellation.cancel);
+    _failed = null;
+    final clock = Stopwatch()..start();
+    final correlation = cancellation.preloadCorrelation = newDiagnosticId();
+    QueueEntry? target;
+    void fail(Object error) {
+      final entry = target;
+      if (entry == null || _active != key || cancellation.isCancelled ||
+          !authority.isCurrent(key.fence) || !networkAllowed()) return;
+      final failure = error is AppFailure ? error : null;
+      if (const {
+        'cancelled', 'media_cancelled', 'network_cancelled', 'offline_mode',
+        'download_network_restricted', 'network_state_unavailable',
+      }.contains(failure?.code)) return;
+      _failed = (key, entry);
+      final status = failure?.statusCode;
+      final details = PreloadFailure.tryParse({
+        'source': switch (entry.track.ref) {
+          NativeTrackRef ref => ref.recording.provider.name,
+          YoutubeTrackRef() => 'ytmusic',
+          LibraryTrackRef() => 'library',
+          UnavailableTrackRef() => null,
+        },
+        'phase': cancellation.preloadPhase,
+        'reason': switch (failure?.code) {
+          'network_timeout' || 'media_idle_timeout' => 'timeout',
+          'network_unavailable' || 'media_network_error' => 'network',
+          'invalid_prefix' => 'invalid',
+          _ when error is TimeoutException => 'timeout',
+          _ => status == null ? 'unavailable' : 'http',
+        },
+        if (status != null) 'httpStatus': status,
+        'elapsedMs': clock.elapsedMilliseconds.clamp(0, 600000),
+        'correlation': correlation,
+      });
+      if (details != null) {
+        try {
+          onFailure?.call(details);
+        } catch (_) {
+          // Reporting must not block cancellation or completion.
+        }
+      }
+    }
+    _deadline = Timer(timeout, () {
+      fail(TimeoutException('preload'));
+      cancellation.cancel();
+    });
     void finished() {
       _deadline?.cancel();
       _deadline = null;
@@ -120,8 +191,12 @@ final class NextTrackWarmup {
           candidates.map((id) => byId[id]!).toList(),
           key.fence,
           cancellation,
+          (entry) => target = entry,
         ),
-      ).then<void>((_) => finished(), onError: (Object _) => finished()),
+      ).then<void>((_) => finished(), onError: (Object error) {
+        fail(error);
+        finished();
+      }),
     );
   }
 
@@ -130,6 +205,7 @@ final class NextTrackWarmup {
     List<QueueEntry> candidates,
     SessionFence fence,
     MediaCancellation cancellation,
+    void Function(QueueEntry) admitted,
   ) async {
     final policy = finiteAdmission;
     QueueEntry? next;
@@ -172,7 +248,10 @@ final class NextTrackWarmup {
       }
     }
     cancellation.check();
-    if (next != null) await warm(next, fence, cancellation);
+    if (next != null && next.entryId != captured.currentEntryId) {
+      admitted(next);
+      await warm(next, fence, cancellation);
+    }
   }
 
   void cancelNetwork() {
