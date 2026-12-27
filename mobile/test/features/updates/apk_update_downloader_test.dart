@@ -12,14 +12,20 @@ import '../../support/update_fixtures.dart';
 void main() {
   late Directory directory;
   late FakeTlsServer server;
+  Directory? ownedDirectory;
+  FakeTlsServer? ownedServer;
   final bytes = List<int>.generate(4096, (i) => i % 251);
-  setUp(
-    () async =>
-        directory = await Directory('D:/CodexData/temp/d31').createTemp('apk-'),
-  );
+  setUp(() async {
+    ownedDirectory = null;
+    ownedServer = null;
+    directory = ownedDirectory = await Directory.systemTemp.createTemp('apk-');
+  });
   tearDown(() async {
-    await server.close();
-    await directory.delete(recursive: true);
+    try {
+      await ownedServer?.close();
+    } finally {
+      await ownedDirectory?.delete(recursive: true);
+    }
   });
   MobileReleaseManifest manifest({String? hash, int? size}) =>
       MobileReleaseManifest.decode(
@@ -45,7 +51,7 @@ void main() {
   test(
     'explicit preparation recovers only owned files left by process death',
     () async {
-      server = await FakeTlsServer.start((r) async {
+      server = ownedServer = await FakeTlsServer.start((r) async {
         await r.response.close();
       });
       final first = File('${directory.path}/${'a' * 32}.apk');
@@ -65,7 +71,7 @@ void main() {
   test(
     'real TLS download streams exact bytes/hash without credentials',
     () async {
-      server = await FakeTlsServer.start((r) async {
+      server = ownedServer = await FakeTlsServer.start((r) async {
         expect(r.headers.value('authorization'), isNull);
         expect(r.headers.value('cookie'), isNull);
         r.response.contentLength = bytes.length;
@@ -87,7 +93,7 @@ void main() {
   for (final kind in ['redirect', 'hash', 'short', 'extra', 'low disk']) {
     test('$kind leaves no partial or verified APK', () async {
       var requests = 0;
-      server = await FakeTlsServer.start((r) async {
+      server = ownedServer = await FakeTlsServer.start((r) async {
         requests++;
         if (kind == 'redirect') {
           r.response.statusCode = 302;
@@ -121,7 +127,7 @@ void main() {
     'cancel blocked response completes promptly and cleans its file',
     () async {
       final started = Completer<void>(), release = Completer<void>();
-      server = await FakeTlsServer.start((r) async {
+      server = ownedServer = await FakeTlsServer.start((r) async {
         started.complete();
         await release.future;
         try {
@@ -143,7 +149,7 @@ void main() {
     },
   );
   test('late owner on final admission cannot publish file', () async {
-    server = await FakeTlsServer.start((r) async {
+    server = ownedServer = await FakeTlsServer.start((r) async {
       r.response.add(bytes);
       await r.response.close();
     });
@@ -164,7 +170,7 @@ void main() {
   });
   test('blocked body obeys bounded idle deadline', () async {
     final release = Completer<void>();
-    server = await FakeTlsServer.start((r) async {
+    server = ownedServer = await FakeTlsServer.start((r) async {
       r.response.add([1]);
       await r.response.flush();
       await release.future;

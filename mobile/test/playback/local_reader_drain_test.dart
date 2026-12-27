@@ -43,7 +43,7 @@ void main() {
       authority: CollectionAuthority(),
       engine: engine,
       prepare: (entry, _) async => PreparedAudio(
-        uri: Uri.file('D:/CodexData/temp/shared-reader.wav'),
+        uri: File('${Directory.systemTemp.path}/shared-reader.wav').uri,
         revoke: () async {
           released.add(entry.entryId);
         },
@@ -78,7 +78,7 @@ void main() {
   test('a transient local revoke failure is retried after the next successful stop', () async {
     var attempts = 0;
     final reader = DeviceMediaReader(
-      File('D:/CodexData/temp/retry-reader.wav'),
+      File('${Directory.systemTemp.path}/retry-reader.wav'),
       () async {
         attempts++;
         if (attempts == 1) {
@@ -113,7 +113,7 @@ void main() {
     () async {
       var attempts = 0;
       final reader = DeviceMediaReader(
-        File('D:/CodexData/temp/retry-record.wav'),
+        File('${Directory.systemTemp.path}/retry-record.wav'),
         () {
           attempts++;
           if (attempts == 1) {
@@ -138,7 +138,7 @@ void main() {
         authority: CollectionAuthority(),
         engine: engine,
         prepare: (_, _) async => PreparedAudio(
-          uri: Uri.file('D:/CodexData/temp/dispose-reader.wav'),
+          uri: File('${Directory.systemTemp.path}/dispose-reader.wav').uri,
           revoke: () async {
             released++;
           },
@@ -160,7 +160,8 @@ void main() {
         final authority = CollectionAuthority();
         final engine = HeldStopEngine();
         var released = 0;
-        final uri = Uri.file('D:/CodexData/temp/synthetic-reader.wav');
+        final uri = File('${Directory.systemTemp.path}/synthetic-reader.wav')
+            .uri;
         final queue = QueueCoordinator(
           authority: authority,
           engine: engine,
