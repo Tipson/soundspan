@@ -3,6 +3,7 @@ import { createServer, request as localRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import axios from "axios";
 import { lookup } from "node:dns/promises";
+import { createMusicSourceAdapter } from "../musicSources/adapters";
 import { musicSourceHttp } from "../musicSources/transport";
 
 jest.mock("axios", () => ({
@@ -160,6 +161,100 @@ describe("music source transport", () => {
         ).rejects.toMatchObject({ code: "unsupported_stream" });
         expect(request).toHaveBeenCalledTimes(1);
     });
+    it.each(["strm.yandex.net", "node.strm.yandex.net"])(
+        "follows a Yandex 308 to %s with a pinned, ranged request",
+        async (host) => {
+            const origin = "https://storage.mds.yandex.net/audio";
+            const target = `https://${host}/audio`;
+            const redirect = response(308, { location: target });
+            request.mockResolvedValueOnce(redirect).mockResolvedValueOnce(response());
+            const result = await musicSourceHttp.stream(
+                origin,
+                "yandex",
+                { range: "bytes=0-2" },
+                signal(),
+            );
+            const chunks = [];
+            for await (const chunk of result.data) chunks.push(chunk);
+            expect(Buffer.concat(chunks).toString()).toBe("abc");
+            expect(result.status).toBe(206);
+            expect(redirect.data.destroyed).toBe(true);
+            expect(dns.mock.calls).toEqual([
+                ["storage.mds.yandex.net", { all: true }],
+                [host, { all: true }],
+            ]);
+            expect(request).toHaveBeenLastCalledWith(
+                expect.objectContaining({
+                    url: target,
+                    maxRedirects: 0,
+                    headers: { "Accept-Encoding": "identity", Range: "bytes=0-2" },
+                }),
+            );
+        },
+    );
+    it.each([
+        "https://evil-strm.yandex.net/audio",
+        "https://strm.yandex.net.evil/audio",
+        "http://node.strm.yandex.net/audio",
+        "https://node.strm.yandex.net:444/audio",
+    ])("refuses an unsafe Yandex redirect to %s before DNS", async (target) => {
+        request.mockResolvedValueOnce(response(308, { location: target }));
+        await expect(
+            musicSourceHttp.stream("https://storage.mds.yandex.net/audio", "yandex", {}, signal()),
+        ).rejects.toMatchObject({ code: "unsupported_stream" });
+        expect(request).toHaveBeenCalledTimes(1);
+        expect(dns).toHaveBeenCalledTimes(1);
+    });
+    it("checks DNS for the Yandex CDN and refuses private answers", async () => {
+        const host = "node.strm.yandex.net";
+        request.mockResolvedValueOnce(response(308, { location: `https://${host}/audio` }));
+        dns.mockResolvedValueOnce([{ address: "1.1.1.1", family: 4 }])
+            .mockResolvedValueOnce([{ address: "127.0.0.1", family: 4 }]);
+        await expect(
+            musicSourceHttp.stream("https://storage.mds.yandex.net/audio", "yandex", {}, signal()),
+        ).rejects.toMatchObject({ code: "unsupported_stream" });
+        expect(dns).toHaveBeenLastCalledWith(host, { all: true });
+        expect(request).toHaveBeenCalledTimes(1);
+    });
+    it.each([
+        ["application/octet-stream", undefined, true],
+        ["audio/mpeg", "gzip", false],
+    ])("tries the next full Yandex MP3 only for a MIME rejection (%s, %s)", async (mime, encoding, retries) => {
+        const cdn = "https://storage.mds.yandex.net";
+        const result = [
+            [192, "mp3", false],
+            [320, "mp3", false],
+            [256, "mp3", true],
+            [512, "aac", false],
+        ].map(([bitrateInKbps, codec, preview]) => ({
+            bitrateInKbps, codec, preview, downloadInfoUrl: `${cdn}/info-${bitrateInKbps}`,
+        }));
+        const xml = (bitrate: number) => ({
+            status: 200,
+            data: `<download-info><host>storage.mds.yandex.net</host><path>/${bitrate}</path><ts>123</ts><s>xyz</s></download-info>`,
+        });
+        const rejected = response(206, { "content-type": mime, "content-encoding": encoding });
+        request.mockResolvedValueOnce({ status: 200, data: { result } })
+            .mockResolvedValueOnce(xml(320)).mockResolvedValueOnce(rejected)
+            .mockResolvedValueOnce(xml(192)).mockResolvedValueOnce(response());
+        const source = createMusicSourceAdapter("yandex", "fixture", 1);
+        const opened = source.open("123", { range: "bytes=0-2", ifRange: '"one"' }, signal());
+        if (retries) {
+            const accepted = await opened;
+            accepted.data.destroy();
+            expect(accepted.status).toBe(206);
+            expect(accepted.headers["content-type"]).toBe("audio/mpeg");
+        } else {
+            await expect(opened).rejects.toMatchObject({ code: "unsupported_stream" });
+        }
+        expect(rejected.data.destroyed).toBe(true);
+        expect(request.mock.calls.slice(1).map(([options]) => options.url.replace(/\/get-mp3\/[^/]+\/123/, ""))).toEqual(
+            retries ? [`${cdn}/info-320`, `${cdn}/320`, `${cdn}/info-192`, `${cdn}/192`] : [`${cdn}/info-320`, `${cdn}/320`],
+        );
+        for (const [options] of request.mock.calls.filter(([options]) => options.responseType === "stream")) {
+            expect(options.headers).toEqual({ "Accept-Encoding": "identity", Range: "bytes=0-2", "If-Range": '"one"' });
+        }
+    });
     it.each([
         { "content-range": "bytes 2-1/3" },
         { "content-range": "bytes 0-3/3", "content-length": "4" },
@@ -169,6 +264,7 @@ describe("music source transport", () => {
         { "content-length": "-1" },
         { "content-length": "134217729" },
         { "content-type": "text/html" },
+        { "content-type": "application/octet-stream" },
         { "content-encoding": "gzip" },
     ])(
         "rejects malformed or incompatible media headers %j",

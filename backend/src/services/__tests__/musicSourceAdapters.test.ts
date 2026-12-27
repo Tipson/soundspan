@@ -67,7 +67,7 @@ describe("music source adapters", () => {
                 ],
             });
             port.text.mockResolvedValue(
-                `<download-info><host>storage.mds.yandex.net</host><path>/abc</path><ts>${stamp}</ts><s>xyz</s></download-info>`,
+                `<download-info><host>storage.mds.yandex.net</host><path>/abc</path><ts>${stamp}</ts><s>xyz-${"a".repeat(38)}_</s></download-info>`,
             );
             const source = createMusicSourceAdapter(
                 "yandex",
@@ -83,7 +83,7 @@ describe("music source adapters", () => {
             response.data.destroy();
             const { createHash } = await import("node:crypto");
             const checksum = createHash("md5")
-                .update("XGRlBW9FXlekgbPrRHuSiAabcxyz")
+                .update(`XGRlBW9FXlekgbPrRHuSiAabcxyz-${"a".repeat(38)}_`)
                 .digest("hex");
             expect(port.stream.mock.calls[0]).toEqual([
                 `https://storage.mds.yandex.net/get-mp3/${checksum}/${stamp}/abc`,
@@ -107,6 +107,30 @@ describe("music source adapters", () => {
             ).rejects.toMatchObject({
                 code: "not_found",
             });
+        },
+    );
+    it.each(["abc+def", "abc/def", "abc=", "abc\n", "a".repeat(129)])(
+        "rejects an invalid or oversized Yandex download salt (%j)",
+        async (salt) => {
+            const port = http();
+            port.json.mockResolvedValue({
+                result: [
+                    {
+                        codec: "mp3",
+                        bitrateInKbps: 192,
+                        preview: false,
+                        downloadInfoUrl: "https://storage.mds.yandex.net/info",
+                    },
+                ],
+            });
+            port.text.mockResolvedValue(
+                `<download-info><host>storage.mds.yandex.net</host><path>/abc</path><ts>123</ts><s>${salt}</s></download-info>`,
+            );
+            const source = createMusicSourceAdapter("yandex", "fixture", 1, port);
+            await expect(source.open("123", {}, signal())).rejects.toMatchObject({
+                code: "unsupported_stream",
+            });
+            expect(port.stream).not.toHaveBeenCalled();
         },
     );
     it("does not map unmarked songs to explicitly clean versions", async () => {

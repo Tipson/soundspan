@@ -17,6 +17,7 @@ const suffixes: Record<MusicSource, string[]> = {
         ".storage.mds.yandex.net",
         ".storage.yandexcloud.net",
         ".music.yandex.net",
+        ".strm.yandex.net",
     ],
     vk: [".userapi.com", ".vk-cdn.net", ".vkuseraudio.net", ".vkuseraudio.com"],
 };
@@ -122,6 +123,12 @@ export interface MusicSourceHttp {
         request: MusicStreamRequest,
         signal: AbortSignal,
     ): Promise<MusicSourceStream>;
+}
+/** A rejected media type, distinct from unsafe destinations or malformed streams. */
+export class UnsupportedMusicSourceMimeError extends MusicSourceError {
+    constructor() {
+        super("unsupported_stream");
+    }
 }
 function statusError(status: number, retryAfter?: string): never {
     if (status === 401) throw new MusicSourceError("auth_required");
@@ -318,14 +325,19 @@ export const musicSourceHttp: MusicSourceHttp = {
                 statusError(response.status, response.headers["retry-after"]);
             }
             if (
-                !/^(audio\/mpeg|audio\/mp4|audio\/aac)(?:;|$)/i.test(
-                    headers["content-type"] ?? "",
-                ) ||
-                (response.headers["content-encoding"] &&
-                    response.headers["content-encoding"] !== "identity")
+                response.headers["content-encoding"] &&
+                response.headers["content-encoding"] !== "identity"
             ) {
                 response.data.destroy();
                 throw new MusicSourceError("unsupported_stream");
+            }
+            if (
+                !/^(audio\/mpeg|audio\/mp4|audio\/aac)(?:;|$)/i.test(
+                    headers["content-type"] ?? "",
+                )
+            ) {
+                response.data.destroy();
+                throw new UnsupportedMusicSourceMimeError();
             }
             let expected: number | undefined;
             try {

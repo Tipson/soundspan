@@ -9,6 +9,7 @@ import {
 import {
     isMusicSourceUrlAllowed,
     musicSourceHttp,
+    UnsupportedMusicSourceMimeError,
     type MusicSourceHttp,
 } from "./transport";
 
@@ -211,7 +212,6 @@ export function createMusicSourceAdapter(
         },
         async open(trackId, request, signal) {
             assertId(provider, trackId);
-            let media: string;
             if (provider === "vk") {
                 const data = await call(
                     `audio.getById?audios=${trackId}`,
@@ -229,32 +229,35 @@ export function createMusicSourceAdapter(
                 // account lacks permission for every other recording.
                 if (!row?.url || row.is_restricted)
                     throw new MusicSourceError("not_found");
-                media = row.url;
-                if (new URL(media).pathname.endsWith(".m3u8"))
+                if (
+                    new URL(row.url).pathname.endsWith(".m3u8") ||
+                    !isMusicSourceUrlAllowed(row.url, provider)
+                )
                     throw new MusicSourceError("unsupported_stream");
-            } else {
-                const data = await call(
-                    `/tracks/${trackId}/download-info`,
-                    signal,
-                );
-                const parsed = z
-                    .array(
-                        z.object({
-                            codec: z.string(),
-                            bitrateInKbps: z.number(),
-                            preview: z.boolean(),
-                            downloadInfoUrl: z.string(),
-                        }),
-                    )
-                    .max(30)
-                    .safeParse(data.result);
-                if (!parsed.success) throw new MusicSourceError("unavailable");
-                const variant = parsed.data
-                    .filter((t) => t.codec === "mp3" && !t.preview)
-                    .sort((a, b) => b.bitrateInKbps - a.bitrateInKbps)[0];
-                // A missing full variant is track-local. Explicit account/API
-                // authorization failures retain their connection-wide circuit.
-                if (!variant) throw new MusicSourceError("not_found");
+                return http.stream(row.url, provider, request, signal);
+            }
+
+            const data = await call(`/tracks/${trackId}/download-info`, signal);
+            const parsed = z
+                .array(
+                    z.object({
+                        codec: z.string(),
+                        bitrateInKbps: z.number(),
+                        preview: z.boolean(),
+                        downloadInfoUrl: z.string(),
+                    }),
+                )
+                .max(30)
+                .safeParse(data.result);
+            if (!parsed.success) throw new MusicSourceError("unavailable");
+            const variants = parsed.data
+                .filter((t) => t.codec === "mp3" && !t.preview)
+                .sort((a, b) => b.bitrateInKbps - a.bitrateInKbps);
+            // A missing full variant is track-local. Explicit account/API
+            // authorization failures retain their connection-wide circuit.
+            if (!variants.length) throw new MusicSourceError("not_found");
+            for (const variant of variants) {
+                signal.throwIfAborted();
                 if (!isMusicSourceUrlAllowed(variant.downloadInfoUrl, provider))
                     throw new MusicSourceError("unsupported_stream");
                 const xml = await http.text(
@@ -282,17 +285,24 @@ export function createMusicSourceAdapter(
                     !/^[a-zA-Z0-9.-]+$/.test(host) ||
                     !/^\/[A-Za-z0-9_./%-]+$/.test(path) ||
                     !/^[a-fA-F0-9]{1,32}$/.test(ts) ||
-                    !/^[A-Za-z0-9]+$/.test(salt)
+                    !/^[A-Za-z0-9_-]{1,128}$/.test(salt)
                 )
                     throw new MusicSourceError("unsupported_stream");
                 const checksum = createHash("md5")
                     .update(`XGRlBW9FXlekgbPrRHuSiA${path.slice(1)}${salt}`)
                     .digest("hex");
-                media = `https://${host}/get-mp3/${checksum}/${ts}${path}`;
+                const media = `https://${host}/get-mp3/${checksum}/${ts}${path}`;
+                if (!isMusicSourceUrlAllowed(media, provider))
+                    throw new MusicSourceError("unsupported_stream");
+                try {
+                    return await http.stream(media, provider, request, signal);
+                } catch (error) {
+                    if (!(error instanceof UnsupportedMusicSourceMimeError))
+                        throw error;
+                }
             }
-            if (!isMusicSourceUrlAllowed(media, provider))
-                throw new MusicSourceError("unsupported_stream");
-            return http.stream(media, provider, request, signal);
+            signal.throwIfAborted();
+            throw new MusicSourceError("unsupported_stream");
         },
     };
 }
