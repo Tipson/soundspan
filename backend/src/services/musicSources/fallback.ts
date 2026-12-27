@@ -52,6 +52,17 @@ interface Dependencies {
         signal: AbortSignal,
     ): AsyncIterable<VerifiedStreamRecovery>;
     now?: () => number;
+    /**
+     * Terminal server fallback exhaustion reporter. Called fire-and-forget
+     * only when the primary failed with a retryable status and no alternate
+     * playback exists; never awaited, so alert delivery cannot delay or
+     * redirect the playback outcome.
+     */
+    exhausted?(
+        userId: string,
+        sessionId: string,
+        videoId: string,
+    ): void | Promise<unknown>;
 }
 interface Input<T> {
     userId: string;
@@ -126,6 +137,20 @@ export function createMusicSourceFallback(deps: Dependencies) {
             )
                 return { stream: await input.original(input.signal) };
             const key = `${input.userId}:${input.sessionId}:${input.videoId}`;
+            const reportExhausted = () => {
+                if (!deps.exhausted || !input.sessionId) return;
+                void Promise.resolve()
+                    .then(() =>
+                        deps.exhausted!(
+                            input.userId,
+                            input.sessionId!,
+                            input.videoId,
+                        ),
+                    )
+                    .catch(() => {
+                        // Diagnostic delivery is best-effort and stays off the playback path.
+                    });
+            };
             for (const [id, value] of bindings)
                 if (value.expires <= now()) bindings.delete(id);
             const bound = bindings.get(key);
@@ -374,6 +399,7 @@ export function createMusicSourceFallback(deps: Dependencies) {
                                         reason: alternateFailure,
                                     },
                                 );
+                                reportExhausted();
                                 throw primaryFailure.error;
                             }
                             waiting = [primary, cancelled];

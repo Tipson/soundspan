@@ -12,6 +12,15 @@
 - Accept Android playback attempt identifiers for automatic VK/Yandex recovery when YouTube fails before audio starts. Keep the selected representation pinned across retries and seeking.
 - Classify YouTube TLS and webpage failures as temporary transport errors instead of age restrictions, allowing automatic source recovery while preserving genuine age-verification failures.
 
+## Speculative playback preload
+
+- Let native warmup mark an exact preload request with provider and track identity so the API coalesces duplicate speculative probes per owner, source and recording and answers with an immutable readiness lease descriptor; the probe stream is destroyed and never shared.
+- Run speculative probes on a concurrency budget separate from foreground resolution so cold playback is not queued behind warmup.
+- Accept only a bounded 64 KiB warmup range in Android and close the response without draining it when the server answers with a non-206 status.
+- Cancel the previous continuous preload lease when the web player reloads a network identity, reuse the current valid lease for the same blob recording, and drop a settled-failed lease so the next reconcile restarts cold.
+- Emit a best-effort, allowlist-only diagnostic event for terminal server fallback exhaustion only; cancellation and recovery never emit, and best-effort delivery stays off the playback path. Retries and duplicates are possible.
+- Keep diagnostic alerts disabled by default: the Telegram sender activates only on explicit operator opt-in with a token and chat id of validated shape, otherwise every attempt fails closed to "disabled".
+
 ## Radio queue identity
 
 - Keep personal Wave controls separate from song and artist stations. Retune the upcoming remote queue from account preferences after repeated negative feedback, preserving the current selection and pause state.

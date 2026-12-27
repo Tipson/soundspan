@@ -227,6 +227,15 @@ secrets:
 Expected keys: `SESSION_SECRET`, `SETTINGS_ENCRYPTION_KEY`, `INTERNAL_API_SECRET`.
 Add `OIDC_CLIENT_SECRET` when OIDC is enabled.
 
+#### Diagnostic alerts
+
+`config.telegramAlertEnabled` and `config.mobileDiagnosticsEnabled` default to
+`null` (omitted; backend defaults to disabled). Set `config.telegramAlertChatId`
+for the destination. Supply `TELEGRAM_ALERT_BOT_TOKEN` in `secrets.existingSecret`
+or use `config.telegramAlertBotToken` with the chart-managed Secret; do not
+commit credentials in values files. These settings are shared by AIO, backend,
+and backend-worker workloads.
+
 #### OIDC / SSO
 
 Set the public callback URL exactly as it is registered at the identity provider:

@@ -7,6 +7,7 @@ import {
     resolvePlaybackAlternates,
 } from "../services/musicSources/playbackAlternates";
 import { createMusicSourceFallback } from "../services/musicSources/fallback";
+import { sendDiagnosticAlert } from "../services/diagnosticAlertSender";
 import { resolveVerifiedYouTubeRecovery } from "../services/musicSources/verifiedYouTubeRecovery";
 import { canStreamTrackAudio } from "../services/trackAudioVersions";
 import { observePublicYouTubeAudio } from "../services/youtubePlaybackAvailability";
@@ -42,6 +43,21 @@ const fallback = createMusicSourceFallback({
             signal,
             readYouTubeRecoveryRecording,
         ),
+    exhausted: (userId, sessionId, videoId) => {
+        // Terminal server fallback exhaustion only: fire-and-forget, scrubbed
+        // to server-owned scope; cancellation and recovery never reach here.
+        void sendDiagnosticAlert(
+            {
+                kind: "server_playback_failure",
+                code: "TRACK_FALLBACK_EXHAUSTED",
+                occurredAt: new Date().toISOString(),
+                stage: "terminal",
+            },
+            { principalKey: userId, dedupeKey: `${sessionId}:${videoId}` },
+        ).catch(() => {
+            // Diagnostic delivery is best-effort and stays off the playback path.
+        });
+    },
 });
 /** Recover before the first audio bytes while preserving the original queue identity. */
 export async function acquireWithMusicSourceFallback<
