@@ -85,6 +85,16 @@ jobs:
             fi
             if [[ "$stderr_file" != /dev/null ]]; then
               code=$(npm_error_code 2>/dev/null <"$stderr_file") || code=
+              if [[ "$phase" == backend-ci && -z "$code" ]]; then
+                if (( rc == 124 )); then
+                  printf 'Setup: %s class=timeout\n' "$phase" >&2
+                elif grep -Eq 'CERT_|UNABLE_TO_VERIFY|SELF_SIGNED|ERR_TLS|EINTEGRITY|EUSAGE|E401|E403|E404|ERESOLVE' "$stderr_file"; then
+                  printf 'Setup: %s class=non-network\n' "$phase" >&2
+                elif grep -Eq '(^|[^A-Z0-9_])(ETIMEDOUT|ECONNRESET|EAI_AGAIN)([^A-Z0-9_]|$)' "$stderr_file"; then
+                  code=$(grep -Eo '(ETIMEDOUT|ECONNRESET|EAI_AGAIN)' "$stderr_file" | head -n1) || code=
+                  printf 'Setup: %s class=network\n' "$phase" >&2
+                fi
+              fi
               if [[ "$phase" == contract-ci || "$phase" == backend-ci || "$phase" == frontend-ci ]] &&
                 [[ "$code" == ETIMEDOUT || "$code" == ECONNRESET || "$code" == EAI_AGAIN ]] &&
                 sleep 2 >/dev/null 2>&1; then
@@ -182,7 +192,15 @@ jobs:
           # Keep this order in sync with the root package.json setup:ci script.
           run_phase contract-ci "$npm_stderr" npm --prefix packages/media-metadata-contract ci --prefer-offline
           run_contract_build "$npm_stderr" npm --prefix packages/media-metadata-contract run build
-          run_phase backend-ci "$npm_stderr" npm --prefix backend ci --prefer-offline
+          # Dedicated bounded fetch budget for backend-ci: lower fan-out, more retries per
+          # request, longer per-request timeout, and a 420s wall-clock cap per attempt (max 2).
+          run_phase backend-ci "$npm_stderr" timeout 420 env \
+            npm_config_maxsockets=2 \
+            npm_config_fetch_retries=5 \
+            npm_config_fetch_retry_mintimeout=5000 \
+            npm_config_fetch_retry_maxtimeout=30000 \
+            npm_config_fetch_timeout=180000 \
+            npm --prefix backend ci --prefer-offline
           # Match frontend/Dockerfile's peer resolution for the existing lockfile.
           run_phase frontend-ci "$npm_stderr" npm --prefix frontend ci --prefer-offline --legacy-peer-deps
           run_phase env-after /dev/null reject_env_files
