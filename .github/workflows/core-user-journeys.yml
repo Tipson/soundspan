@@ -35,7 +35,7 @@ jobs:
       - name: Install frontend and browser
         working-directory: frontend
         run: |
-          npm ci
+          npm ci --legacy-peer-deps
           npx playwright install --with-deps chromium
       - name: Build frontend
         working-directory: frontend
