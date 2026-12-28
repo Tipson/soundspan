@@ -6,6 +6,7 @@
 
 ## Playback startup
 
+- Save missing YouTube track metadata before serving personal daily mixes so playback recovery can identify the recording even on cache hits.
 - Match featured guests across YouTube titles, separate Yandex artist credits and combined VK credits without substituting a solo recording or a different guest.
 - Resolve equivalent Yandex and VK duplicates by stable track ID and accept two-digit catalog track labels without widening duration or version checks. Provider diagnostics distinguish empty, rejected and ambiguous results.
 - Race approved replacements with catalog discovery and YouTube startup. On retryable upstream failures, allow verified recovery and catalog playback to finish independently; keep the winning representation for range requests.

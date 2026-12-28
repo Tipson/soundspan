@@ -83,6 +83,8 @@ export interface RecordDailyMixGenerationInput {
 }
 
 export interface PersonalDailyMixDependencies {
+    /** Insert missing playback metadata without replacing existing recordings. */
+    persistYouTubeTracks?: (mixes: PersonalDailyMix[]) => Promise<void>;
     /** Current exact/verified feedback plus local identity availability, without taste mutation. */
     loadDislikeAdmission?: (
         userId: string,
@@ -293,6 +295,23 @@ export class PersonalDailyMixService {
     constructor(private readonly dependencies: PersonalDailyMixDependencies) {}
 
     async getMixes(userId: string): Promise<PersonalDailyMixResult> {
+        const result = await this.getComposition(userId);
+        // Cache hits retry failed writes, but only for tracks still admitted.
+        try {
+            await this.dependencies.persistYouTubeTracks?.(result.mixes);
+        } catch (error: unknown) {
+            log.warn(
+                "Daily mix playback metadata unavailable",
+                { userId },
+                error,
+            );
+        }
+        return result;
+    }
+
+    private async getComposition(
+        userId: string,
+    ): Promise<PersonalDailyMixResult> {
         if (!userId.trim()) throw new TypeError("A user id is required");
         const startedAt = Date.now();
         const policyTime = this.dependencies.now();
@@ -450,7 +469,7 @@ export class PersonalDailyMixService {
                     this.cache.get(key) !== cached &&
                     !(cached.partialCompleted && !this.cache.has(key))
                 )
-                    return this.getMixes(userId);
+                    return this.getComposition(userId);
                 if (
                     current.fresh.length + current.fallback.length ===
                     nativeTracks.length
@@ -1042,6 +1061,35 @@ function fromStoredTrack(track: {
 }
 
 export const personalDailyMixService = new PersonalDailyMixService({
+    persistYouTubeTracks: async (mixes) => {
+        const songs = new Map<string, DailyMixSong>();
+        for (const track of mixes.flatMap((mix) => mix.tracks)) {
+            if (track.source !== "youtube") continue;
+            const videoId = track.youtubeVideoId;
+            if (
+                typeof videoId !== "string" ||
+                !/^[A-Za-z0-9_-]{11}$/.test(videoId) ||
+                songs.has(videoId) ||
+                !track.title?.trim() ||
+                !track.artist?.name?.trim() ||
+                !Number.isInteger(track.duration) ||
+                track.duration <= 0
+            )
+                continue;
+            songs.set(videoId, {
+                videoId,
+                title: track.title,
+                artist: track.artist.name,
+                album: track.album.title,
+                duration: track.duration,
+                thumbnailUrl: track.album.coverArt ?? null,
+            });
+        }
+        if (!songs.size) return;
+        // Acquire unique keys in the same order across overlapping requests.
+        const data = [...songs.keys()].sort().map((id) => songs.get(id)!);
+        await prisma.trackYtMusic.createMany({ data, skipDuplicates: true });
+    },
     loadDislikeAdmission: loadCurrentDislikeAdmission,
     nativeCandidates: personalNativeCandidateService,
     recordMixGeneration: async ({ userId, mix, generatedAt, latencyMs }) => {
