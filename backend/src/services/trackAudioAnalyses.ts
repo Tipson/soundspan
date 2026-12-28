@@ -1,8 +1,19 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { prisma } from "../utils/db";
-import { TRACK_VISIBLE_WHERE } from "../utils/librarySorting";
+import {
+    LOCAL_AUDIO_ANALYSIS_TRACK_WHERE,
+    TRACK_VISIBLE_WHERE,
+} from "../utils/librarySorting";
 import { trackAudioTargetSchema } from "./trackAudioVersions";
+
+const localTrackId = z.string().regex(/^[A-Za-z0-9_-]{1,256}$/);
+
+/** Use this catalog predicate for explicit local snapshot bindings only. */
+export const trackAudioLocalSnapshotWhere = {
+    ...TRACK_VISIBLE_WHERE,
+    ...LOCAL_AUDIO_ANALYSIS_TRACK_WHERE,
+};
 
 const version = z.string().regex(/^[A-Za-z0-9._:+-]{1,96}$/);
 const sha256 = z
@@ -32,7 +43,8 @@ const event = z
 export const trackAudioAnalysisInput = z
     .strictObject({
         ...trackAudioTargetSchema.shape,
-        referenceTrackId: z.string().regex(/^[A-Za-z0-9_-]{1,256}$/),
+        referenceTrackId: localTrackId,
+        candidateLibraryTrackId: localTrackId.nullable().optional(),
         sourceVersion: version,
         analyzerVersion: version,
         currentSha256: sha256,
@@ -45,6 +57,10 @@ export const trackAudioAnalysisInput = z
     .refine(
         ({ source, trackId }) =>
             trackAudioTargetSchema.safeParse({ source, trackId }).success,
+    )
+    .refine(
+        ({ source, candidateLibraryTrackId }) =>
+            source !== "library" || candidateLibraryTrackId == null,
     )
     .refine(
         ({ match, priority, events }) =>
@@ -85,23 +101,31 @@ async function targetKnown({ source, trackId }: Analysis): Promise<boolean> {
 
 /** Persist one immutable result, resolving concurrent replays by the database input key. */
 export async function importTrackAudioAnalysis(data: Analysis) {
-    const { match, priority, probability, events, ...input } = data;
+    const {
+        match,
+        priority,
+        probability,
+        events,
+        candidateLibraryTrackId,
+        ...input
+    } = data;
     const where = { input };
     let stored = await prisma.trackAudioAnalysis.findUnique({ where });
     if (!stored) {
-        const [target, reference] = await Promise.all([
-            targetKnown(data),
+        const knownLocal = (id: string) =>
             prisma.track.findFirst({
-                where: {
-                    id: input.referenceTrackId,
-                    ...TRACK_VISIBLE_WHERE,
-                    origin: "LOCAL",
-                    filePath: { not: null },
-                },
+                where: { id, ...trackAudioLocalSnapshotWhere },
                 select: { id: true },
-            }),
+            });
+        const [target, reference, candidate] = await Promise.all([
+            targetKnown(data),
+            knownLocal(input.referenceTrackId),
+            candidateLibraryTrackId == null
+                ? true
+                : knownLocal(candidateLibraryTrackId),
         ]);
-        if (!target || !reference) return { error: "track_not_found" } as const;
+        if (!target || !reference || !candidate)
+            return { error: "track_not_found" } as const;
         await prisma.trackAudioAnalysis.createMany({
             data,
             skipDuplicates: true,
@@ -109,6 +133,8 @@ export async function importTrackAudioAnalysis(data: Analysis) {
         stored = await prisma.trackAudioAnalysis.findUniqueOrThrow({ where });
     }
     if (
+        (stored.candidateLibraryTrackId ?? null) !==
+            (candidateLibraryTrackId ?? null) ||
         stored.match !== match ||
         stored.priority !== priority ||
         stored.probability !== probability ||

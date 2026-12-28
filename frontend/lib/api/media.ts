@@ -12,6 +12,11 @@ export interface TrackAudioVersions {
     publishedId: string | null;
 }
 
+/** Previously published versions that an administrator can restore. */
+export interface TrackAudioHistory {
+    versions: { id: string; archivedAt: string }[];
+}
+
 /** Display metadata for the existing recording used as the candidate query. */
 export interface TrackAudioCandidateQuery {
     title: string;
@@ -36,10 +41,17 @@ export interface AudioReviewEvent {
     kind: "tone" | "silence" | "other";
 }
 
-/** Offline comparison evidence, not a Play attribution or a manual review outcome. */
+/** An administrator's decision about one immutable analysis result. */
+export type AudioAnalysisDecision = "confirmed" | "dismissed" | "uncertain";
+
+/** Local audio snapshots, addressed by their roles in the comparison. */
+export type AudioAnalysisSide = "current" | "reference";
+
+/** Offline comparison and its independent administrative review. */
 export interface AudioReviewAnalysis {
     id: string;
     createdAt: string;
+    candidateLibraryTrackId: string | null;
     referenceTrackId: string;
     source: TrackAudioTarget["source"];
     sourceVersion: string;
@@ -48,6 +60,8 @@ export interface AudioReviewAnalysis {
     priority: number | null;
     probability: null;
     events: AudioReviewEvent[];
+    decision: AudioAnalysisDecision | null;
+    decisionAt: string | null;
 }
 
 /** An exact reported revision or track with offline analysis evidence only. */
@@ -108,6 +122,10 @@ function trackAudioEndpoint(target: TrackAudioTarget): string {
     return `/track-audio/${target.source}/${encodeURIComponent(target.trackId)}`;
 }
 
+function audioAnalysisEndpoint(id: string): string {
+    return `/track-audio/analyses/${encodeURIComponent(id)}`;
+}
+
 const YOUTUBE_LETTERBOX_THUMBNAIL =
     /^(https?:\/\/(?:i\.ytimg\.com|img\.youtube\.com)\/vi\/[^/?#]+\/)hqdefault(\.jpg(?:[?#].*)?)$/i;
 
@@ -164,6 +182,53 @@ export function WithMedia<TBase extends ApiClientConstructor>(Base: TBase) {
             );
         }
 
+        /** Review an analysis independently of any complaint or publication. */
+        decideAudioAnalysis(id: string, decision: AudioAnalysisDecision) {
+            return this.request<{
+                id: string;
+                decision: AudioAnalysisDecision;
+                decisionAt: string;
+            }>(`${audioAnalysisEndpoint(id)}/review`, {
+                method: "PATCH",
+                body: JSON.stringify({ decision }),
+            });
+        }
+
+        /** Read only the text already stored locally for the analysis. */
+        getAudioAnalysisLyrics(id: string, signal: AbortSignal) {
+            return this.request<{
+                plainLyrics: string | null;
+                syncedLyrics: string | null;
+            }>(`${audioAnalysisEndpoint(id)}/lyrics`, {
+                signal,
+                cache: "no-store",
+                redirect: "error",
+                retryOnTimeout: false,
+                silent404: true,
+            });
+        }
+
+        /** Same-origin snapshot stream; the media proxy forwards the session credential. */
+        getAudioAnalysisUrl(id: string, side: AudioAnalysisSide): string {
+            return `/api${audioAnalysisEndpoint(id)}/audio/${side}`;
+        }
+
+        /** Recover an HTTP status that the native audio element does not expose. */
+        async probeAudioAnalysis(
+            id: string,
+            side: AudioAnalysisSide,
+            signal: AbortSignal,
+        ): Promise<number> {
+            const response = await fetch(this.getAudioAnalysisUrl(id, side), {
+                method: "HEAD",
+                credentials: "same-origin",
+                cache: "no-store",
+                redirect: "error",
+                signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+            });
+            return response.status;
+        }
+
         /** Read the optional default audio version within the startup budget. */
         async getPublishedTrackAudioUrl(
             target: TrackAudioTarget,
@@ -185,6 +250,32 @@ export function WithMedia<TBase extends ApiClientConstructor>(Base: TBase) {
             return this.request<TrackAudioVersions>(
                 `${trackAudioEndpoint(target)}/manage`,
                 { signal },
+            );
+        }
+
+        /** Read the archived publication history for the exact target. */
+        getTrackAudioHistory(target: TrackAudioTarget, signal?: AbortSignal) {
+            return this.request<TrackAudioHistory>(
+                `${trackAudioEndpoint(target)}/history`,
+                { signal, cache: "no-store" },
+            );
+        }
+
+        /** Restore an archived publication only if the active ID did not change. */
+        restoreTrackAudioHistory(
+            target: TrackAudioTarget,
+            versionId: string,
+            expectedPublishedId: string | null,
+            signal?: AbortSignal,
+        ) {
+            return this.request<TrackAudioVersions>(
+                `${trackAudioEndpoint(target)}/history/${encodeURIComponent(versionId)}/restore`,
+                {
+                    method: "POST",
+                    body: JSON.stringify({ expectedPublishedId }),
+                    signal,
+                    retryOnTimeout: false,
+                },
             );
         }
 

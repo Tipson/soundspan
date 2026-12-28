@@ -24,6 +24,7 @@ TARGET_IDS = {'library': LIBRARY_ID, 'youtube': r'[A-Za-z0-9_-]{11}',
               'vk': r'-?[0-9]{1,20}_[0-9]{1,20}', 'yandex': r'[0-9]{1,20}'}
 SOURCE_VERSION = r'[A-Za-z0-9._:+-]{1,96}'
 META_FIELDS = ('trackId', 'referenceTrackId', 'source', 'sourceVersion')
+AB_FIELD = 'candidateLibraryTrackId'
 ROW_FIELDS = set(META_FIELDS) | {'reference', 'candidate'}
 AUDIO_SUFFIXES = {'.mp3', '.m4a', '.flac', '.ogg', '.wav', '.opus', '.aac', '.webm'}
 TIME_FIELDS = ('startMs', 'endMs', 'referenceStartMs', 'referenceEndMs')
@@ -60,7 +61,7 @@ def read_manifest(path):
 
 def parse_row(row, reference_root, candidate_root):
     """Validate one pair so malformed entries cannot block later rows."""
-    if not isinstance(row, dict) or set(row) != ROW_FIELDS:
+    if not isinstance(row, dict) or set(row) - {AB_FIELD} != ROW_FIELDS:
         raise ValueError('invalid row fields')
     meta = {key: row[key] for key in META_FIELDS}
     if not all(isinstance(value, str) for value in meta.values()) or meta['source'] not in TARGET_IDS:
@@ -69,6 +70,11 @@ def parse_row(row, reference_root, candidate_root):
             or re.fullmatch(LIBRARY_ID, meta['referenceTrackId']) is None
             or re.fullmatch(SOURCE_VERSION, meta['sourceVersion']) is None):
         raise ValueError('invalid track identity or source version')
+    if AB_FIELD in row:
+        candidate_id = row[AB_FIELD]
+        if not isinstance(candidate_id, str) or re.fullmatch(LIBRARY_ID, candidate_id) is None:
+            raise ValueError('invalid A/B library track ID')
+        meta[AB_FIELD] = candidate_id
     return meta, input_path(reference_root, row['reference']), input_path(candidate_root, row['candidate'])
 
 

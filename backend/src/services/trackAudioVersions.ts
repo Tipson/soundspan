@@ -14,6 +14,7 @@ import { fitsTrackAudioDuration } from "./trackAudioDuration";
 import { youtubeDownloadService } from "./youtubeDownload";
 
 const log = logger.child("TrackAudioVersions");
+const MAX_TRACK_AUDIO_HISTORY = 50;
 const ids = {
     library: /^[A-Za-z0-9_-]{1,256}$/,
     youtube: /^[A-Za-z0-9_-]{11}$/,
@@ -105,9 +106,12 @@ async function targetExists(
     return exact?.id === trackId && exact.provider === source;
 }
 
-async function isVisibleLibraryTrack(trackId: string): Promise<boolean> {
+async function isVisibleLibraryTrack(
+    trackId: string,
+    db: Pick<Prisma.TransactionClient, "track"> = prisma,
+): Promise<boolean> {
     return Boolean(
-        await prisma.track.findUnique({
+        await db.track.findUnique({
             where: { id: trackId, ...TRACK_VISIBLE_WHERE },
             select: { id: true },
         }),
@@ -164,8 +168,7 @@ export async function readPublishedTrackAudio(
     target: Target,
 ): Promise<string | null> {
     const { publishedId } = await readTrackAudioVersions(target);
-    if (!publishedId || !audioVersionIdSchema.safeParse(publishedId).success)
-        return null;
+    if (!publishedId) return null;
     if (
         target.source === "library" &&
         !(await isVisibleLibraryTrack(target.trackId))
@@ -175,6 +178,7 @@ export async function readPublishedTrackAudio(
 }
 
 async function hasAudioFile(id: string): Promise<boolean> {
+    if (!audioVersionIdSchema.safeParse(id).success) return false;
     try {
         const file = await stat(resolve(trackAudioDirectory(), `${id}.mp3`));
         return file.isFile() && file.size > 0;
@@ -184,7 +188,7 @@ async function hasAudioFile(id: string): Promise<boolean> {
     }
 }
 
-/** Authorize a published stream or an administrator preview by immutable id. */
+/** Authorize a published stream or an administrator preview of a draft or archive. */
 export async function canStreamTrackAudio(
     id: string,
     admin: boolean,
@@ -196,10 +200,22 @@ export async function canStreamTrackAudio(
         where,
         select: { source: true, trackId: true },
     });
+    if (track) {
+        return (
+            track.source !== "library" ||
+            (await isVisibleLibraryTrack(track.trackId))
+        );
+    }
+    if (!admin) return false;
+    const archived = await prisma.trackAudioArchivedVersion.findUnique({
+        where: { id },
+        select: { source: true, trackId: true },
+    });
     return (
-        track !== null &&
-        (track.source !== "library" ||
-            (await isVisibleLibraryTrack(track.trackId)))
+        archived !== null &&
+        (archived.source !== "library" ||
+            (await isVisibleLibraryTrack(archived.trackId))) &&
+        (await hasAudioFile(id))
     );
 }
 
@@ -289,20 +305,17 @@ export async function stageTrackAudio(
     return staged.versions;
 }
 
-/** Swap or withdraw publication only if the administrator's version is current. */
+/** Swap or withdraw a current publication, retaining the previously published file. */
 export async function setTrackAudioPublication(
     target: Target,
     id: string,
     publish: boolean,
 ): Promise<Versions> {
-    const { retired, versions } = await transaction(async (tx) => {
+    return transaction(async (tx) => {
         const where = { source_trackId: target };
         const row = await tx.trackAudioVersion.findUnique({ where });
         if (publish && row?.publishedId === id) {
-            return {
-                retired: null,
-                versions: { draftId: row.draftId, publishedId: id },
-            };
+            return { draftId: row.draftId, publishedId: id };
         }
         if (!row || (publish ? row.draftId : row.publishedId) !== id) {
             throw new TrackAudioError("version_changed");
@@ -310,15 +323,82 @@ export async function setTrackAudioPublication(
         if (publish && !(await hasAudioFile(id))) {
             throw new TrackAudioError("version_file_missing");
         }
-        const versions = await tx.trackAudioVersion.update({
+        await archivePublication(tx, target, row.publishedId);
+        return tx.trackAudioVersion.update({
             where,
             data: publish
                 ? { draftId: null, publishedId: id }
                 : { publishedId: null },
             select: { draftId: true, publishedId: true },
         });
-        return { retired: row.publishedId, versions };
     });
-    if (retired) await removeFile(retired);
-    return versions;
+}
+
+async function archivePublication(
+    tx: Prisma.TransactionClient,
+    target: Target,
+    publishedId: string | null,
+): Promise<void> {
+    if (publishedId) {
+        await tx.trackAudioArchivedVersion.create({
+            data: { ...target, id: publishedId },
+        });
+    }
+}
+
+/** List the latest archived versions with files still present on local storage. */
+export async function listArchivedTrackAudio(
+    target: Target,
+): Promise<Array<{ id: string; archivedAt: Date }>> {
+    if (
+        target.source === "library" &&
+        !(await isVisibleLibraryTrack(target.trackId))
+    )
+        return [];
+
+    const versions = await prisma.trackAudioArchivedVersion.findMany({
+        where: target,
+        orderBy: [{ archivedAt: "desc" }, { id: "desc" }],
+        take: MAX_TRACK_AUDIO_HISTORY,
+        select: { id: true, archivedAt: true },
+    });
+    const present = await Promise.all(
+        versions.map(({ id }) => hasAudioFile(id)),
+    );
+    return versions.filter((_version, index) => present[index]);
+}
+
+/** Restore an exact target's archive if the observed publication is still current. */
+export async function restoreArchivedTrackAudio(
+    target: Target,
+    id: string,
+    expectedPublishedId: string | null,
+): Promise<Versions> {
+    return transaction(async (tx) => {
+        const archived = await tx.trackAudioArchivedVersion.findUnique({
+            where: { id, ...target },
+            select: { id: true },
+        });
+        if (
+            !archived ||
+            (target.source === "library" &&
+                !(await isVisibleLibraryTrack(target.trackId, tx)))
+        )
+            throw new TrackAudioError("track_not_found");
+
+        const where = { source_trackId: target };
+        const row = await tx.trackAudioVersion.findUnique({ where });
+        if (!row || row.publishedId !== expectedPublishedId)
+            throw new TrackAudioError("version_changed");
+        if (!(await hasAudioFile(id)))
+            throw new TrackAudioError("version_file_missing");
+
+        await tx.trackAudioArchivedVersion.delete({ where: { id } });
+        await archivePublication(tx, target, row.publishedId);
+        return tx.trackAudioVersion.update({
+            where,
+            data: { publishedId: id },
+            select: { draftId: true, publishedId: true },
+        });
+    });
 }

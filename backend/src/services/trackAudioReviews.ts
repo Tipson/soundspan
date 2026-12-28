@@ -11,6 +11,34 @@ const wholeNumber = (maximum: number) =>
         .transform(Number)
         .pipe(z.number().max(maximum));
 
+/** Administrative disposition of one immutable imported analysis, null resets to pending. */
+export const trackAudioAnalysisDecisionInput = z.strictObject({
+    decision: z.enum(["confirmed", "dismissed", "uncertain"]).nullable(),
+});
+
+/** Save a decision by exact evidence ID without changing a complaint, Play or publication. */
+export async function saveTrackAudioAnalysisDecision(
+    id: string,
+    decision: z.infer<typeof trackAudioAnalysisDecisionInput>["decision"],
+) {
+    try {
+        return await prisma.trackAudioAnalysis.update({
+            where: { id },
+            data: { decision, decisionAt: new Date() },
+            select: { id: true, decision: true, decisionAt: true },
+        });
+    } catch (error) {
+        if (
+            typeof error === "object" &&
+            error !== null &&
+            "code" in error &&
+            error.code === "P2025"
+        )
+            return null;
+        throw error;
+    }
+}
+
 /** Review filters, applied over the combined queue before taking a page. */
 export const trackAudioReviewQuery = z.object({
     page: wholeNumber(100_000)

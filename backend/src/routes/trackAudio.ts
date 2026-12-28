@@ -1,4 +1,10 @@
-import { Router, raw, type RequestHandler, type Response } from "express";
+import {
+    Router,
+    raw,
+    type Request,
+    type RequestHandler,
+    type Response,
+} from "express";
 import { z } from "zod";
 import {
     requireAdmin,
@@ -18,7 +24,13 @@ import {
     trackAudioAnalysisInput,
 } from "../services/trackAudioAnalyses";
 import {
+    readTrackAudioAnalysisLyrics,
+    readTrackAudioAnalysisPreview,
+} from "../services/trackAudioAnalysisMedia";
+import {
     listTrackAudioReviews,
+    saveTrackAudioAnalysisDecision,
+    trackAudioAnalysisDecisionInput,
     trackAudioReviewQuery,
 } from "../services/trackAudioReviews";
 import {
@@ -40,8 +52,11 @@ import {
     sefonTrackPageSchema,
 } from "../services/trackAudioSefon";
 import { prisma } from "../utils/db";
+import { parseRangeHeader } from "../utils/rangeParser";
 import { sendRouteError } from "../utils/routeErrorResponse";
+import { trackAudioAnalysisPlayedHandler } from "../services/trackAudioAnalysisPlayGate";
 import { createStreamProxyRequestAbort } from "./streamProxyRequestAbort";
+import trackAudioArchiveRouter from "./trackAudioArchive";
 import { sendTrackAudioFile } from "./trackAudioFile";
 
 const router = Router();
@@ -100,8 +115,99 @@ router.use((_req, res, next) => {
     res.set("Cache-Control", "private, no-store");
     next();
 });
+router.use(trackAudioArchiveRouter);
+
+/**
+ * @openapi
+ * /api/track-audio/analyses/played:
+ *   post:
+ *     summary: Count saved plays for a batch of exact catalogue recordings
+ *     description: Administrator only. This gate does not fetch audio or claim that a play used any particular byte snapshot.
+ *     tags: [Streaming]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             additionalProperties: false
+ *             required: [targets]
+ *             properties:
+ *               targets:
+ *                 type: array
+ *                 maxItems: 80
+ *                 items:
+ *                   type: object
+ *                   additionalProperties: false
+ *                   required: [source, trackId]
+ *                   properties:
+ *                     source: {type: string, enum: [library, youtube, vk, yandex]}
+ *                     trackId: {type: string, minLength: 1, maxLength: 256, description: Exact identifier for the selected source}
+ *     responses:
+ *       200:
+ *         description: Known catalogue recordings with one or more saved plays
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               required: [played]
+ *               properties:
+ *                 played:
+ *                   type: array
+ *                   items:
+ *                     type: object
+ *                     required: [source, trackId, playCount]
+ *                     properties:
+ *                       source: {type: string}
+ *                       trackId: {type: string}
+ *                       playCount: {type: integer, minimum: 1}
+ *       400: {description: Invalid targets}
+ *       401: {description: Authentication required}
+ *       403: {description: Administrator required}
+ *       429: {description: Rate limit exceeded}
+ */
+router.post(
+    "/analyses/played",
+    adminSurfaceLimiter,
+    requireAuth,
+    requireAdmin,
+    trackAudioAnalysisPlayedHandler,
+);
 
 const playId = z.string().min(1).max(128);
+const analysisId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+const previewSide = z.enum(["current", "reference"]);
+const SINGLE_BYTE_RANGE = /^bytes=(?:\d+-\d*|-\d+)$/;
+const MAX_ACTIVE_ANALYSIS_PREVIEWS = 2;
+let activeAnalysisPreviews = 0;
+
+function withAnalysisPreview(
+    handler: (req: Request, res: Response) => Promise<unknown>,
+) {
+    return asyncHandler(async (req, res) => {
+        if (activeAnalysisPreviews >= MAX_ACTIVE_ANALYSIS_PREVIEWS)
+            return sendRouteError(res, 429, "analysis_preview_busy");
+        activeAnalysisPreviews++;
+        let released = false;
+        const release = () => {
+            if (released) return;
+            released = true;
+            activeAnalysisPreviews--;
+        };
+        try {
+            return await handler(req, res);
+        } finally {
+            // A slow client may still hold the byte buffer after res.end().
+            if (res.destroyed || res.writableFinished || !res.headersSent) {
+                release();
+            } else {
+                res.once("finish", release);
+                res.once("close", release);
+            }
+        }
+    });
+}
+
 const listenInput = z.strictObject({
     playId,
     publishedId: audioVersionIdSchema.nullable(),
@@ -245,6 +351,7 @@ router.post(
  *               source: { type: string, enum: [library, youtube, vk, yandex] }
  *               trackId: { type: string, maxLength: 256, description: Exact existing catalog target in the source namespace }
  *               referenceTrackId: { type: string, maxLength: 256, description: Exact local reference track ID }
+ *               candidateLibraryTrackId: { type: string, maxLength: 256, nullable: true, description: Optional explicit existing local candidate ID for provider evidence only }
  *               sourceVersion: { type: string, minLength: 1, maxLength: 96, description: Opaque snapshot version (not an audio revision ID) }
  *               analyzerVersion: { type: string, minLength: 1, maxLength: 96 }
  *               currentSha256: { type: string, pattern: '^[a-fA-F0-9]{64}$' }
@@ -270,7 +377,7 @@ router.post(
  *       400: { description: Invalid analysis }
  *       401: { description: Authentication required }
  *       403: { description: Administrator required }
- *       404: { description: Target or reference is not known to the server }
+ *       404: { description: Target, reference or requested local candidate is not known to the server }
  *       409: { description: Same input snapshots and versions already have a different result }
  */
 router.post(
@@ -296,10 +403,170 @@ router.post(
 
 /**
  * @openapi
+ * /api/track-audio/analyses/{id}/review:
+ *   patch:
+ *     summary: Decide on the exact imported comparison independently of reports and publications
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             additionalProperties: false
+ *             required: [decision]
+ *             properties:
+ *               decision: { type: string, enum: [confirmed, dismissed, uncertain, null], nullable: true, description: Null resets the decision to pending }
+ *     responses:
+ *       200: { description: Exact analysis ID, decision and date (including date of reset) }
+ *       400: { description: Invalid analysis ID or decision }
+ *       401: { description: Authentication required }
+ *       403: { description: Administrator required }
+ *       404: { description: Analysis does not exist }
+ */
+router.patch(
+    "/analyses/:id/review",
+    adminSurfaceLimiter,
+    requireAuth,
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+        const id = analysisId.safeParse(req.params.id);
+        const input = trackAudioAnalysisDecisionInput.safeParse(req.body);
+        if (!id.success || !input.success)
+            return sendRouteError(res, 400, "Invalid analysis decision");
+        const result = await saveTrackAudioAnalysisDecision(
+            id.data,
+            input.data.decision,
+        );
+        if (!result) return sendRouteError(res, 404, "Analysis not found");
+        return res.json(result);
+    }),
+);
+
+/**
+ * @openapi
+ * /api/track-audio/analyses/{id}/audio/{side}:
+ *   parameters:
+ *     - { in: path, name: id, required: true, schema: { type: string } }
+ *     - { in: path, name: side, required: true, schema: { type: string, enum: [current, reference] } }
+ *   get:
+ *     summary: Audition one exact local snapshot after verifying its recorded byte hash
+ *     parameters:
+ *       - { in: header, name: Range, schema: { type: string }, description: Optional single byte range }
+ *     responses:
+ *       200: { description: Exact snapshot bytes }
+ *       206: { description: Requested bytes from the verified snapshot }
+ *       400: { description: Invalid analysis ID or side }
+ *       401: { description: Authentication required }
+ *       403: { description: Administrator required }
+ *       404: { description: No local snapshot at the exact binding }
+ *       409: { description: Local file no longer matches or cannot be previewed safely }
+ *       416: { description: Invalid or unsatisfiable byte range }
+ *       429: { description: Preview capacity reached }
+ *   head:
+ *     summary: Inspect headers of the same hash-verified local snapshot without receiving its bytes
+ *     responses:
+ *       200: { description: Verified representation headers }
+ *       401: { description: Authentication required }
+ *       403: { description: Administrator required }
+ *       404: { description: No local snapshot at the exact binding }
+ *       409: { description: Local file no longer matches or cannot be previewed safely }
+ */
+router.get(
+    "/analyses/:id/audio/:side",
+    adminSurfaceLimiter,
+    requireAuth,
+    requireAdmin,
+    withAnalysisPreview(async (req, res) => {
+        const id = analysisId.safeParse(req.params.id);
+        const side = previewSide.safeParse(req.params.side);
+        if (!id.success || !side.success)
+            return sendRouteError(res, 400, "Invalid analysis audio");
+        const result = await readTrackAudioAnalysisPreview(id.data, side.data);
+        if (res.destroyed) return;
+        if ("error" in result)
+            return sendRouteError(res, result.status, result.error);
+        const { bytes, contentType } = result;
+        const header = req.get("Range");
+        let body = bytes;
+        res.set("Accept-Ranges", "bytes");
+        // Range applies only to GET. This no-store representation provides no
+        // validator, so an If-Range request gets the full verified snapshot.
+        if (
+            req.method === "GET" &&
+            header !== undefined &&
+            !req.get("If-Range")
+        ) {
+            const range =
+                SINGLE_BYTE_RANGE.test(header) &&
+                parseRangeHeader(header, bytes.length);
+            if (!range || !range.ok) {
+                res.set("Content-Range", `bytes */${bytes.length}`);
+                return sendRouteError(res, 416, "Invalid byte range");
+            }
+            const { start, end } = range;
+            res.status(206).set(
+                "Content-Range",
+                `bytes ${start}-${end}/${bytes.length}`,
+            );
+            body = bytes.subarray(start, end + 1);
+        }
+        res.set({
+            "Content-Type": contentType,
+            "Content-Length": String(body.length),
+            "X-Content-Type-Options": "nosniff",
+        });
+        return res.end(req.method === "HEAD" ? undefined : body);
+    }),
+);
+
+/**
+ * @openapi
+ * /api/track-audio/analyses/{id}/lyrics:
+ *   get:
+ *     summary: Read existing local lyrics for the verified reference snapshot only
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *     responses:
+ *       200:
+ *         description: Local text if available; otherwise both fields are null
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               required: [plainLyrics, syncedLyrics]
+ *               properties:
+ *                 plainLyrics: { type: string, nullable: true }
+ *                 syncedLyrics: { type: string, nullable: true }
+ *       400: { description: Invalid analysis ID }
+ *       401: { description: Authentication required }
+ *       403: { description: Administrator required }
+ *       404: { description: Analysis does not exist }
+ *       429: { description: Preview capacity reached }
+ */
+router.get(
+    "/analyses/:id/lyrics",
+    adminSurfaceLimiter,
+    requireAuth,
+    requireAdmin,
+    withAnalysisPreview(async (req, res) => {
+        const id = analysisId.safeParse(req.params.id);
+        if (!id.success) return sendRouteError(res, 400, "Invalid analysis ID");
+        const result = await readTrackAudioAnalysisLyrics(id.data);
+        if (res.destroyed) return;
+        if ("error" in result)
+            return sendRouteError(res, result.status, "Analysis not found");
+        return res.json(result);
+    }),
+);
+
+/**
+ * @openapi
  * /api/track-audio/reviews:
  *   get:
  *     summary: List reported revisions and imported snapshot evidence, plus the confirmed censored play count
- *     description: Evidence is not linked to the bytes played. Replacement means an admin publication exists, not a draft. The confirmed total is independent of filters.
+ *     description: Evidence is not linked to the bytes played. Its decision, decisionAt and candidateLibraryTrackId are nullable. Replacement means an admin publication exists, not a draft. The confirmed total is independent of filters and analysis decisions.
  *     parameters:
  *       - { in: query, name: page, schema: { type: integer, minimum: 0, maximum: 100000 } }
  *       - { in: query, name: q, schema: { type: string, maxLength: 300 } }
@@ -836,7 +1103,7 @@ router.delete(
  *   parameters:
  *     - { in: path, name: versionId, required: true, schema: { type: string, format: uuid } }
  *   get:
- *     summary: Stream the published version or preview a draft as an administrator
+ *     summary: Stream the published version or preview a draft or archive as an administrator
  *     tags: [Streaming]
  *     responses:
  *       200: { description: MP3 audio }

@@ -46,6 +46,136 @@ function sefonImportError(error: unknown) {
     return "Не удалось получить запись с Sefon. Повторите попытку или выберите другую запись.";
 }
 
+function TrackAudioVersionHistory({
+    source,
+    trackId,
+    disabled,
+    onRestore,
+}: TrackAudioTarget & {
+    disabled: boolean;
+    onRestore(versionId: string): void;
+}) {
+    const [opened, setOpened] = useState(false);
+    const [retry, setRetry] = useState(0);
+    const [state, setState] = useState<
+        | { kind: "loading" | "error" }
+        | { kind: "loaded"; versions: { id: string; archivedAt: string }[] }
+    >({ kind: "loading" });
+    const [confirmId, setConfirmId] = useState<string | null>(null);
+    useEffect(() => {
+        if (!opened) return;
+        const controller = new AbortController();
+        void api
+            .getTrackAudioHistory({ source, trackId }, controller.signal)
+            .then(
+                ({ versions }) => {
+                    if (!controller.signal.aborted)
+                        setState({ kind: "loaded", versions });
+                },
+                () => {
+                    if (!controller.signal.aborted) setState({ kind: "error" });
+                },
+            );
+        return () => controller.abort();
+    }, [opened, retry, source, trackId]);
+
+    return (
+        <section className="space-y-2" aria-label="История публикаций">
+            <Button
+                type="button"
+                variant="ghost"
+                aria-expanded={opened}
+                onClick={() => {
+                    setOpened(!opened);
+                    setConfirmId(null);
+                    setState({ kind: "loading" });
+                }}
+            >
+                {opened ? "Скрыть историю версий" : "Показать историю версий"}
+            </Button>
+            {opened && state.kind === "loading" && (
+                <p role="status">Проверяем историю публикаций…</p>
+            )}
+            {opened && state.kind === "error" && (
+                <>
+                    <p role="alert">Не удалось загрузить историю публикаций.</p>
+                    <Button
+                        type="button"
+                        onClick={() => {
+                            setState({ kind: "loading" });
+                            setRetry((value) => value + 1);
+                        }}
+                    >
+                        Повторить загрузку истории
+                    </Button>
+                </>
+            )}
+            {opened &&
+                state.kind === "loaded" &&
+                (state.versions.length === 0 ? (
+                    <p>Сохранённых предыдущих публикаций нет.</p>
+                ) : (
+                    <ul className="space-y-3">
+                        {state.versions.map(({ id, archivedAt }) => (
+                            <li key={id} className="space-y-2">
+                                <p>
+                                    Архивировано:{" "}
+                                    <time dateTime={archivedAt}>
+                                        {new Date(archivedAt).toLocaleString(
+                                            "ru-RU",
+                                        )}
+                                    </time>
+                                </p>
+                                <audio
+                                    className="w-full"
+                                    controls
+                                    preload="none"
+                                    src={trackAudioStreamUrl(id) ?? undefined}
+                                    aria-label="Прослушать архивную версию"
+                                />
+                                {confirmId === id ? (
+                                    <>
+                                        <p>
+                                            Архивная версия станет доступна
+                                            всем. Текущая публикация, если она
+                                            есть, останется в истории.
+                                        </p>
+                                        <Button
+                                            type="button"
+                                            disabled={disabled}
+                                            onClick={() => {
+                                                setConfirmId(null);
+                                                onRestore(id);
+                                            }}
+                                        >
+                                            Подтвердить публикацию
+                                        </Button>
+                                        <Button
+                                            type="button"
+                                            variant="ghost"
+                                            onClick={() => setConfirmId(null)}
+                                        >
+                                            Отмена
+                                        </Button>
+                                    </>
+                                ) : (
+                                    <Button
+                                        type="button"
+                                        variant="ghost"
+                                        disabled={disabled}
+                                        onClick={() => setConfirmId(id)}
+                                    >
+                                        Восстановить версию
+                                    </Button>
+                                )}
+                            </li>
+                        ))}
+                    </ul>
+                ))}
+        </section>
+    );
+}
+
 /** Manage one alternate recording without changing the selected catalog row. */
 export function TrackAudioVersionModal({
     target,
@@ -342,6 +472,33 @@ export function TrackAudioVersionModal({
                             Снять с публикации
                         </Button>
                     </section>
+                )}
+                {versions && (
+                    <TrackAudioVersionHistory
+                        key={JSON.stringify([
+                            source,
+                            trackId,
+                            versions.publishedId,
+                        ])}
+                        source={source}
+                        trackId={trackId}
+                        disabled={busy || file !== null}
+                        onRestore={(id) =>
+                            void update(
+                                (signal) =>
+                                    api.restoreTrackAudioHistory(
+                                        target,
+                                        id,
+                                        versions.publishedId,
+                                        signal,
+                                    ),
+                                (error) =>
+                                    hasApiErrorStatus(error, 409)
+                                        ? "Публикация уже изменилась. Откройте редактор заново."
+                                        : "Не удалось восстановить архивную версию. Файл может быть недоступен.",
+                            )
+                        }
+                    />
                 )}
                 {busy && operation !== "sefon" && (
                     <p role="status">

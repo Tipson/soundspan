@@ -8,7 +8,11 @@ import { WithPodcasts } from "../../lib/api/podcasts";
 import { WithSettings } from "../../lib/api/settings";
 import { WithYouTube } from "../../lib/api/youtube";
 import { WithYtMusic } from "../../lib/api/ytmusic";
-import { readMediaAuthCookie } from "../../lib/media-auth";
+import {
+    prepareFetchProxyAuthentication,
+    prepareProxyAuthentication,
+    readMediaAuthCookie,
+} from "../../lib/media-auth";
 import { AUTH_SESSION_CHANGE_KEY } from "../../lib/auth-offline-session";
 
 GlobalRegistrator.register({ url: "https://soundspan.test/api/test" });
@@ -165,6 +169,162 @@ test("audio review filters are encoded on the authenticated admin list request",
         ),
         { page: "0" },
     );
+});
+
+test("version history uses a separate read and explicitly restores one archived version", async (t) => {
+    const client = new MediaClient("https://api.soundspan.test");
+    client.setToken(ACCESS_TOKEN);
+    const history = {
+        versions: [{ id: "old-1", archivedAt: "2026-12-28T00:00:00Z" }],
+    };
+    const state = { draftId: null, publishedId: "old-1" };
+    const wire = t.mock.method(
+        globalThis,
+        "fetch",
+        async (_url: RequestInfo | URL, init?: RequestInit) =>
+            Response.json(init?.method === "POST" ? state : history),
+    );
+    const signal = new AbortController().signal;
+    const target = { source: "library", trackId: "local-1" } as const;
+    assert.deepEqual(
+        await client.getTrackAudioHistory(target, signal),
+        history,
+    );
+    assert.deepEqual(
+        await client.restoreTrackAudioHistory(
+            target,
+            "old-1",
+            "current-1",
+            signal,
+        ),
+        state,
+    );
+    const base =
+        "https://api.soundspan.test/api/track-audio/library/local-1/history";
+    assert.equal(wire.mock.calls[0]?.arguments[0], base);
+    assert.equal(wire.mock.calls[0]?.arguments[1]?.cache, "no-store");
+    assert.equal(wire.mock.calls[1]?.arguments[0], `${base}/old-1/restore`);
+    assert.equal(wire.mock.calls[1]?.arguments[1]?.method, "POST");
+    assert.deepEqual(
+        JSON.parse(String(wire.mock.calls[1]?.arguments[1]?.body)),
+        { expectedPublishedId: "current-1" },
+    );
+});
+
+test("analysis decisions and stored lyrics use their own authenticated endpoints", async (t) => {
+    const client = new MediaClient("https://api.soundspan.test");
+    client.setToken(ACCESS_TOKEN);
+    const review = {
+        id: "analysis-1",
+        decision: "uncertain",
+        decisionAt: "2026-12-28T00:00:00Z",
+    };
+    const lyrics = { plainLyrics: "Синтетический текст", syncedLyrics: null };
+    const wire = t.mock.method(
+        globalThis,
+        "fetch",
+        async (_url: RequestInfo | URL, init?: RequestInit) =>
+            Response.json(init?.method === "PATCH" ? review : lyrics),
+    );
+
+    assert.deepEqual(
+        await client.decideAudioAnalysis("analysis-1", "uncertain"),
+        review,
+    );
+    assert.deepEqual(
+        await client.getAudioAnalysisLyrics(
+            "analysis-1",
+            new AbortController().signal,
+        ),
+        lyrics,
+    );
+    assert.deepEqual(
+        wire.mock.calls.map(({ arguments: [url] }) => String(url)),
+        [
+            "https://api.soundspan.test/api/track-audio/analyses/analysis-1/review",
+            "https://api.soundspan.test/api/track-audio/analyses/analysis-1/lyrics",
+        ],
+    );
+    assert.equal(wire.mock.calls[0]?.arguments[1]?.method, "PATCH");
+    assert.deepEqual(
+        JSON.parse(String(wire.mock.calls[0]?.arguments[1]?.body)),
+        {
+            decision: "uncertain",
+        },
+    );
+    for (const {
+        arguments: [, init],
+    } of wire.mock.calls) {
+        assert.equal(
+            new Headers(init?.headers).get("authorization"),
+            `Bearer ${ACCESS_TOKEN}`,
+        );
+    }
+    assert.equal(wire.mock.calls[1]?.arguments[1]?.cache, "no-store");
+});
+
+test("analysis preview and its status probe use only the exact same-origin snapshot route", async (t) => {
+    const client = new MediaClient("https://api.soundspan.test");
+    client.setToken(ACCESS_TOKEN);
+    const path = "/api/track-audio/analyses/analysis-1/audio/reference";
+    const wire = t.mock.method(
+        globalThis,
+        "fetch",
+        async () => new Response(null, { status: 409 }),
+    );
+    assert.equal(client.getAudioAnalysisUrl("analysis-1", "reference"), path);
+    assert.equal(wire.mock.callCount(), 0);
+    const signal = new AbortController().signal;
+    assert.equal(
+        await client.probeAudioAnalysis("analysis-1", "reference", signal),
+        409,
+    );
+    assert.equal(wire.mock.callCount(), 1);
+    const [url, init] = wire.mock.calls[0]?.arguments ?? [];
+    assert.equal(url, path);
+    assert.equal(init?.method, "HEAD");
+    assert.equal(init?.credentials, "same-origin");
+    assert.equal(init?.redirect, "error");
+    assert.equal(init?.cache, "no-store");
+});
+
+test("proxy media cookie is accepted only for GET/HEAD of either exact analysis audio side", () => {
+    const base = "/api/track-audio/analyses/analysis-1";
+    for (const [method, path, allowed] of [
+        ["GET", `${base}/audio/current`, true],
+        ["HEAD", `${base}/audio/reference`, true],
+        ["POST", `${base}/audio/current`, false],
+        ["GET", `${base}/audio/preview`, false],
+        ["GET", `${base}/audio/reference/extra`, false],
+        ["GET", `${base}/lyrics`, false],
+        ["PATCH", `${base}/review`, false],
+        [
+            "GET",
+            `/api/track-audio/analyses/${"a".repeat(129)}/audio/current`,
+            false,
+        ],
+    ] as const) {
+        const cookie = `other=kept; ${MEDIA_AUTH_COOKIE_NAME}=${ACCESS_TOKEN}`;
+        const headers = new Headers({
+            cookie,
+        });
+        const auth = allowed ? `Bearer ${ACCESS_TOKEN}` : null;
+        prepareFetchProxyAuthentication(path, headers, method);
+        assert.equal(headers.get("authorization"), auth, `${method} ${path}`);
+        assert.equal(headers.get("cookie"), "other=kept");
+        const proxyHeaders: Record<string, string> = { cookie };
+        prepareProxyAuthentication({
+            url: path,
+            method,
+            headers: proxyHeaders,
+        });
+        assert.equal(
+            proxyHeaders.authorization ?? null,
+            auth,
+            `${method} ${path}`,
+        );
+        assert.equal(proxyHeaders.cookie, "other=kept");
+    }
 });
 
 test("cross-tab storage reload replaces and revokes an in-memory credential", () => {

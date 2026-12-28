@@ -210,6 +210,8 @@ export const queryKeys = {
     audioReviewsAll: () => audioReviewsKey,
     audioReviews: (page: number, filters: AudioReviewFilters) =>
         [...audioReviewsKey, page, filters] as const,
+    audioAnalysisLyrics: (id: string) =>
+        ["admin", "audio-analysis-lyrics", id] as const,
 
     // Enrichment admin surfaces
     testApplications: (cursor: string | null) =>

@@ -3,14 +3,12 @@
 import { useState, type FormEvent } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
-import type {
-    AudioReview,
-    AudioReviewAnalysis,
-    AudioReviewFilters,
-} from "@/lib/api/media";
+import type { AudioReview, AudioReviewFilters } from "@/lib/api/media";
 import { TrackAudioVersionModal } from "@/components/ui/TrackAudioVersionModal";
 import { audioReviewsRu as copy } from "@/lib/i18n/audioReviewsRu";
 import { queryKeys } from "@/lib/queryKeys";
+import { AudioAnalysisReview } from "./AudioAnalysisReview";
+import { useAudioAnalysisPlayback } from "./useAudioAnalysisPlayback";
 
 const button =
     "min-h-11 rounded-lg border border-line px-3 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-light disabled:opacity-50";
@@ -18,59 +16,14 @@ const input = "min-h-11 w-full rounded-lg border border-line bg-surface px-3";
 const HIGH_PRIORITY = 75;
 const MAX_PLAYS = 2_147_483_647;
 
-function formatTime(ms: number) {
-    const minutes = Math.floor(ms / 60_000);
-    const seconds = Math.floor(ms / 1_000) % 60;
-    return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}.${String(ms % 1_000).padStart(3, "0")}`;
-}
-
-function AnalysisEvidence({ analysis }: { analysis: AudioReviewAnalysis }) {
-    return (
-        <>
-            <p>
-                {copy.priority} {analysis.priority ?? copy.noPriority}
-            </p>
-            <details className="space-y-2 text-sm">
-                <summary className="cursor-pointer rounded-lg py-3 focus-visible:outline-2 focus-visible:outline-brand-light">
-                    {copy.evidence}
-                </summary>
-                <p>{copy.caveat}</p>
-                <p>
-                    {copy.analyzedSource} {analysis.source} ·{" "}
-                    {analysis.sourceVersion}
-                </p>
-                <p>
-                    {copy.reference} {analysis.referenceTrackId} ·{" "}
-                    {copy.analyzer} {analysis.analyzerVersion}
-                </p>
-                <p>{copy.match[analysis.match]}</p>
-                {analysis.events.length ? (
-                    <ul className="list-disc space-y-1 pl-5">
-                        {analysis.events.map((event, index) => (
-                            <li key={index}>
-                                {copy.event[event.kind]}. {copy.sampleTime}{" "}
-                                {formatTime(event.startMs)}–
-                                {formatTime(event.endMs)}. {copy.reference}{" "}
-                                {formatTime(event.referenceStartMs)}–
-                                {formatTime(event.referenceEndMs)}.
-                            </li>
-                        ))}
-                    </ul>
-                ) : (
-                    <p>{copy.noEvents}</p>
-                )}
-            </details>
-        </>
-    );
-}
-
-/** Review complaints and view offline evidence without modifying publication. */
+/** Review complaints and local analyses independently of publication. */
 export function AudioReviews() {
     const [{ page, filters }, setRequest] = useState<{
         page: number;
         filters: AudioReviewFilters;
     }>({ page: 0, filters: {} });
     const [editor, setEditor] = useState<AudioReview | null>(null);
+    const playback = useAudioAnalysisPlayback();
     const client = useQueryClient();
     const refresh = () =>
         client.invalidateQueries({ queryKey: queryKeys.audioReviewsAll() });
@@ -93,6 +46,7 @@ export function AudioReviews() {
 
     function applyFilters(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
+        playback.stop();
         const values = new FormData(event.currentTarget);
         const q = String(values.get("q") ?? "").trim();
         const minPlays = Number(values.get("minPlays"));
@@ -118,7 +72,10 @@ export function AudioReviews() {
             <h3 className="font-semibold">{copy.title}</h3>
             <form
                 onSubmit={applyFilters}
-                onReset={() => setRequest({ page: 0, filters: {} })}
+                onReset={() => {
+                    playback.stop();
+                    setRequest({ page: 0, filters: {} });
+                }}
             >
                 <fieldset className="space-y-2">
                     <legend className="mb-1 text-sm font-semibold">
@@ -226,7 +183,13 @@ export function AudioReviews() {
                                 </p>
                             )}
                             {item.analysis && (
-                                <AnalysisEvidence analysis={item.analysis} />
+                                <AudioAnalysisReview
+                                    key={item.analysis.id}
+                                    analysis={item.analysis}
+                                    playback={playback}
+                                    refresh={refresh}
+                                    buttonClassName={button}
+                                />
                             )}
                             <div className="flex flex-wrap gap-2">
                                 {item.status && item.reports > 0 && (
@@ -268,7 +231,10 @@ export function AudioReviews() {
                                 <button
                                     className={button}
                                     type="button"
-                                    onClick={() => setEditor(item)}
+                                    onClick={() => {
+                                        playback.stop();
+                                        setEditor(item);
+                                    }}
                                 >
                                     {copy.editor}
                                 </button>
@@ -283,7 +249,10 @@ export function AudioReviews() {
                         className={button}
                         type="button"
                         disabled={busy || page === 0}
-                        onClick={() => setRequest({ page: page - 1, filters })}
+                        onClick={() => {
+                            playback.stop();
+                            setRequest({ page: page - 1, filters });
+                        }}
                     >
                         {copy.previous}
                     </button>
@@ -291,7 +260,10 @@ export function AudioReviews() {
                         className={button}
                         type="button"
                         disabled={busy || !data?.hasNext}
-                        onClick={() => setRequest({ page: page + 1, filters })}
+                        onClick={() => {
+                            playback.stop();
+                            setRequest({ page: page + 1, filters });
+                        }}
                     >
                         {copy.next}
                     </button>

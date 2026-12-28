@@ -15,8 +15,24 @@ after(() => GlobalRegistrator.unregister());
 
 const first = "7ced2bb5-2299-43f9-b036-587cd5b50f27";
 const second = "19b2ace6-d28a-4d70-9cb5-44fce755a86e";
+const previous = "bac1c194-f116-4aeb-ad23-617b527a3211";
 const uploads: File[] = [];
 const publications: string[] = [];
+const readsHistory = mock.fn(
+    (_target: TrackAudioTarget, _signal: AbortSignal) =>
+        Promise.resolve({
+            versions: [{ id: previous, archivedAt: "2026-12-27T09:30:00Z" }],
+        }),
+);
+const restoresHistory = mock.fn(
+    (
+        _target: TrackAudioTarget,
+        id: string,
+        _expectedPublishedId: string | null,
+        _signal: AbortSignal,
+    ): Promise<TrackAudioVersions> =>
+        Promise.resolve({ draftId: first, publishedId: id }),
+);
 const searchSefon = mock.fn(
     (
         _target: TrackAudioTarget,
@@ -68,6 +84,8 @@ beforeEach(() => {
     searchCandidates.mock.resetCalls();
     importCandidate.mock.resetCalls();
     importSefon.mock.resetCalls();
+    readsHistory.mock.resetCalls();
+    restoresHistory.mock.resetCalls();
 });
 
 mock.module("@/lib/api", {
@@ -79,6 +97,8 @@ mock.module("@/lib/api", {
             }),
             searchTrackAudioCandidates: searchCandidates,
             searchSefonTrackAudioCandidates: searchSefon,
+            getTrackAudioHistory: readsHistory,
+            restoreTrackAudioHistory: restoresHistory,
             importYouTubeTrackAudio: importCandidate,
             importSefonTrackAudio: importSefon,
             uploadTrackAudio: async (_target: TrackAudioTarget, file: File) => {
@@ -358,6 +378,43 @@ async function mountCandidateSearch(
     assert.ok(search);
     return { close, section, search };
 }
+
+test("archive requests and publication require separate administrator actions", async (t) => {
+    await mountCandidateSearch(t);
+    assert.equal(readsHistory.mock.callCount(), 0);
+    await React.act(async () =>
+        buttonByText("Показать историю версий").click(),
+    );
+    assert.deepEqual(readsHistory.mock.calls[0]?.arguments[0], searchTarget);
+    const history = document.querySelector<HTMLElement>(
+        'section[aria-label="История публикаций"]',
+    );
+    assert.ok(history);
+    assert.equal(
+        history.querySelector("audio")?.getAttribute("src"),
+        `/api/track-audio/versions/${previous}/stream`,
+    );
+    await React.act(async () =>
+        buttonByText("Восстановить версию", history).click(),
+    );
+    assert.equal(restoresHistory.mock.callCount(), 0);
+    const publishCount = publications.length;
+    await React.act(async () =>
+        buttonByText("Подтвердить публикацию", history).click(),
+    );
+    assert.deepEqual(restoresHistory.mock.calls[0]?.arguments.slice(0, 3), [
+        searchTarget,
+        previous,
+        null,
+    ]);
+    assert.equal(publications.length, publishCount);
+    assert.equal(
+        document
+            .querySelector('[aria-label="Прослушать опубликованную версию"]')
+            ?.getAttribute("src"),
+        `/api/track-audio/versions/${previous}/stream`,
+    );
+});
 
 test("candidate search runs only on request and keeps partial results separate from draft actions", async (t) => {
     searchCandidates.mock.mockImplementationOnce(async () => ({

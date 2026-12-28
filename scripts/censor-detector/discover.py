@@ -15,10 +15,13 @@ from dataclasses import dataclass
 import json
 from math import isfinite
 from pathlib import Path
+import re
 from unicodedata import category, normalize
 
 
 SOURCES = ("library", "youtube", "vk", "yandex")
+AB_FIELD = "candidateLibraryTrackId"
+LIBRARY_ID = re.compile(r"[A-Za-z0-9_-]{1,256}")
 DURATION_TOLERANCE_SECONDS = 8
 # Mirror the batch reader's limits without importing its audio dependencies.
 SHARD_SIZE = 80
@@ -38,6 +41,7 @@ class Track:
     relative_path: str
     source: str = "library"
     source_version: str = ""
+    candidate_library_track_id: str | None = None
 
 
 def metadata_key(value: str) -> str:
@@ -100,15 +104,19 @@ def read_export(path: Path, label: str) -> tuple[list[Track], int]:
                 or Path(relative_path).suffix.lower() not in AUDIO_SUFFIXES):
             raise ValueError(f"{location}.relativePath: expected a safe relative audio path")
 
-        source, version = "library", ""
+        source, version, ab_id = "library", "", None
         if label == "candidates":
             source = required_text(row, "source", location)
             if source not in SOURCES:
                 raise ValueError(f"{location}.source: expected one of {', '.join(SOURCES)}")
             version = identity_text(row, "sourceVersion", location)
+            if AB_FIELD in row:
+                ab_id = row[AB_FIELD]
+                if not isinstance(ab_id, str) or LIBRARY_ID.fullmatch(ab_id) is None:
+                    raise ValueError(f"{location}.{AB_FIELD}: expected a library track ID")
 
         key = (source, track_id, version)
-        track = Track(track_id, artist, title, duration, relative_path, source, version)
+        track = Track(track_id, artist, title, duration, relative_path, source, version, ab_id)
         if unique.setdefault(key, track) != track:
             raise ValueError(f"{location}: conflicting identity in export")
     return [unique[key] for key in sorted(unique)], len(records) - len(unique)
@@ -161,6 +169,8 @@ def build_manifest(originals: list[Track], candidates: list[Track]) -> tuple[lis
             "candidate": candidate.relative_path,
             "reference": ref.relative_path,
         })
+        if candidate.candidate_library_track_id is not None:
+            rows[-1][AB_FIELD] = candidate.candidate_library_track_id
     return rows, {
         "candidates": len(candidates),
         "unknownOriginalDurations": sum(track.duration is None for track in originals),
