@@ -1,0 +1,474 @@
+# Verification-only workflow. The runner must provide Node 24, Git and Bash in a
+# disposable workspace with no host mounts or live credentials. Keep egress to the
+# approved checkout and dependency sources; PostgreSQL is job-local and disposable.
+# PR-triggered checks are intentionally not enabled on this runner.
+name: Soundspan verification
+
+"on":
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+concurrency:
+  group: soundspan-ci-${{ forgejo.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verification:
+    runs-on: soundspan-ci
+    timeout-minutes: 60
+    env:
+      CI: "true"
+      npm_config_audit: "false"
+      npm_config_fund: "false"
+      npm_config_cache: /tmp/soundspan-npm-cache
+      # Deliberately fake fixtures; no environment files or live endpoints.
+      DATABASE_URL: postgresql://fixture:fixture@127.0.0.1:1/soundspan_ci
+      REDIS_URL: redis://127.0.0.1:1
+      MUSIC_PATH: /tmp/soundspan-ci-music
+      SESSION_SECRET: synthetic-soundspan-ci-session-fixture
+      ENCRYPTION_KEY: synthetic-soundspan-ci-encryption-fixture
+      INTERNAL_API_SECRET: synthetic-soundspan-ci-internal-api-fixture
+    steps:
+      - name: Check out the pushed commit
+        uses: https://code.forgejo.org/actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2, Node 20 action runtime
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify and report the checked-out SHA
+        shell: bash
+        run: |
+          sha=$(git rev-parse --verify HEAD)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ && "$sha" == "$GITHUB_SHA" ]]
+          printf 'Verified checkout SHA: %s\n' "$sha"
+      - name: Restore npm download cache
+        uses: https://code.forgejo.org/actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0, Node 20 action runtime
+        with:
+          path: /tmp/soundspan-npm-cache
+          key: soundspan-npm-${{ hashFiles('packages/media-metadata-contract/package-lock.json', 'backend/package-lock.json', 'frontend/package-lock.json') }}
+          restore-keys: |
+            soundspan-npm-
+      - name: Check Node 24 and install lockfile dependencies
+        id: setup
+        shell: bash
+        env:
+          # IPv4 first aligns with dependency Dockerfiles; use a tighter retry budget for this runner.
+          NODE_OPTIONS: "--dns-result-order=ipv4first"
+          npm_config_maxsockets: "4"
+          npm_config_fetch_retries: "3"
+          npm_config_fetch_retry_mintimeout: "5000"
+          npm_config_fetch_retry_maxtimeout: "15000"
+          npm_config_fetch_timeout: "60000"
+        run: |
+          reject_env_files() {
+            local path
+            for path in .env backend/.env frontend/.env packages/media-metadata-contract/.env; do
+              if [[ -e "$path" || -L "$path" ]]; then
+                return 1
+              fi
+            done
+          }
+          npm_error_code() {
+            local line pattern='^npm[[:blank:]]+(ERR!|error)[[:blank:]]+code[[:blank:]]+(E401|E403|E404|EAI_AGAIN|ECONNREFUSED|ECONNRESET|EINTEGRITY|ENETUNREACH|ENOSPC|ENOTFOUND|ERESOLVE|ETIMEDOUT|EUSAGE)[[:blank:]]*$'
+            while IFS= read -r line || [[ -n "$line" ]]; do
+              if [[ "$line" =~ $pattern ]]; then
+                printf '%s\n' "${BASH_REMATCH[2]}"
+                return 0
+              fi
+            done
+            return 1
+          }
+          fail_phase() {
+            printf 'Setup: %s failed (rc=%d)\n' "$1" "$2" >&2
+            exit "$2"
+          }
+          run_phase() {
+            local phase=$1 stderr_file=$2 rc code
+            shift 2
+            printf 'Setup: %s\n' "$phase"
+            if "$@" >/dev/null 2>/dev/null 2>"$stderr_file"; then
+              return 0
+            else
+              rc=$?
+            fi
+            if [[ "$stderr_file" != /dev/null ]]; then
+              code=$(npm_error_code 2>/dev/null <"$stderr_file") || code=
+              if [[ ( "$phase" == backend-ci || "$phase" == frontend-ci ) && -z "$code" ]]; then
+                if (( rc == 124 )); then
+                  printf 'Setup: %s class=timeout\n' "$phase" >&2
+                elif grep -Eq 'CERT_|UNABLE_TO_VERIFY|SELF_SIGNED|ERR_TLS|EINTEGRITY|EUSAGE|E401|E403|E404|ERESOLVE' "$stderr_file"; then
+                  printf 'Setup: %s class=non-network\n' "$phase" >&2
+                elif grep -Eq '(^|[^A-Z0-9_])(ETIMEDOUT|ECONNRESET|EAI_AGAIN)([^A-Z0-9_]|$)' "$stderr_file"; then
+                  code=$(grep -Eo '(ETIMEDOUT|ECONNRESET|EAI_AGAIN)' "$stderr_file" | head -n1) || code=
+                  printf 'Setup: %s class=network\n' "$phase" >&2
+                fi
+              fi
+              local retry
+              for retry in 1 2 3; do
+                if [[ "$phase" != contract-ci && "$phase" != backend-ci && "$phase" != frontend-ci ]]; then
+                  break
+                fi
+                if [[ "$code" != ETIMEDOUT && "$code" != ECONNRESET && "$code" != EAI_AGAIN ]]; then
+                  break
+                fi
+                sleep $((retry * 2)) >/dev/null 2>&1 || true
+                if "$@" >/dev/null 2>/dev/null 2>"$stderr_file"; then
+                  printf 'Setup: %s retry=%d success\n' "$phase" "$retry"
+                  return 0
+                else
+                  rc=$?
+                fi
+                code=$(npm_error_code 2>/dev/null <"$stderr_file") || code=
+              done
+              if [[ -n "$code" ]]; then
+                printf 'Setup: %s npm code=%s\n' "$phase" "$code" >&2
+              fi
+              node - "$phase" "$code" "$stderr_file" >&2 2>/dev/null <<'NODE' || :
+          const { readFileSync } = require('node:fs');
+          const [phase, code, file] = process.argv.slice(2);
+          const stderr = readFileSync(file, 'utf8').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
+          const sources = new Set();
+          const hosts = new Set();
+          function noteHost(host) {
+            if (host === 'registry.npmjs.org') sources.add('registry');
+            if (host === 'binaries.prisma.sh') sources.add('prisma-engines');
+          }
+          for (const [url] of stderr.matchAll(/https?:\/\/[^\s<>"'`]+/gi)) {
+            const host = URL.parse(url)?.hostname;
+            if (!host) continue;
+            hosts.add(host);
+            noteHost(host);
+          }
+          for (const [, host] of stderr.matchAll(/\bgetaddrinfo[ \t]+(?:EAI_AGAIN|ENOTFOUND|ETIMEDOUT)[ \t]+([a-z0-9.-]+)(?=\s|$)/gi)) {
+            noteHost(host.toLowerCase());
+          }
+          // This is a hostname hint from stderr, not proof of the cause.
+          console.log(`Setup: ${phase} npm source=${sources.size === 1 ? [...sources][0] : 'unknown'}`);
+          console.log(`Setup: ${phase} npm hosts=${[...hosts].slice(0, 10).join(',') || 'none'}`);
+          const details = stderr
+            .split(/\r?\n/)
+            .map((line) => line.trimEnd())
+            .filter((line) => /^npm (?:error|ERR!)/.test(line) || /\b(ETIMEDOUT|ECONNRESET|EAI_AGAIN|ENOTFOUND|ECONNREFUSED)\b/.test(line))
+            .slice(0, 20);
+          for (const line of details) {
+            console.log(`Setup: ${phase} detail ${line.replace(/https?:\/\/\S+/g, '<url>').slice(0, 300)}`);
+          }
+          if (phase === 'frontend-ci' && code === 'EUSAGE') {
+            const kinds = [];
+            if (/^npm[ \t]+(?:ERR!|error)[ \t]+.*\bare in sync\b/m.test(stderr)) kinds.push('out-of-sync');
+            if (/^npm[ \t]+(?:ERR!|error)[ \t]+Missing:/m.test(stderr)) kinds.push('missing');
+            if (/^npm[ \t]+(?:ERR!|error)[ \t]+Invalid:/m.test(stderr)) kinds.push('invalid');
+            console.log(`Setup: frontend-ci npm lockfile=${kinds.join(',') || 'unknown'}`);
+          }
+          NODE
+            fi
+            fail_phase "$phase" "$rc"
+          }
+
+          run_contract_build() {
+            local capture=$1 rc
+            shift
+            printf 'Setup: contract-build\n'
+            if "$@" 2>/dev/null >"$capture" 2>&1; then
+              return 0
+            else
+              rc=$?
+            fi
+            node - "$capture" 2>/dev/null <<'NODE' || :
+          const { readFileSync, statSync } = require('node:fs');
+          const codes = new Set();
+          for (const [, code] of readFileSync(process.argv[2], 'utf8').matchAll(/(?:^|[ \t])TS([0-9]{1,6}):/gm)) {
+            codes.add(Number(code));
+            if (codes.size === 5) break;
+          }
+          console.log(`Setup: contract-build ts-codes=${[...codes].join(',') || 'none'}`);
+
+          // Stable marker: 'missing' means the locked Linux optional package's
+          // local manifest is absent, not that its absence caused the build failure.
+          let native = 'not-checked';
+          if (process.platform === 'linux') {
+            try {
+              const root = 'packages/media-metadata-contract';
+              const { packages } = JSON.parse(readFileSync(`${root}/package-lock.json`, 'utf8'));
+              const key = `node_modules/@typescript/typescript-linux-${process.arch}`;
+              if (packages[key]?.optional === true) {
+                native = statSync(`${root}/${key}/package.json`, { throwIfNoEntry: false })?.isFile()
+                  ? 'present' : 'missing';
+              }
+            } catch {
+              // Leave the marker at not-checked when the probe cannot decide.
+            }
+          }
+          console.log(`Setup: contract-build ts-native=${native}`);
+          NODE
+            printf 'Setup: contract-build excerpt:\n'
+            node - "$capture" 2>/dev/null <<'NODE' || :
+          const { readFileSync } = require('node:fs');
+          let output = readFileSync(process.argv[2], 'utf8');
+          output = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').replace(/https?:\/\/\S+/g, '<url>');
+          for (const line of output.split(/\r?\n/).map((value) => value.trimEnd()).filter(Boolean).slice(0, 40)) {
+            console.log(line.slice(0, 300));
+          }
+          NODE
+            fail_phase contract-build "$rc"
+          }
+
+          run_phase env-before /dev/null reject_env_files
+          run_phase node-24 /dev/null node -e 'if (process.versions.node.split(".")[0] !== "24") process.exit(1)'
+
+          printf 'Setup: npm-capture\n'
+          npm_stderr=$(umask 077; mktemp 2>/dev/null) || fail_phase npm-capture "$?"
+          trap 'rm -f -- "$npm_stderr" >/dev/null 2>&1 || :' EXIT
+          trap 'exit 129' HUP
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          export npm_config_logs_max=0 npm_config_color=false
+
+          # Keep this order in sync with the root package.json setup:ci script.
+          # Bounded fetch budget for all dependency installs: lower fan-out, more retries
+          # per request, longer per-request timeout, and a 420s wall-clock cap per attempt.
+          fetch_budget=(timeout 420 env
+            npm_config_maxsockets=2
+            npm_config_fetch_retries=5
+            npm_config_fetch_retry_mintimeout=5000
+            npm_config_fetch_retry_maxtimeout=30000
+            npm_config_fetch_timeout=180000)
+          run_phase contract-ci "$npm_stderr" "${fetch_budget[@]}" npm --prefix packages/media-metadata-contract ci --prefer-offline
+          run_contract_build "$npm_stderr" npm --prefix packages/media-metadata-contract run build
+          run_phase backend-ci "$npm_stderr" "${fetch_budget[@]}" npm --prefix backend ci --prefer-offline
+          # Match frontend/Dockerfile's peer resolution for the existing lockfile.
+          run_phase frontend-ci "$npm_stderr" "${fetch_budget[@]}" npm --prefix frontend ci --prefer-offline --legacy-peer-deps
+          run_phase env-after /dev/null reject_env_files
+      - name: Check project status and changelog tooling
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        shell: bash
+        run: |
+          node --test scripts/docs/__tests__/generate-project-status.test.mjs scripts/ci/__tests__/check-changelog.test.mjs
+          node scripts/docs/generate-project-status.mjs --check
+      - name: Check changelog for integration branches
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && (forgejo.ref == 'refs/heads/dev' || forgejo.ref == 'refs/heads/main') }}
+        shell: bash
+        env:
+          PUSH_BEFORE: ${{ forgejo.event.before }}
+        run: |
+          if [[ -z "${PUSH_BEFORE:-}" || "$PUSH_BEFORE" =~ ^0+$ ]]; then
+            printf 'Changelog check skipped: push has no previous commit.\n'
+            exit 0
+          fi
+          node scripts/ci/check-changelog.mjs --base "$PUSH_BEFORE" --head HEAD
+      - name: Generate the Prisma client
+        id: prisma
+        working-directory: backend
+        shell: bash
+        run: ./node_modules/.bin/prisma generate >/dev/null 2>&1
+      - name: Typecheck backend
+        if: ${{ !cancelled() && steps.prisma.outcome == 'success' }}
+        working-directory: backend
+        shell: bash
+        # Match the 2432 MiB heap used by the successful VM backend compilation.
+        # Deliberately step-scoped; do not raise the two Jest workers' heaps.
+        env:
+          NODE_OPTIONS: "--max-old-space-size=2432"
+        run: ./node_modules/.bin/tsc --noEmit >/dev/null 2>&1
+      - name: Run three playback regressions
+        if: ${{ !cancelled() && steps.prisma.outcome == 'success' }}
+        working-directory: backend
+        shell: bash
+        run: >-
+          NODE_ENV=test npm test -- --runInBand --runTestsByPath
+          src/services/__tests__/playbackAlternates.test.ts
+          src/services/__tests__/sefonPlayback.test.ts
+          src/services/__tests__/youtubeRecoveryRecording.test.ts
+          >/dev/null 2>&1
+      - name: Run full backend Jest coverage
+        id: coverage
+        if: ${{ !cancelled() && steps.prisma.outcome == 'success' }}
+        working-directory: backend
+        shell: bash
+        env:
+          NODE_ENV: test
+        run: |
+          set -euo pipefail
+          # Reject symlinks, external mounts and unexpected hardlinks before ownership changes.
+          root=$(realpath -e -- "$GITHUB_WORKSPACE")
+          [[ "$root" == "$GITHUB_WORKSPACE" && "$(pwd -P)" == "$root/backend" ]]
+          for component in backend packages packages/media-metadata-contract; do
+            [[ -d "$root/$component" && ! -L "$root/$component" ]]
+            [[ "$(realpath -e -- "$root/$component")" == "$root/$component" ]]
+            ! mountpoint -q -- "$root/$component"
+          done
+          for target in backend/coverage packages/media-metadata-contract/dist; do
+            path="$root/$target"
+            [[ ! -L "$path" ]]
+            if [[ ! -e "$path" ]]; then mkdir -- "$path"; fi
+            [[ -d "$path" && "$(realpath -e -- "$path")" == "$path" ]]
+            bad=$(find -P "$path" -xdev \( -type l -o -type f -links +1 \) -print -quit)
+            [[ -z "$bad" ]]
+            bad=$(find -P "$path" -type d -exec mountpoint -q -- {} \; -print -quit)
+            [[ -z "$bad" ]]
+            if [[ $(id -u) == 0 ]]; then chown -R -h node:node -- "$path"; fi
+          done
+          export HOME=/tmp npm_config_cache=/tmp/soundspan-ci-npm-cache npm_config_logs_max=0 TMPDIR=/tmp
+          if [[ $(id -u) == 0 ]]; then
+            as_test=(runuser -u node --)
+          else
+            as_test=()
+          fi
+
+          # Ephemeral loopback-only PostgreSQL 15 inside this disposable job container.
+          pg_tmp=$(mktemp -d "${TMPDIR}/ss-pg-loopback.XXXXXX")
+          chmod 0755 "$pg_tmp"
+          pg_started=0
+          cleanup_pg() {
+            if [[ "$pg_started" == 1 && -n "${pg_bin:-}" && -d "$pg_tmp/data" ]]; then
+              "${as_test[@]}" env LD_LIBRARY_PATH="$pg_ld" PATH="$pg_bin:$PATH" \
+                pg_ctl -D "$pg_tmp/data" stop -m fast >/dev/null 2>&1 || true
+            fi
+            if [[ "$pg_tmp" =~ ^/tmp/ss-pg-loopback\.[^/]+$ && ! -L "$pg_tmp" ]]; then rm -rf -- "$pg_tmp"; fi
+          }
+          trap cleanup_pg EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          mkdir -p "$pg_tmp/lists/partial" "$pg_tmp/cache/partial" "$pg_tmp/root" "$pg_tmp/data" "$pg_tmp/sock"
+          cat > "$pg_tmp/sources.list" <<'SRC'
+          deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian bookworm main
+          deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian-security bookworm-security main
+          SRC
+          sed -i 's/^          //' "$pg_tmp/sources.list"
+          node -e 'const fs=require("fs"),tls=require("tls"); fs.writeFileSync(process.argv[1], tls.rootCertificates.join("\n"));' "$pg_tmp/ca.pem"
+          apt_opts=(
+            -o Dir::Etc::sourcelist="$pg_tmp/sources.list"
+            -o Dir::Etc::sourceparts="-"
+            -o Dir::State::lists="$pg_tmp/lists"
+            -o Dir::Cache::archives="$pg_tmp/cache"
+            -o Acquire::https::CaInfo="$pg_tmp/ca.pem"
+            -o Acquire::https::Verify-Peer="true"
+            -o Acquire::https::Verify-Host="true"
+            -o Acquire::http::AllowRedirect="false"
+            -o Acquire::https::AllowRedirect="false"
+            -o Acquire::Retries="2"
+            -o Acquire::http::Timeout="20"
+            -o Acquire::https::Timeout="20"
+            -o APT::Update::Error-Mode="any"
+            -o APT::Get::AllowUnauthenticated="false"
+          )
+          if ! apt-get "${apt_opts[@]}" update -qq >/dev/null 2>&1 || \
+             ! apt-get "${apt_opts[@]}" install -y --download-only --no-install-recommends postgresql-15 >/dev/null 2>&1; then
+            printf 'Backend coverage failed (loopback postgres apt download)\n' >&2
+            exit 1
+          fi
+          for deb in "$pg_tmp"/cache/*.deb; do
+            dpkg-deb -x "$deb" "$pg_tmp/root"
+          done
+          pg_bin="$pg_tmp/root/usr/lib/postgresql/15/bin"
+          pg_share="$pg_tmp/root/usr/share/postgresql/15"
+          pg_ld="$pg_tmp/root/usr/lib/x86_64-linux-gnu:$pg_tmp/root/lib/x86_64-linux-gnu:$pg_tmp/root/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          touch "$pg_tmp/pg.log"
+          if [[ $(id -u) == 0 ]]; then
+            chown -R node:node -- "$pg_tmp/data" "$pg_tmp/sock" "$pg_tmp/pg.log"
+          fi
+          "${as_test[@]}" env LD_LIBRARY_PATH="$pg_ld" PATH="$pg_bin:$PATH" \
+            initdb -D "$pg_tmp/data" -L "$pg_share" -U fixture --auth=trust --encoding=UTF8 --no-sync >/dev/null 2>&1 || {
+              printf 'Backend coverage failed (loopback postgres initdb)\n' >&2
+              exit 1
+            }
+          "${as_test[@]}" env LD_LIBRARY_PATH="$pg_ld" PATH="$pg_bin:$PATH" \
+            pg_ctl -D "$pg_tmp/data" -l "$pg_tmp/pg.log" -o "-h 127.0.0.1 -p 5432 -k $pg_tmp/sock" -w -t 25 start >/dev/null 2>&1 || {
+              printf 'Backend coverage failed (loopback postgres start)\n' >&2
+              exit 1
+            }
+          pg_started=1
+          pg_ready=0
+          for _ in $(seq 1 30); do
+            if "${as_test[@]}" env LD_LIBRARY_PATH="$pg_ld" PATH="$pg_bin:$PATH" \
+               pg_isready -h 127.0.0.1 -p 5432 -U fixture -d postgres >/dev/null 2>&1; then
+              pg_ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [[ "$pg_ready" != 1 ]]; then
+            printf 'Backend coverage failed (loopback postgres readiness timeout)\n' >&2
+            exit 1
+          fi
+          "${as_test[@]}" env LD_LIBRARY_PATH="$pg_ld" PATH="$pg_bin:$PATH" \
+            createdb -h 127.0.0.1 -p 5432 -U fixture soundspan_ci >/dev/null 2>&1 || {
+              printf 'Backend coverage failed (loopback postgres createdb)\n' >&2
+              exit 1
+            }
+          printf 'Backend coverage: loopback postgresql-15 ready\n'
+
+          DATABASE_URL="postgresql://fixture:fixture@127.0.0.1:5432/soundspan_ci" \
+          "${as_test[@]}" bash -c '
+            [[ $(id -u) != 0 ]] || exit 1
+            # A mode-0500 directory must actually deny this user writes.
+            probe=$(mktemp -d) || exit 1
+            chmod 500 "$probe" || exit 1
+            if touch "$probe/check" 2>/dev/null; then
+              chmod 700 "$probe"; rm -rf -- "$probe"; exit 1
+            fi
+            chmod 700 "$probe"; rmdir -- "$probe"
+            printf "Backend coverage: nonroot permission probe passed\n"
+            exec npm run test:coverage -- --maxWorkers=2
+          ' >/dev/null 2>&1 || { printf 'Backend coverage failed (nonroot, permission probe or Jest)\n' >&2; exit 1; }
+          printf 'Backend coverage: nonroot permission probe and Jest passed\n'
+      - name: Report coverage totals and apply the gate
+        if: ${{ !cancelled() && (steps.coverage.outcome == 'success' || steps.coverage.outcome == 'failure') }}
+        shell: bash
+        env:
+          ENFORCE_COVERAGE_GATE: "true"
+          COVERAGE_LINE_MIN: "94"
+          COVERAGE_BRANCH_MIN: "83"
+          COVERAGE_FUNCTION_MIN: "93"
+          COVERAGE_STATEMENT_MIN: "93"
+        run: |
+          node <<'NODE'
+          const { readFileSync } = require('node:fs');
+          try {
+            const { total } = JSON.parse(readFileSync('backend/coverage/coverage-summary.json', 'utf8'));
+            const metrics = ['lines', 'branches', 'functions', 'statements'];
+            const values = metrics.map((metric) => total[metric].pct);
+            if (!values.every((value) => Number.isFinite(value) && value >= 0 && value <= 100)) throw new Error();
+            console.log(metrics.map((metric, i) => `${metric}=${values[i]}%`).join(' '));
+          } catch {
+            console.error('Missing or invalid backend coverage totals');
+            process.exitCode = 1;
+          }
+          NODE
+          rc=0
+          node scripts/ci/backend-coverage-summary.mjs >/dev/null 2>&1 || rc=$?
+          if (( rc != 0 )); then
+            printf 'Backend coverage gate failed (exit %d; minimums: lines 94%%, branches 83%%, functions 93%%, statements 93%%)\n' "$rc" >&2
+          fi
+          exit "$rc"
+      - name: Typecheck frontend
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        working-directory: frontend
+        shell: bash
+        run: npm run typecheck >/dev/null 2>&1
+      - name: Run frontend unit tests (two concurrent files)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        working-directory: frontend
+        shell: bash
+        # Match package.json's unit suite, with an explicit runner limit.
+        run: |
+          if ! npm run pretest:unit >/dev/null 2>&1; then
+            printf 'Frontend unit: compile failed\n' >&2
+            exit 1
+          fi
+          printf 'Frontend unit: compile passed; running node tests\n'
+          if node --test --test-concurrency=2 --import tsx 'tests/unit/**/*.test.ts' >/dev/null 2>&1; then
+            printf 'Frontend unit: node runner passed\n'
+          else
+            printf 'Frontend unit: node runner failed\n' >&2
+            exit 1
+          fi
+      - name: Lint frontend
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        working-directory: frontend
+        shell: bash
+        run: npm run lint >/dev/null 2>&1
