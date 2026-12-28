@@ -340,6 +340,16 @@ final class ProtectedMediaFetcher {
                     'media_network_error',
                     'media_idle_timeout',
                   }.contains(failure.code))) {
+            if (retryTransientBeforeResponse && failure.code == 'http_error') {
+              throw AppFailure(
+                code: failure.code,
+                message: failure.message,
+                statusCode: failure.statusCode,
+                retryable: failure.retryable,
+                retryAfter: failure.retryAfter,
+                recoveryAttempts: transientReplayed ? 1 : 0,
+              );
+            }
             throw failure;
           }
           check();

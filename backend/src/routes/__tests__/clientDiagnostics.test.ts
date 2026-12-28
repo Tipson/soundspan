@@ -3,6 +3,8 @@ import request from "supertest";
 import { createMobileDiagnosticsRouter } from "../clientDiagnostics";
 import { logPreloadFailure } from "../../services/preloadFailure";
 
+jest.mock("../../config", () => ({ config: {} }));
+
 jest.mock("../../services/preloadFailure", () => ({
     ...jest.requireActual("../../services/preloadFailure"),
     logPreloadFailure: jest.fn(),
@@ -352,4 +354,71 @@ describe("mobile diagnostics boundary", () => {
             { principalKey: "principal-b", dedupeKey: event.eventId },
         ]);
     });
+});
+
+it("projects terminal evidence and deduplicates repeated failures", async () => {
+    const { app, send } = setup();
+    const incident = {
+        source: "ytmusic",
+        videoId: "abcdefghijk",
+        network: "wifi",
+        errorCode: "http_error",
+        httpStatus: 503,
+        recoveryAttempts: 1,
+    };
+    const body = {
+        ...event,
+        kind: "playback_failure",
+        code: "PLAYBACK_TERMINAL",
+        stage: "playback",
+        incident,
+    };
+    await post(app).send(body).expect(202);
+    await post(app)
+        .send({ ...body, eventId: "123e4567-e89b-42d3-a456-426614174001" })
+        .expect(202);
+    expect(send.mock.calls[0][1]).toEqual(send.mock.calls[1][1]);
+    const { buildDiagnosticAlertDocument } =
+        await import("../../services/diagnosticAlertSender");
+    const { diagnosticCaption } =
+        await import("../../services/playbackDiagnosticContext");
+    const caption = diagnosticCaption(
+        buildDiagnosticAlertDocument(send.mock.calls[0][0])!,
+    );
+    for (const value of [
+        "abcdefghijk",
+        "HTTP 503",
+        "wifi",
+        "ytmusic",
+        "http_error",
+        "повторов: 1",
+        "1.2.3+42",
+        "14:59:00",
+    ])
+        expect(caption).toContain(value);
+    for (const extra of [
+        { url: "private" },
+        { videoId: "https://private" },
+        { network: "private" },
+        { errorCode: "private" },
+        { httpStatus: 600 },
+        { recoveryAttempts: -1 },
+    ])
+        await post(app)
+            .send({ ...body, incident: { ...incident, ...extra } })
+            .expect(400);
+    await post(app)
+        .send({
+            ...body,
+            incident: {
+                source: "wave",
+                network: "unknown",
+                errorCode: "wave_request_timeout",
+                httpStatus: 504,
+            },
+        })
+        .expect(202);
+    expect(
+        diagnosticCaption(buildDiagnosticAlertDocument(send.mock.calls[2][0])!),
+    ).toContain("Волна");
 });

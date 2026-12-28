@@ -1,4 +1,50 @@
+import { z } from "zod";
 import type { DiagnosticAlert } from "./diagnosticAlertSender";
+
+/** Closed wire contract shared by ingress and Telegram projection. */
+export const mobileIncident = z
+    .object({
+        source: z.enum([
+            "ytmusic",
+            "youtube",
+            "vk",
+            "yandex",
+            "library",
+            "wave",
+            "unknown",
+        ]),
+        network: z.enum(["wifi", "other", "offline", "unknown"]),
+        errorCode: z.enum([
+            "http_error",
+            "media_restricted",
+            "media_network_error",
+            "media_idle_timeout",
+            "network_unavailable",
+            "network_timeout",
+            "tls_failed",
+            "playback_admission_timeout",
+            "playback_prepare_timeout",
+            "playback_start_timeout",
+            "background_playback_unavailable",
+            "playback_failed",
+            "wave_request_timeout",
+            "wave_request_failed",
+            "unauthorized",
+            "invalid_media",
+            "unknown",
+        ]),
+        videoId: z
+            .string()
+            .regex(/^[A-Za-z0-9_-]{11}$/)
+            .optional(),
+        httpStatus: z.number().int().min(400).max(599).optional(),
+        recoveryAttempts: z.number().int().min(0).max(1).optional(),
+    })
+    .strict()
+    .refine(
+        (value) =>
+            !value.videoId || ["ytmusic", "youtube"].includes(value.source),
+    );
 
 /** Primary transport codes shared by retry classification and outbound filtering. */
 export const fallbackNetworkCodes: ReadonlySet<string> = new Set([
@@ -98,19 +144,38 @@ export function diagnosticCaption(document: string): string {
         preload_failure: "Не удалось подготовить следующий трек",
         web_preload_failure: "Ошибка прогрева",
     }[event.kind];
+    const incident = event.incident;
+    const time = new Intl.DateTimeFormat("ru-RU", {
+        timeZone: "Europe/Moscow",
+        dateStyle: "short",
+        timeStyle: "medium",
+    }).format(new Date(event.occurredAt));
     const context = [
+        incident?.source,
+        incident?.videoId,
+        incident && `сеть: ${incident.network}`,
         details.source,
         event.stage,
         event.preload?.phase,
         details.elapsedMs !== undefined && `${details.elapsedMs} мс`,
     ];
+    const status = incident?.httpStatus;
     const failure = [
+        status && `HTTP ${status}`,
+        status === 503 && "сервис временно недоступен",
+        status === 504 && "таймаут шлюза",
+        incident?.errorCode,
+        incident?.recoveryAttempts !== undefined &&
+            `повторов: ${incident.recoveryAttempts}`,
         details.httpStatus && `HTTP ${details.httpStatus}`,
         event.errorCode,
         details.reason && reasons.get(details.reason),
     ];
     return [
-        heading,
+        incident?.source === "wave"
+            ? "Волна: ошибка получения треков"
+            : heading,
+        `${time} МСК`,
         [track, event.trackId].filter(Boolean).join(" · "),
         context.filter(Boolean).join(" · "),
         failure.filter(Boolean).join(" · "),

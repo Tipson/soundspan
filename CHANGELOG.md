@@ -10,6 +10,8 @@
 - Keep YouTube Music fallback playable when the matched catalog returns a complete HTTP 200 response to an open-ended range starting at byte zero.
 ## Playback diagnostics
 
+- Report opt-in Android terminal playback and Wave failures with bounded status, source, network, retry and version context; group repeated incidents in Telegram.
+
 - Include available YouTube Music recording details, primary HTTP or network failure, alternate lookup outcome, timing and a short session fingerprint in terminal server diagnostics. Telegram documents carry a plain-text summary derived from the same filtered fields.
 
 ## Next-track preparation

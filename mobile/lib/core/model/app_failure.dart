@@ -7,12 +7,14 @@ class AppFailure implements Exception {
     this.retryable = false,
     this.statusCode,
     this.retryAfter,
+    this.recoveryAttempts,
   });
 
   final String code;
   final String message;
   final bool retryable;
   final int? statusCode;
+  final int? recoveryAttempts;
 
   /// Server-directed holdoff. Callers may retry only after this delay.
   final Duration? retryAfter;

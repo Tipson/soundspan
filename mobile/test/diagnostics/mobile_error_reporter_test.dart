@@ -5,6 +5,9 @@ import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:soundspan/core/model/app_failure.dart';
 import 'package:soundspan/core/model/owner_key.dart';
+import 'package:soundspan/core/model/track_ref.dart';
+import 'package:soundspan/diagnostics/playback_incident.dart';
+import 'package:soundspan/downloads/download_network_rules.dart';
 import 'package:soundspan/core/network/api_transport.dart';
 import 'package:soundspan/core/storage/owner_store.dart';
 import 'package:soundspan/diagnostics/mobile_error_reporter.dart';
@@ -79,15 +82,104 @@ final class _FakeTransport implements ApiTransport {
 }
 
 void main() {
-  test('preload details survive persistence but reject untrusted strings', () {
-    final preload = <String, Object?>{
-      'source': 'vk', 'phase': 'prefix', 'reason': 'http', 'httpStatus': 503,
-      'elapsedMs': 214, 'correlation': '123e4567-e89b-42d3-b456-426614174001',
+  test(
+    'capture never includes message or invalid video and skips cancellation',
+    () {
+      const network = DeviceNetworkState(connected: true, wifi: true);
+      const failure = AppFailure(
+        code: 'http_error',
+        statusCode: 503,
+        message: 'private',
+        recoveryAttempts: 1,
+      );
+      final incident = PlaybackIncident.capture(
+        failure,
+        network,
+        track: const YoutubeTrackRef('abcdefghijk'),
+      );
+      expect(incident?.fields, {
+        'source': 'ytmusic',
+        'network': 'wifi',
+        'videoId': 'abcdefghijk',
+        'errorCode': 'http_error',
+        'httpStatus': 503,
+        'recoveryAttempts': 1,
+      });
+      expect(
+        PlaybackIncident.capture(
+          failure,
+          null,
+          track: const YoutubeTrackRef('https://private'),
+        )?.fields.containsKey('videoId'),
+        false,
+      );
+      expect(
+        PlaybackIncident.capture(
+          const AppFailure(code: 'media_cancelled', message: 'private'),
+          network,
+        ),
+        isNull,
+      );
+      expect(
+        PlaybackIncident.capture(
+          const AppFailure(
+            code: 'wave_request_timeout',
+            message: 'private',
+            statusCode: 504,
+          ),
+          null,
+          wave: true,
+        )?.fields,
+        {
+          'source': 'wave',
+          'errorCode': 'wave_request_timeout',
+          'httpStatus': 504,
+          'network': 'unknown',
+        },
+      );
+    },
+  );
+
+  test('terminal context and build survive storage without arbitrary text', () {
+    final incident = <String, Object?>{
+      'source': 'ytmusic',
+      'videoId': 'abcdefghijk',
+      'network': 'wifi',
+      'errorCode': 'http_error',
+      'httpStatus': 503,
+      'recoveryAttempts': 1,
     };
     final event = <String, Object?>{
-      'v': 1, 'eventId': '123e4567-e89b-42d3-a456-426614174000',
-      'kind': 'preload_failure', 'code': 'PRELOAD_FAILED',
-      'occurredAt': '2026-01-01T11:59:00.000Z', 'stage': 'playback',
+      'v': 1,
+      'eventId': '123e4567-e89b-42d3-a456-426614174000',
+      'kind': 'playback_failure',
+      'code': 'PLAYBACK_TERMINAL',
+      'occurredAt': '2026-01-01T11:59:00.000Z',
+      'stage': 'playback',
+      'appVersion': '0.1.28+31',
+      'incident': incident,
+    };
+    expect(MobileErrorEvent.tryParse(event)?.toWireJson(), event);
+    incident['videoId'] = 'https://private';
+    expect(MobileErrorEvent.tryParse(event), isNull);
+  });
+
+  test('preload details survive persistence but reject untrusted strings', () {
+    final preload = <String, Object?>{
+      'source': 'vk',
+      'phase': 'prefix',
+      'reason': 'http',
+      'httpStatus': 503,
+      'elapsedMs': 214,
+      'correlation': '123e4567-e89b-42d3-b456-426614174001',
+    };
+    final event = <String, Object?>{
+      'v': 1,
+      'eventId': '123e4567-e89b-42d3-a456-426614174000',
+      'kind': 'preload_failure',
+      'code': 'PRELOAD_FAILED',
+      'occurredAt': '2026-01-01T11:59:00.000Z',
+      'stage': 'playback',
       'preload': preload,
     };
     expect(MobileErrorEvent.tryParse(event)?.toWireJson(), event);

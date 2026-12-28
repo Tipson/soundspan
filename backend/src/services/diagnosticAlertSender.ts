@@ -2,6 +2,7 @@ import { preloadFailure, type PreloadFailure } from "./preloadFailure";
 import { createHash, randomUUID } from "node:crypto";
 import { config } from "../config";
 import {
+    mobileIncident,
     diagnosticCaption,
     projectPlaybackContext,
 } from "./playbackDiagnosticContext";
@@ -55,6 +56,7 @@ export interface DiagnosticAlert {
     elapsedMs?: number;
     platform?: string;
     os?: string;
+    incident?: typeof mobileIncident._output;
     preload?: PreloadFailure;
 }
 
@@ -209,6 +211,16 @@ export function buildDiagnosticAlertDocument(
     };
     if (event.kind === "web_preload_failure") return null;
     projectPlaybackContext(event, projection);
+    if (event.incident !== undefined) {
+        const incident = mobileIncident.safeParse(event.incident);
+        if (
+            !incident.success ||
+            event.kind !== "playback_failure" ||
+            event.stage !== "playback"
+        )
+            return null;
+        projection.incident = incident.data;
+    }
     if (event.kind === "preload_failure") {
         const parsed = preloadFailure.safeParse(event.preload);
         if (!parsed.success || event.stage !== "playback") return null;
