@@ -226,6 +226,74 @@ describe("music sources HTTP boundary", () => {
             spy.mockRestore();
         }
     });
+    it("routes a marked warmup preload to the speculative probe path", async () => {
+        const spy = jest
+            .spyOn(musicSourceResolver, "preload")
+            .mockResolvedValue({
+                provider: "vk",
+                leaseId: "d".repeat(48),
+                streamPath: "/lease",
+                expiresAt: 123,
+            });
+        const resolveSpy = jest.spyOn(musicSourceResolver, "resolve");
+        try {
+            const response = await request(app)
+                .post("/api/music-sources/resolve")
+                .set("x-user", "warmup")
+                .send({
+                    provider: "vk",
+                    providerTrackId: "1_2",
+                    title: "Song",
+                    artists: ["Artist"],
+                    duration: 180,
+                    contentVersion: "explicit",
+                    purpose: "preload",
+                })
+                .expect(200);
+            expect(response.body.playback).toEqual({
+                provider: "vk",
+                leaseId: "d".repeat(48),
+                streamPath: "/lease",
+                expiresAt: 123,
+            });
+            expect(spy).toHaveBeenCalledWith(
+                "warmup",
+                "vk",
+                "1_2",
+                expect.any(AbortSignal),
+            );
+            expect(resolveSpy).not.toHaveBeenCalled();
+        } finally {
+            resolveSpy.mockRestore();
+            spy.mockRestore();
+        }
+    });
+    it.each([{}, { provider: "vk" }, { youtubeVideoId: "jNQXAC9IVRw" }])(
+        "rejects preload without an exact provider identity",
+        async (identity) => {
+            const resolveSpy = jest.spyOn(musicSourceResolver, "resolve");
+            const approvedSpy = jest.mocked(resolveApprovedYouTubePlayback);
+            approvedSpy.mockClear();
+            try {
+                await request(app)
+                    .post("/api/music-sources/resolve")
+                    .set("x-user", "warmup")
+                    .send({
+                        ...identity,
+                        title: "Song",
+                        artists: ["Artist"],
+                        duration: 180,
+                        contentVersion: "unknown",
+                        purpose: "preload",
+                    })
+                    .expect(400);
+                expect(resolveSpy).not.toHaveBeenCalled();
+                expect(approvedSpy).not.toHaveBeenCalled();
+            } finally {
+                resolveSpy.mockRestore();
+            }
+        },
+    );
     it.each([
         { providerTrackId: "1_2" },
         { provider: "yandex", providerTrackId: "1_2" },

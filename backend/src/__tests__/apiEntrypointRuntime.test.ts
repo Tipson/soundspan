@@ -242,6 +242,7 @@ describe("api entrypoint runtime behavior", () => {
             redisUrl: "redis://redis:6379/0",
             secureCookies: true,
             docsPublic: false,
+            mobileDiagnosticsEnabled: false,
             metrics: { token: "metrics-token", publicAccess: false },
             streaming: { traceEnabled: false },
             adminResetPassword: undefined,
@@ -331,6 +332,17 @@ describe("api entrypoint runtime behavior", () => {
         }));
         jest.doMock("../services/federationPeers", () => ({
             ensureFederationIdentity,
+        }));
+        const mobileDiagnosticsRouter = "mobile-diagnostics-router";
+        const createMobileDiagnosticsRouter = jest.fn(
+            () => mobileDiagnosticsRouter,
+        );
+        const sendDiagnosticAlert = jest.fn();
+        jest.doMock("../routes/clientDiagnostics", () => ({
+            createMobileDiagnosticsRouter,
+        }));
+        jest.doMock("../services/diagnosticAlertSender", () => ({
+            sendDiagnosticAlert,
         }));
         jest.doMock("../middleware/errorHandler", () => ({ errorHandler }));
         jest.doMock("../middleware/auth", () => ({
@@ -437,6 +449,9 @@ describe("api entrypoint runtime behavior", () => {
             initializeFederationMetrics,
             initializePlayRequestTraceLogger,
             logPlayRequestStage,
+            mobileDiagnosticsRouter,
+            createMobileDiagnosticsRouter,
+            sendDiagnosticAlert,
             sessionMiddleware,
             redisStoreCtor,
         };
@@ -785,6 +800,10 @@ describe("api entrypoint runtime behavior", () => {
         // its expected limiter fails this test. Router-level auth for the
         // routers themselves is asserted by their per-router authz tests.
         const expectedMounts: Record<string, unknown[]> = {
+            "/api/client-diagnostics": [
+                "api-limiter",
+                mocks.mobileDiagnosticsRouter,
+            ],
             "/api/internal/canonical-identity": [
                 "internal-canonical-identity-limiter",
                 route("../routes/internalCanonicalIdentity"),
@@ -920,6 +939,22 @@ describe("api entrypoint runtime behavior", () => {
         expect(
             mocks.app.use.mock.calls.map((args: unknown[]) => args[0]),
         ).not.toContain("/api/spotify");
+
+        expect(mocks.createMobileDiagnosticsRouter).toHaveBeenCalledWith({
+            requireAuth: mocks.requireAuth,
+            enabled: false,
+            sendDiagnosticAlert: mocks.sendDiagnosticAlert,
+        });
+        const registration = mocks.app.use.mock.calls.map(
+            (args: unknown[]) => args[0],
+        );
+        expect(registration).toContain("json-middleware");
+        expect(registration.indexOf("/api/client-diagnostics")).toBeLessThan(
+            registration.indexOf("json-middleware"),
+        );
+        expect(registration.indexOf("/api/client-diagnostics")).toBeGreaterThan(
+            registration.indexOf(mocks.httpMetricsMiddleware),
+        );
 
         // Completeness: any new path-prefixed mount must be added to the
         // contract table above so its auth/limiter posture is reviewed.

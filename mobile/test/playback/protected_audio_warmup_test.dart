@@ -199,4 +199,61 @@ void main() {
       throwsA(mediaCancelled),
     );
   });
+
+  test('non-206 response ignoring Range closes promptly without reading body chunks', () async {
+    var chunksSent = 0;
+    final serverDone = Completer<void>();
+    final server = await FakeTlsServer.start((request) async {
+      request.response.statusCode = 200;
+      request.response.headers.contentType = ContentType('audio', 'mpeg');
+      request.response.contentLength = 131072;
+      // Send chunks slowly; a warmup that rejects non-206 must close before
+      // draining the 65536-byte budget.
+      try {
+        for (var i = 0; i < 4; i++) {
+          chunksSent++;
+          request.response.add(
+            i == 0
+                ? [0x49, 0x44, 0x33, ...List<int>.filled(32765, i)]
+                : List<int>.filled(32768, i),
+          );
+          await request.response.flush();
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+        await request.response.close();
+      } on SocketException {
+        // Expected when warmup closes the socket early.
+      } on HttpException {
+        // Expected when warmup closes the socket early.
+      } on StateError {
+        // Expected when warmup closes the socket early.
+      } finally {
+        if (!serverDone.isCompleted) serverDone.complete();
+      }
+    });
+    addTearDown(server.close);
+    final authority = await mediaAuthority(server.origin);
+    final warmup = ProtectedAudioWarmup(
+      resolver: PlaybackResolver(
+        authority: authority,
+        transport: ControlledTransport(),
+      ),
+      fetcher: ProtectedMediaFetcher(
+        authority: authority,
+        securityContext: server.clientContext,
+      ),
+      requireNetwork: () {},
+    );
+    await warmup.warm(
+      const YoutubeTrackRef('warmup001aa'),
+      authority.requireFence(),
+      MediaCancellation(),
+    );
+    expect(
+      chunksSent,
+      lessThanOrEqualTo(1),
+      reason: 'non-206 response must not be read up to the 65536-byte cap',
+    );
+    await serverDone.future.timeout(const Duration(seconds: 5));
+  });
 }

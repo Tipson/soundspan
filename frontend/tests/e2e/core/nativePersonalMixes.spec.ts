@@ -1,10 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import { CORE_ORIGIN } from "../../../playwright.core.config";
 import { test, login, expectPlaying, readAudio } from "./fixture";
-import {
-    createSyntheticWav,
-    fulfillAudioRange,
-} from "../fixtures/syntheticAudio";
+import { installNativeSourceLeases } from "./nativeSourceLeases";
 
 function tracks(provider: "vk" | "yandex", count: number) {
     return Array.from({ length: count }, (_, index) => {
@@ -40,43 +37,9 @@ function tracks(provider: "vk" | "yandex", count: number) {
 }
 const path = (value: string) => (url: URL) =>
     url.origin === CORE_ORIGIN && decodeURIComponent(url.pathname) === value;
-const lease = "d".repeat(48);
 async function installMedia(page: Page, rows: ReturnType<typeof tracks>) {
-    const audio = createSyntheticWav(45);
-    await page.route(path("/api/music-sources/resolve"), (route) => {
-        const input = route.request().postDataJSON();
-        expect(route.request().headers().authorization).toBe(
-            "Bearer core-regression-token",
-        );
-        expect(
-            rows.some(
-                (row) =>
-                    row.source === input.provider &&
-                    row.musicSourceRecording.id === input.providerTrackId,
-            ),
-        ).toBe(true);
-        expect(input.artists).toEqual(["First", "Guest"]);
-        return route.fulfill({
-            json: {
-                playback: {
-                    provider: input.provider,
-                    leaseId: lease,
-                    streamPath: `/api/music-sources/leases/${lease}/stream`,
-                },
-            },
-        });
-    });
-    await page.route(
-        path(`/api/music-sources/leases/${lease}/stream`),
-        (route) => fulfillAudioRange(route, audio),
-    );
+    const foregroundSource = await installNativeSourceLeases(page, rows);
     for (const row of rows) {
-        await page.route(
-            path(
-                `/api/music-sources/recordings/${row.source}/${row.musicSourceRecording.id}/stream`,
-            ),
-            (route) => fulfillAudioRange(route, audio),
-        );
         await page.route(
             path(`/api/library/remote-tracks/${row.id}/preference`),
             (route) =>
@@ -100,6 +63,7 @@ async function installMedia(page: Page, rows: ReturnType<typeof tracks>) {
             }),
         );
     }
+    return foregroundSource;
 }
 const queue = (page: Page) =>
     page.evaluate(() =>
@@ -111,7 +75,7 @@ for (const provider of ["vk", "yandex"] as const) {
         page,
     }) => {
         const rows = tracks(provider, 27);
-        await installMedia(page, rows);
+        const foregroundSource = await installMedia(page, rows);
         const requests: URL[] = [];
         let originalCalls = 0,
             release!: () => void;
@@ -156,7 +120,7 @@ for (const provider of ["vk", "yandex"] as const) {
             await login(page);
             await page.goto("/vibe");
             await page.getByTestId("wave-main-toggle").click();
-            await expectPlaying(page, lease);
+            await expectPlaying(page, foregroundSource(rows[0]));
             await page
                 .getByRole("button", { name: "Открыть плеер", exact: true })
                 .click();
@@ -164,7 +128,7 @@ for (const provider of ["vk", "yandex"] as const) {
                 .getByRole("button", { name: "Следующий трек", exact: true })
                 .last()
                 .click();
-            const currentMedia = `/recordings/${provider}/${rows[1].musicSourceRecording.id}/stream`;
+            const currentMedia = foregroundSource(rows[1]);
             await expectPlaying(page, currentMedia);
             await expect.poll(() => requests.length).toBe(1);
             await expect
@@ -234,7 +198,7 @@ test("native daily mix and Discover Weekly retain complete finite queues and sel
     page,
 }) => {
     const rows = tracks("vk", 20).concat(tracks("yandex", 20));
-    await installMedia(page, rows);
+    const foregroundSource = await installMedia(page, rows);
     await page.route(path("/api/discover/config"), (route) =>
         route.fulfill({
             json: {
@@ -311,7 +275,7 @@ test("native daily mix and Discover Weekly retain complete finite queues and sel
             exact: true,
         })
         .click();
-    await expectPlaying(page, lease);
+    await expectPlaying(page, foregroundSource(rows[0]));
     await expect
         .poll(async () =>
             (await queue(page)).map((row: { id: string }) => row.id),
@@ -358,7 +322,7 @@ test("native daily mix and Discover Weekly retain complete finite queues and sel
         .click();
     await expectPlaying(
         page,
-        `/recordings/yandex/${rows[21].musicSourceRecording.id}/stream`,
+        foregroundSource(rows[21]),
     );
     expect(
         await page.evaluate(

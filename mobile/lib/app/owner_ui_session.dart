@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 
 import '../core/network/dart_api_transport.dart';
 import '../core/model/app_failure.dart';
+import '../core/session/session_authority.dart';
+import '../diagnostics/mobile_error_reporter.dart';
 import '../features/updates/apk_update_controller.dart';
 import '../features/updates/apk_update_downloader.dart';
 import '../features/updates/release_update_repository.dart';
@@ -348,8 +350,68 @@ final class OwnerUiSession {
       owner.capabilities.state.removeListener(_capabilitiesChanged);
       owner.policy.removeListener(_policyChanged);
     });
+    errorReporter = MobileErrorReporter(
+      origin: owner.fence.owner.serverOrigin,
+      authority: owner.authority,
+      store: owner.store,
+      transport: owner.transport,
+      optIn: () => _diagnosticsOptIn,
+    );
+    final uninstallErrorHandlers = installMobileErrorHandlers(
+      errorReporter,
+      onRecorded: () => errorReporter.scheduleFlush(fence),
+    );
+    lifetime.add(uninstallErrorHandlers);
+    final playbackErrors = owner.playback.events.listen((event) {
+      if (!isCurrent || event.kind != PlaybackEventKind.failure) return;
+      errorReporter.record(
+        kind: MobileErrorKind.playbackFailure,
+        code: MobileErrorCode.playbackTerminal,
+        stage: MobileErrorStage.playback,
+      );
+      errorReporter.scheduleFlush(fence);
+    });
+    lifetime.add(playbackErrors.cancel);
+    final authorityErrors = owner.authority.changes.listen((state) {
+      if (!owner.authority.isCurrent(fence) ||
+          state.status == SessionStatus.signedOut) {
+        errorReporter.clear();
+      }
+    });
+    lifetime.add(authorityErrors.cancel);
+    lifetime.add(errorReporter.dispose);
+    lifetime.add(diagnosticsOptInNotifier.dispose);
   }
   final NativeOwnerServices owner;
+  late final MobileErrorReporter errorReporter;
+  bool _diagnosticsOptIn = false;
+  final diagnosticsOptInNotifier = ValueNotifier<bool>(false);
+
+  /// Explicit owner opt-in for mobile error diagnostics (defaults to false).
+  bool get diagnosticsOptIn => _diagnosticsOptIn;
+
+  void _applyDiagnosticsOptIn(bool enabled) {
+    _diagnosticsOptIn = enabled;
+    diagnosticsOptInNotifier.value = enabled;
+  }
+
+  Future<void> setDiagnosticsOptIn(bool enabled) async {
+    if (!isCurrent) return;
+    if (_diagnosticsOptIn == enabled) return;
+    if (!enabled) {
+      _applyDiagnosticsOptIn(false);
+      errorReporter.clear();
+      await MobileErrorReporter.writeOptIn(owner.store, fence, false);
+      if (!isCurrent) return;
+      await errorReporter.clearPersisted(fence);
+      return;
+    }
+    await MobileErrorReporter.writeOptIn(owner.store, fence, true);
+    if (!isCurrent) return;
+    _applyDiagnosticsOptIn(true);
+    errorReporter.scheduleFlush(fence);
+  }
+
   T _trackedRoute<T extends MemoryFeatureController>(T controller) {
     controller.onClosed = lifetime.add(controller.close);
     return controller;
@@ -388,6 +450,17 @@ final class OwnerUiSession {
       avatarUploader: avatarUploader,
       initialLoudnessMode: owner.loudnessMode.value,
     );
+    final savedOptIn = await MobileErrorReporter.readOptIn(
+      owner.store,
+      owner.fence,
+    );
+    session._applyDiagnosticsOptIn(savedOptIn);
+    if (!savedOptIn) {
+      // Safe purge of any leftover rows if a previous session was revoked before purge completed.
+      await session.errorReporter.clearPersisted(owner.fence);
+    } else {
+      session.errorReporter.scheduleFlush(owner.fence);
+    }
     session._loudnessChanged();
     return session;
   }
@@ -739,6 +812,7 @@ final class OwnerUiSession {
 
   Future<void> endSession() async {
     await guard();
+    await errorReporter.clearPersisted(fence);
     await logout();
   }
 

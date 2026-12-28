@@ -12,12 +12,29 @@
 - Accept Android playback attempt identifiers for automatic VK/Yandex recovery when YouTube fails before audio starts. Keep the selected representation pinned across retries and seeking.
 - Classify YouTube TLS and webpage failures as temporary transport errors instead of age restrictions, allowing automatic source recovery while preserving genuine age-verification failures.
 
+## Speculative playback preload
+
+- Let native warmup mark an exact preload request with provider and track identity so the API coalesces duplicate speculative probes per owner, source and recording and answers with an immutable readiness lease descriptor; the probe stream is destroyed and never shared.
+- Run speculative probes on a concurrency budget separate from foreground resolution so cold playback is not queued behind warmup.
+- Accept only a bounded 64 KiB warmup range in Android and close the response without draining it when the server answers with a non-206 status.
+- Cancel the previous continuous preload lease when the web player reloads a network identity, reuse the current valid lease for the same blob recording, and drop a settled-failed lease so the next reconcile restarts cold.
+- Emit a best-effort, allowlist-only diagnostic event for terminal server fallback exhaustion only; cancellation and recovery never emit, and best-effort delivery stays off the playback path. Retries and duplicates are possible.
+- Keep diagnostic alerts disabled by default: the Telegram sender activates only on explicit operator opt-in with a token and chat id of validated shape, otherwise every attempt fails closed to "disabled".
+
 ## Radio queue identity
 
 - Keep personal Wave controls separate from song and artist stations. Retune the upcoming remote queue from account preferences after repeated negative feedback, preserving the current selection and pause state.
 - Apply explicit dislikes ahead of historical listening and collection boosts when choosing recommendation seeds. Share negative audio evidence with the baseline Wave ranker while retaining exact recording exclusions and existing experiment allocation.
 
 - Preserve the selected song or artist on each radio queue occurrence and in playback snapshots. Starting another collection clears the prior station intent; replacing only the upcoming radio tail preserves the current playback position and pause state.
+
+## Mobile client error diagnostics
+
+- Collect mobile error diagnostics only after an explicit per-owner opt-in; the Android settings screen carries a ready toggle that defaults to off and states that only error codes and time are sent.
+- Buffer events offline in an owner-scoped store bounded by 20 queued events, a 24-hour event window and a 16 KiB byte quota, dropping expired rows and rejecting excess events. Re-validate every stored payload before send.
+- Submit through authenticated POST /api/client-diagnostics/mobile-error under an 8 KiB JSON body limit with allowlisted fields only, UTC timestamps within 30 days past and 10 minutes future, and per-principal dedupe on a UUID event id.
+- Send asynchronously with bounded exponential backoff honoring Retry-After, keep retryable events durable across restarts, drop permanently rejected events, and never carry exception text, stack traces, URLs or tokens.
+- Keep the pipeline disabled by default: the server acknowledges submissions with 202 while disabled, and delivery is verified with simulated transport checks rather than real external delivery.
 
 ## Unreleased
 
