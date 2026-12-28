@@ -8,6 +8,7 @@ import {
 } from "./youtubeMusic";
 import { prisma } from "../utils/db";
 import { logger } from "../utils/logger";
+import { withTimeout } from "../utils/withTimeout";
 import { parseStoredTasteProfile } from "./tasteProfile";
 import { listenBrainzRecommendationAdapter } from "./recommendations/listenBrainzAdapter";
 import { isWaveMusicCandidate } from "./recommendations/wavePolicy";
@@ -1386,10 +1387,22 @@ export class PersonalizedCatalogService {
                 Promise.allSettled(
                     seedVideoIds.map(async (seedVideoId) => {
                         check();
-                        const queue = await this.dependencies.getRadio(
-                            seedVideoId,
-                            requestedRadioLimit,
-                        );
+                        const load = () =>
+                            this.dependencies.getRadio(
+                                seedVideoId,
+                                requestedRadioLimit,
+                            );
+                        // Leave half the remaining Wave budget for identity,
+                        // admission and persistence. Do not abort shared fills.
+                        const queue =
+                            options.surface === "wave" && options.execution
+                                ? await withTimeout(
+                                      load,
+                                      options.execution.remainingMs() / 2,
+                                      "Wave YouTube radio seed",
+                                      log,
+                                  )
+                                : await load();
                         check();
                         if (!queue || !Array.isArray(queue.tracks)) {
                             throw new TypeError(

@@ -1,5 +1,6 @@
 import { config } from "../../config";
 import { logger } from "../../utils/logger";
+import { coalesceInFlightByKey } from "../../utils/singleflight";
 import {
     personalizedCatalogService,
     type PersonalizedHomeFeed,
@@ -122,6 +123,34 @@ async function loadSimilarCandidates(request: RecommendRequest) {
     }
 }
 
+// Home, mixes and Wave can miss the same mapping in one cold-start burst.
+// Share only concurrent identical writes, never user policy or settled results.
+const pendingMappings = new Map<
+    string,
+    ReturnType<typeof canonicalIdentityResolver.resolve>
+>();
+
+async function resolveCanonical(candidate: RecommendationCandidate) {
+    if (hasNativeRecommendationIdentity(candidate))
+        return (await findMappedCanonicalCandidates([candidate]))[0] ?? null;
+    if (candidate.source !== "youtube")
+        return canonicalIdentityResolver.resolve(candidate);
+    const key = JSON.stringify([
+        candidate.provider.youtubeVideoId ?? candidate.youtubeVideoId,
+        candidate.recordingMbid,
+        candidate.isrc,
+        candidate.fingerprint,
+        candidate.title,
+        candidate.artist.name,
+        candidate.duration,
+        candidate.album.title,
+        candidate.album.coverArt,
+    ]);
+    return coalesceInFlightByKey(pendingMappings, key, () =>
+        canonicalIdentityResolver.resolve(candidate),
+    );
+}
+
 export const unifiedRecommendationService = new UnifiedRecommendationService({
     traceEnabled: config.recommendations.traceEnabled,
     waveSequenceEnabled: config.recommendations.waveSequenceEnabled,
@@ -140,10 +169,7 @@ export const unifiedRecommendationService = new UnifiedRecommendationService({
     ): Promise<PersonalizedHomeFeed> =>
         personalizedCatalogService.getHomeFeed(userId, limit, options),
     loadSimilarCandidates,
-    resolveCanonical: async (candidate) =>
-        hasNativeRecommendationIdentity(candidate)
-            ? ((await findMappedCanonicalCandidates([candidate]))[0] ?? null)
-            : canonicalIdentityResolver.resolve(candidate),
+    resolveCanonical,
     loadCanonicalMappings: findMappedCanonicalCandidates,
     enrichCandidates: (candidates) =>
         recommendationFeatureStore.enrichCandidates(candidates),

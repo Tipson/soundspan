@@ -8,6 +8,8 @@ import {
     PersonalizedCatalogService,
     type PersonalizedCatalogSignals,
 } from "../personalizedCatalog";
+import { createRadioRequestExecution } from "../recommendations/radioRequestExecution";
+import { cachedSingleflight } from "../../utils/singleflight";
 
 function track(videoId: string, artist = `Artist ${videoId}`) {
     return {
@@ -45,6 +47,55 @@ function service(includeFresh: boolean) {
         getListenBrainzCandidates: async () => [],
     });
 }
+
+it("keeps a ready Wave seed when another radio fill stalls", async () => {
+    jest.useFakeTimers();
+    const execution = createRadioRequestExecution();
+    try {
+        const fill = jest.fn(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 14_000));
+            return { tracks: [track("late")] };
+        });
+        const shared = cachedSingleflight(fill, 60_000);
+        const getRadio = jest
+            .fn()
+            .mockResolvedValueOnce({ tracks: [track("fresh")] })
+            .mockImplementation(shared);
+        const catalog = new PersonalizedCatalogService({
+            loadSignals: async () => ({
+                recentPlays: [],
+                likedTracks: [track("one"), track("two"), track("three")],
+                playlistTracks: [],
+                dislikedEntityIds: [],
+            }),
+            loadDislikedEntityIds: async () => [],
+            getRadio,
+            getListenBrainzCandidates: async () => [],
+        });
+        const pending = execution.run(() =>
+            catalog.getHomeFeed("listener", 3, { surface: "wave", execution }),
+        );
+        const ready = jest.fn();
+        void pending.then(ready, ready);
+        await jest.advanceTimersByTimeAsync(6_499);
+        expect(ready).not.toHaveBeenCalled();
+        await jest.advanceTimersByTimeAsync(1);
+        expect(ready).toHaveBeenCalledTimes(1);
+        expect(ready.mock.calls[0][0]).toMatchObject({
+            shelves: { discovery: [{ youtubeVideoId: "fresh" }] },
+            degradedSources: ["youtube-radio"],
+        });
+        execution.dispose();
+        const otherListener = shared();
+        await jest.advanceTimersByTimeAsync(7_500);
+        await expect(otherListener).resolves.toEqual({ tracks: [track("late")] });
+        expect(await shared()).toBe(await otherListener);
+        expect(fill).toHaveBeenCalledTimes(1);
+    } finally {
+        execution.dispose();
+        jest.useRealTimers();
+    }
+});
 
 describe("Discoveries never backfills with a known recording", () => {
     it("supports 40 internal weekly discoveries while keeping the home limit at 25", async () => {

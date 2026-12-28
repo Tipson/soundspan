@@ -235,6 +235,33 @@ describe("recommendation runtime adapters", () => {
         mockWarn.mockReset();
     });
 
+    it("shares only identical in-flight YouTube mappings and retries after failure", async () => {
+        const candidate = {
+            source: "youtube",
+            provider: { youtubeVideoId: "same" },
+            title: "Title",
+            artist: { name: "Artist" },
+            album: { title: "Album" },
+            duration: 180,
+        };
+        const resolve = capturedDependencies.resolveCanonical;
+        mockResolveCanonical.mockRejectedValueOnce(new Error("conflict"));
+        const results = await Promise.allSettled([
+            resolve(candidate),
+            resolve({ ...candidate, lane: "quickPicks" }),
+            resolve({ ...candidate, isrc: "different" }),
+        ]);
+        expect(results.map((result) => result.status)).toEqual([
+            "rejected",
+            "rejected",
+            "fulfilled",
+        ]);
+        expect(mockResolveCanonical).toHaveBeenCalledTimes(2);
+        await resolve(candidate);
+        await resolve(candidate);
+        expect(mockResolveCanonical).toHaveBeenCalledTimes(4);
+    });
+
     it("connects the runtime service to its backing stores", async () => {
         expect(unifiedRecommendationService).toBeDefined();
         await capturedDependencies.loadPersonalizedFeed("user-1", 8, {

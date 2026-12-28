@@ -1,5 +1,9 @@
 # Changelog
 
+## Wave generation
+
+- Keep ready recommendations when a YouTube radio seed stalls and share identical concurrent YouTube mapping writes across recommendation requests.
+
 ## Playback startup
 
 - Resolve equivalent Yandex and VK duplicates by stable track ID and accept two-digit catalog track labels without widening duration or version checks. Provider diagnostics distinguish empty, rejected and ambiguous results.
