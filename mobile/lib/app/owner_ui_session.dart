@@ -8,6 +8,8 @@ import '../core/network/dart_api_transport.dart';
 import '../core/model/app_failure.dart';
 import '../core/session/session_authority.dart';
 import '../diagnostics/mobile_error_reporter.dart';
+import '../diagnostics/playback_incident.dart';
+import '../playback/wave_continuation.dart' show WaveStatus;
 import '../features/updates/apk_update_controller.dart';
 import '../features/updates/apk_update_downloader.dart';
 import '../features/updates/release_update_repository.dart';
@@ -373,14 +375,30 @@ final class OwnerUiSession {
       errorReporter.scheduleFlush(fence);
     };
     lifetime.add(() { owner.onPreloadFailure = null; });
-    final playbackErrors = owner.playback.events.listen((event) {
-      if (!isCurrent || event.kind != PlaybackEventKind.failure) return;
+    void reportFailure(AppFailure? failure, {TrackRef? track, bool wave = false}) {
+      if (!isCurrent || !_diagnosticsOptIn || failure == null) return;
+      final incident = PlaybackIncident.capture(
+        failure,
+        owner.downloadNetwork.failure == null ? owner.downloadNetwork.value : null,
+        track: track,
+        wave: wave,
+      );
+      if (incident == null) return;
       errorReporter.record(
         kind: MobileErrorKind.playbackFailure,
         code: MobileErrorCode.playbackTerminal,
         stage: MobileErrorStage.playback,
+        incident: incident,
       );
       errorReporter.scheduleFlush(fence);
+    }
+    final waveErrors = owner.wave.states.listen((state) {
+      if (state.status == WaveStatus.error) reportFailure(state.failure, wave: true);
+    });
+    lifetime.add(waveErrors.cancel);
+    final playbackErrors = owner.playback.events.listen((event) {
+      if (event.kind != PlaybackEventKind.failure || event.snapshot.fence != fence) return;
+      reportFailure(event.snapshot.failure, track: event.snapshot.currentEntry?.track.ref);
     });
     lifetime.add(playbackErrors.cancel);
     final authorityErrors = owner.authority.changes.listen((state) {

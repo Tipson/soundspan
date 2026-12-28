@@ -3,6 +3,7 @@ import {
     preloadFailure,
     type PreloadFailure,
 } from "../services/preloadFailure";
+import { mobileIncident } from "../services/playbackDiagnosticContext";
 import express, { Router } from "express";
 import type {
     ErrorRequestHandler,
@@ -34,6 +35,7 @@ export interface MobileDiagnosticAlert {
     occurredAt: string;
     stage?: Stage;
     appVersion?: string;
+    incident?: typeof mobileIncident._output;
     preload?: PreloadFailure;
 }
 export type DiagnosticSenderResult =
@@ -76,6 +78,7 @@ const ALLOWED = new Set([
     "occurredAt",
     "stage",
     "appVersion",
+    "incident",
     "preload",
 ]);
 
@@ -133,7 +136,16 @@ function parseEvent(
             : body.preload !== undefined
     )
         return null;
+    const incident = mobileIncident.safeParse(body.incident);
+    if (
+        body.incident !== undefined &&
+        (!incident.success ||
+            body.kind !== "playback_failure" ||
+            body.stage !== "playback")
+    )
+        return null;
     const event: MobileDiagnosticAlert = {
+        ...(incident.success ? { incident: incident.data } : {}),
         ...(details.success ? { preload: details.data } : {}),
         v: 1,
         kind: body.kind as Kind,
@@ -169,6 +181,18 @@ function parseEvent(
  *               eventId: { type: string, format: uuid, description: UUID v4 }
  *               kind: { type: string, enum: [flutter_error, platform_error, playback_failure, preload_failure, web_preload_failure] }
  *               code: { type: string, enum: [FLUTTER_FRAMEWORK, PLATFORM_RUNTIME, PLAYBACK_TERMINAL, PRELOAD_FAILED], description: Must match kind }
+ *               incident:
+ *                 type: object
+ *                 description: Optional closed context only for PLAYBACK_TERMINAL at playback stage. Deduplication groups identical source, video, error and HTTP status per principal for ten minutes.
+ *                 additionalProperties: false
+ *                 required: [source, network, errorCode]
+ *                 properties:
+ *                   source: { type: string, enum: [ytmusic, youtube, vk, yandex, library, wave, unknown] }
+ *                   network: { type: string, enum: [wifi, other, offline, unknown] }
+ *                   errorCode: { type: string, enum: [http_error, media_restricted, media_network_error, media_idle_timeout, network_unavailable, network_timeout, tls_failed, playback_admission_timeout, playback_prepare_timeout, playback_start_timeout, background_playback_unavailable, playback_failed, wave_request_timeout, wave_request_failed, unauthorized, invalid_media, unknown] }
+ *                   videoId: { type: string, pattern: '^[A-Za-z0-9_-]{11}$' }
+ *                   httpStatus: { type: integer, minimum: 400, maximum: 599 }
+ *                   recoveryAttempts: { type: integer, minimum: 0, maximum: 1 }
  *               preload:
  *                 type: object
  *                 description: Required only for PRELOAD_FAILED at playback stage. Web reports are local only.
@@ -268,9 +292,18 @@ export function createMobileDiagnosticsRouter(
             }
             if (!deps.enabled) return res.status(202).end();
             try {
+                const incident = parsed.event.incident;
                 const result = await deps.sendDiagnosticAlert(parsed.event, {
                     principalKey,
-                    dedupeKey: parsed.eventId,
+                    dedupeKey: incident
+                        ? [
+                              "mobile",
+                              incident.source,
+                              incident.videoId,
+                              incident.errorCode,
+                              incident.httpStatus,
+                          ].join(":")
+                        : parsed.eventId,
                 });
                 if (
                     result === "sent" ||

@@ -11,6 +11,7 @@ import '../core/session/session_authority.dart';
 import '../core/storage/owner_store.dart';
 
 import 'preload_failure.dart';
+import 'playback_incident.dart';
 
 enum MobileErrorKind {
   flutterError('flutter_error'),
@@ -69,6 +70,8 @@ final class MobileErrorEvent {
     required this.occurredAt,
     this.stage,
     this.preload,
+    this.incident,
+    this.appVersion,
   });
 
   final String eventId;
@@ -77,6 +80,11 @@ final class MobileErrorEvent {
   final DateTime occurredAt;
   final MobileErrorStage? stage;
   final PreloadFailure? preload;
+  final PlaybackIncident? incident;
+  final String? appVersion;
+  static final _version = RegExp(
+    r'^(?:0|[1-9]\d{0,5})(?:\.(?:0|[1-9]\d{0,5})){0,3}(?:\+(?:0|[1-9]\d{0,8}))?$',
+  );
 
   Map<String, Object?> toWireJson() => <String, Object?>{
     'v': 1,
@@ -86,6 +94,11 @@ final class MobileErrorEvent {
     'occurredAt': _formatUtcMillis(occurredAt),
     if (stage != null) 'stage': stage!.wire,
     if (preload != null) 'preload': preload!.fields,
+    if (incident != null) 'incident': incident!.fields,
+    if (appVersion != null &&
+        appVersion!.length <= 32 &&
+        _version.hasMatch(appVersion!))
+      'appVersion': appVersion,
   };
 
   /// Re-projects and validates an untrusted JSON map from storage.
@@ -133,10 +146,19 @@ final class MobileErrorEvent {
       if (stage == null) return null;
     }
 
+    final incident = PlaybackIncident.tryParse(json['incident']);
+    if (json.containsKey('incident') &&
+        (incident == null ||
+            kind != MobileErrorKind.playbackFailure ||
+            stage != MobileErrorStage.playback)) {
+      return null;
+    }
     final preload = PreloadFailure.tryParse(json['preload']);
     if (kind == MobileErrorKind.preloadFailure
         ? preload == null || stage != MobileErrorStage.playback
-        : json.containsKey('preload')) return null;
+        : json.containsKey('preload')) {
+      return null;
+    }
     final rawOccurredAt = json['occurredAt'];
     if (rawOccurredAt is! String) return null;
     final parsed = DateTime.tryParse(rawOccurredAt)?.toUtc();
@@ -157,6 +179,10 @@ final class MobileErrorEvent {
       ),
       stage: stage,
       preload: preload,
+      incident: incident,
+      appVersion: json['appVersion'] is String
+          ? json['appVersion'] as String
+          : null,
     );
   }
 }
@@ -266,12 +292,15 @@ final class MobileErrorReporter {
     required MobileErrorCode code,
     MobileErrorStage? stage,
     PreloadFailure? preload,
+    PlaybackIncident? incident,
   }) {
     if (_disposed || !optIn()) return;
     if (!_isValidKindCodePair(kind, code)) return;
     if (kind == MobileErrorKind.preloadFailure
         ? preload == null || stage != MobileErrorStage.playback
-        : preload != null) return;
+        : preload != null) {
+      return;
+    }
     final eventId = _nextEventId();
     if (!_uuidPattern.hasMatch(eventId)) return;
     final event = MobileErrorEvent(
@@ -279,6 +308,8 @@ final class MobileErrorReporter {
       kind: kind,
       code: code,
       occurredAt: _now().toUtc(),
+      appVersion: const String.fromEnvironment('SOUNDSPAN_APP_VERSION'),
+      incident: incident,
       stage: stage,
       preload: preload,
     );
