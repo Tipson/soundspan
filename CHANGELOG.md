@@ -7,6 +7,7 @@
 - Limit Sefon playback discovery to four seconds and two concurrent attempts. Separate speculative YouTube challenge backoff from listener playback while preserving provider-wide minimum request spacing.
 - Match Russian Cyrillic and Latin-transliterated recording titles and artist names for Yandex, VK and Sefon fallback without relaxing duration or version checks.
 - Restore Yandex playback for base64url download metadata and HTTPS redirects to its streaming CDN; try the next full MP3 when the CDN sends an unsupported media type.
+- Keep YouTube Music fallback playable when the matched catalog returns a complete HTTP 200 response to an open-ended range starting at byte zero.
 ## Playback diagnostics
 
 - Include available YouTube Music recording details, primary HTTP or network failure, alternate lookup outcome, timing and a short session fingerprint in terminal server diagnostics. Telegram documents carry a plain-text summary derived from the same filtered fields.

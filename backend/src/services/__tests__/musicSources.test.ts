@@ -1,5 +1,6 @@
 import { Readable } from "node:stream";
 import { createMusicSourceResolver } from "../musicSources/resolver";
+import { createMusicSourceFallback } from "../musicSources/fallback";
 import { matchesRecording } from "../musicSources/matcher";
 import { createMusicSourceAdapter } from "../musicSources/adapters";
 import {
@@ -339,6 +340,98 @@ describe("server music sources", () => {
             expect.any(AbortSignal),
         );
     });
+    it("starts YouTube fallback when the catalog serves a zero-start open range as a full response", async () => {
+        const source = adapter("vk");
+        const resolver = createMusicSourceResolver({
+            connections: async () => [source],
+        });
+        const response = {
+            status: 200,
+            headers: { etag: '"version-one"', "content-length": "3" },
+            data: Readable.from([Buffer.from("abc")], { objectMode: false }),
+        };
+        jest.mocked(source.open).mockImplementation(async (_id, request) =>
+            request.range === "bytes=0-0"
+                ? {
+                      status: 206,
+                      headers: {
+                          etag: '"version-one"',
+                          "content-range": "bytes 0-0/3",
+                          "content-length": "1",
+                      },
+                      data: Readable.from([Buffer.from("a")]),
+                  }
+                : response,
+        );
+        // The metadata resolve already finds this exact recording.
+        await expect(
+            resolver.resolve("owner", track, signal()),
+        ).resolves.toMatchObject({ provider: "vk" });
+
+        const fallback = createMusicSourceFallback({
+            raceInitialSources: true,
+            recording: async () => track,
+            resolve: (userId, recording, attempt, request) =>
+                resolver.resolve(
+                    userId,
+                    recording,
+                    attempt,
+                    undefined,
+                    undefined,
+                    request,
+                ),
+        });
+        const request = { range: "bytes=0-" };
+        const selected = await fallback.acquire({
+            userId: "owner",
+            videoId: "Abcdef12345",
+            sessionId: "00000000-0000-4000-8000-000000000001",
+            range: request.range,
+            initialRequest: request,
+            signal: signal(),
+            original: async () => {
+                throw Object.assign(new Error("YouTube unavailable"), {
+                    response: { status: 503 },
+                });
+            },
+        });
+        expect(selected).toEqual({
+            redirect: expect.stringMatching(/^\/api\/music-sources\/leases\//),
+        });
+        const lease = (selected as { redirect: string }).redirect.split("/")[4];
+        const opened = await resolver.open("owner", lease, request, signal());
+        expect(opened.status).toBe(200);
+        const bytes: Buffer[] = [];
+        for await (const chunk of opened.data) bytes.push(chunk);
+        expect(Buffer.concat(bytes).toString()).toBe("abc");
+        expect(source.open).toHaveBeenCalledTimes(2);
+    });
+    it.each(["bytes=0-0", "bytes=1-"])(
+        "does not prepare a full response for a partial request (%s)",
+        async (range) => {
+            const source = adapter("vk");
+            const response = {
+                status: 200,
+                headers: { etag: '"version-one"', "content-length": "3" },
+                data: Readable.from([Buffer.from("abc")]),
+            };
+            jest.mocked(source.open).mockResolvedValueOnce(response);
+            const resolver = createMusicSourceResolver({
+                connections: async () => [source],
+            });
+            await expect(
+                resolver.resolve(
+                    "owner",
+                    track,
+                    signal(),
+                    undefined,
+                    undefined,
+                    { range },
+                ),
+            ).resolves.toBeNull();
+            expect(response.data.destroyed).toBe(true);
+        },
+    );
     it("closes a response retained by a race that loses to another source", async () => {
         const source = adapter("vk");
         const response = {

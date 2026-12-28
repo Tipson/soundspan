@@ -357,7 +357,16 @@ export function createMusicSourceResolver(options: Options) {
                 prepare ?? { range: "bytes=0-0" },
                 transport.signal,
             );
-            if (probe.status !== (prepare && !prepare.range ? 200 : 206))
+            // An unbounded range from byte zero also requests the whole file.
+            // Some CDNs serve it as 200 even though bounded probes return 206.
+            const fullStart =
+                prepare?.range === "bytes=0-" &&
+                probe.status === 200 &&
+                probe.headers["content-range"] === undefined;
+            if (
+                !fullStart &&
+                probe.status !== (prepare && !prepare.range ? 200 : 206)
+            )
                 throw new MusicSourceError("unsupported_stream");
             if (
                 context.speculative &&
