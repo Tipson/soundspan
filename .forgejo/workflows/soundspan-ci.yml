@@ -95,38 +95,56 @@ jobs:
                   printf 'Setup: %s class=network\n' "$phase" >&2
                 fi
               fi
-              if [[ "$phase" == contract-ci || "$phase" == backend-ci || "$phase" == frontend-ci ]] &&
-                [[ "$code" == ETIMEDOUT || "$code" == ECONNRESET || "$code" == EAI_AGAIN ]] &&
-                sleep 2 >/dev/null 2>&1; then
-                # Overwrite the capture so final diagnostics describe the last attempt only.
+              local retry
+              for retry in 1 2; do
+                if [[ "$phase" != contract-ci && "$phase" != backend-ci && "$phase" != frontend-ci ]]; then
+                  break
+                fi
+                if [[ "$code" != ETIMEDOUT && "$code" != ECONNRESET && "$code" != EAI_AGAIN ]]; then
+                  break
+                fi
+                sleep $((retry * 2)) >/dev/null 2>&1 || true
                 if "$@" >/dev/null 2>/dev/null 2>"$stderr_file"; then
-                  printf 'Setup: %s retry=success\n' "$phase"
+                  printf 'Setup: %s retry=%d success\n' "$phase" "$retry"
                   return 0
                 else
                   rc=$?
                 fi
                 code=$(npm_error_code 2>/dev/null <"$stderr_file") || code=
-              fi
+              done
               if [[ -n "$code" ]]; then
                 printf 'Setup: %s npm code=%s\n' "$phase" "$code" >&2
               fi
               node - "$phase" "$code" "$stderr_file" >&2 2>/dev/null <<'NODE' || :
           const { readFileSync } = require('node:fs');
           const [phase, code, file] = process.argv.slice(2);
-          const stderr = readFileSync(file, 'utf8');
+          const stderr = readFileSync(file, 'utf8').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
           const sources = new Set();
+          const hosts = new Set();
           function noteHost(host) {
             if (host === 'registry.npmjs.org') sources.add('registry');
             if (host === 'binaries.prisma.sh') sources.add('prisma-engines');
           }
           for (const [url] of stderr.matchAll(/https?:\/\/[^\s<>"'`]+/gi)) {
-            noteHost(URL.parse(url)?.hostname);
+            const host = URL.parse(url)?.hostname;
+            if (!host) continue;
+            hosts.add(host);
+            noteHost(host);
           }
           for (const [, host] of stderr.matchAll(/\bgetaddrinfo[ \t]+(?:EAI_AGAIN|ENOTFOUND|ETIMEDOUT)[ \t]+([a-z0-9.-]+)(?=\s|$)/gi)) {
             noteHost(host.toLowerCase());
           }
           // This is a hostname hint from stderr, not proof of the cause.
           console.log(`Setup: ${phase} npm source=${sources.size === 1 ? [...sources][0] : 'unknown'}`);
+          console.log(`Setup: ${phase} npm hosts=${[...hosts].slice(0, 10).join(',') || 'none'}`);
+          const details = stderr
+            .split(/\r?\n/)
+            .map((line) => line.trimEnd())
+            .filter((line) => /^npm (?:error|ERR!)/.test(line) || /\b(ETIMEDOUT|ECONNRESET|EAI_AGAIN|ENOTFOUND|ECONNREFUSED)\b/.test(line))
+            .slice(0, 20);
+          for (const line of details) {
+            console.log(`Setup: ${phase} detail ${line.replace(/https?:\/\/\S+/g, '<url>').slice(0, 300)}`);
+          }
           if (phase === 'frontend-ci' && code === 'EUSAGE') {
             const kinds = [];
             if (/^npm[ \t]+(?:ERR!|error)[ \t]+.*\bare in sync\b/m.test(stderr)) kinds.push('out-of-sync');
