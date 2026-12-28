@@ -175,6 +175,15 @@ jobs:
           }
           console.log(`Setup: contract-build ts-native=${native}`);
           NODE
+            printf 'Setup: contract-build excerpt:\n'
+            node - "$capture" 2>/dev/null <<'NODE' || :
+          const { readFileSync } = require('node:fs');
+          let output = readFileSync(process.argv[2], 'utf8');
+          output = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').replace(/https?:\/\/\S+/g, '<url>');
+          for (const line of output.split(/\r?\n/).map((value) => value.trimEnd()).filter(Boolean).slice(0, 40)) {
+            console.log(line.slice(0, 300));
+          }
+          NODE
             fail_phase contract-build "$rc"
           }
 
