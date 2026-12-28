@@ -44,6 +44,98 @@ describe("server music sources", () => {
             true,
         );
     });
+    const featured = {
+        title: "Мацай (feat. Тони Раут)",
+        artists: ["2rbina 2rista"],
+        duration: 262,
+        contentVersion: "unknown" as const,
+        artistCredit: "primary" as const,
+    };
+    const vkCopy: MusicSourceTrack = {
+        ...track,
+        provider: "vk",
+        id: "371745458_456414205",
+        title: "Мацай",
+        artists: ["2rbina 2rista feat. Тони Раут"],
+        duration: 261,
+    };
+    it("matches a featured guest moved from the title into VK credits", () => {
+        expect(matchesRecording(featured, vkCopy)).toBe(true);
+    });
+    it.each([
+        [["2rbina 2rista", "Тони Раут"], true],
+        [["2rbina 2rista", "Другой"], false],
+        [["2rbina 2rista"], false],
+    ] as const)(
+        "checks separate Yandex guest credits %j",
+        (artists, expected) => {
+            expect(
+                matchesRecording(featured, {
+                    ...vkCopy,
+                    provider: "yandex",
+                    artists: [...artists],
+                }),
+            ).toBe(expected);
+        },
+    );
+    it("preserves full credits repeated in a featured title", () => {
+        const full = {
+            ...track,
+            title: featured.title,
+            artists: ["2rbina 2rista", "Тони Раут"],
+        };
+        expect(matchesRecording(full, full)).toBe(true);
+    });
+    it("opens the VK recording for the featured YouTube title", async () => {
+        const source = adapter("vk");
+        source.search = async () => [vkCopy];
+        const resolver = createMusicSourceResolver({
+            connections: async () => [source],
+        });
+        const lease = await resolver.resolve("a", featured, signal());
+        expect(source.open).toHaveBeenCalledWith(
+            vkCopy.id,
+            { range: "bytes=0-0" },
+            expect.any(AbortSignal),
+        );
+        expect(lease?.provider).toBe("vk");
+    });
+    it.each<Partial<MusicSourceTrack>>([
+        { artists: featured.artists },
+        { artists: ["2rbina 2rista ft. Другой"] },
+        { artists: ["Другой feat. Тони Раут"] },
+        { artists: ["2rbina 2rista feat. Тони Раут & Другой"] },
+        { title: "Мацай (feat. Другой)" },
+        { title: "Мацай (Remix)" },
+        { title: "Мацай (Live)" },
+        { duration: 270 },
+        { contentVersion: "clean" },
+    ])("rejects a conflicting featured recording: %j", (overrides) => {
+        expect(matchesRecording(featured, { ...vkCopy, ...overrides })).toBe(
+            false,
+        );
+    });
+    it("does not add a featured guest to a solo request", () => {
+        const solo = { ...featured, title: vkCopy.title };
+        expect(matchesRecording(solo, vkCopy)).toBe(false);
+        expect(matchesRecording(solo, { ...vkCopy, ...featured })).toBe(false);
+    });
+    it.each([
+        ["Мацай [ft. Тони Раут]", "Мацай feat. Toni Raut", featured.artists],
+        ["Мацай ft. Тони Раут", "Мацай", ["2rbina 2rista, Тони Раут"]],
+        [
+            "Мацай (ft. Тони Раут & Гость)",
+            "Мацай",
+            ["2rbina 2rista ft. Гость, Тони Раут"],
+        ],
+    ] as const)("matches all guest credits for %s", (title, other, artists) => {
+        expect(
+            matchesRecording(
+                { ...featured, title },
+                { ...vkCopy, title: other, artists: [...artists] },
+            ),
+        ).toBe(true);
+    });
     const lambada = {
         ...track,
         title: "Lambada",
