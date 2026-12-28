@@ -1,13 +1,17 @@
-# Inactive pilot example. Verify the pinned checkout and expression support on
-# the target Forgejo/runner before activation. The runner must provide Node 24,
-# Git and Bash in a disposable workspace with no host mounts or live credentials.
-# Block application-provider and production egress at the runner boundary; use
-# only approved checkout and dependency sources. PostgreSQL is job-local and disposable.
-name: Soundspan verification pilot
+# Verification-only workflow. The runner must provide Node 24, Git and Bash in a
+# disposable workspace with no host mounts or live credentials. Keep egress to the
+# approved checkout and dependency sources; PostgreSQL is job-local and disposable.
+# PR-triggered checks are intentionally not enabled on this runner.
+name: Soundspan verification
 
 "on":
   push:
-    branches: [feat/ss-forgejo-ci]
+    branches: ["**"]
+  workflow_dispatch:
+
+concurrency:
+  group: soundspan-ci-${{ forgejo.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -32,7 +36,7 @@ jobs:
         uses: https://code.forgejo.org/actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2, Node 20 action runtime
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 1
+          fetch-depth: 0
           persist-credentials: false
       - name: Verify and report the checked-out SHA
         shell: bash
@@ -44,7 +48,7 @@ jobs:
         id: setup
         shell: bash
         env:
-          # IPv4 first aligns with dependency Dockerfiles; use a tighter retry budget for the pilot.
+          # IPv4 first aligns with dependency Dockerfiles; use a tighter retry budget for this runner.
           NODE_OPTIONS: "--dns-result-order=ipv4first"
           npm_config_maxsockets: "4"
           npm_config_fetch_retries: "3"
@@ -231,6 +235,23 @@ jobs:
           # Match frontend/Dockerfile's peer resolution for the existing lockfile.
           run_phase frontend-ci "$npm_stderr" "${fetch_budget[@]}" npm --prefix frontend ci --prefer-offline --legacy-peer-deps
           run_phase env-after /dev/null reject_env_files
+      - name: Check project status and changelog tooling
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        shell: bash
+        run: |
+          node --test scripts/docs/__tests__/generate-project-status.test.mjs scripts/ci/__tests__/check-changelog.test.mjs
+          node scripts/docs/generate-project-status.mjs --check
+      - name: Check changelog for integration branches
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && (forgejo.ref == 'refs/heads/dev' || forgejo.ref == 'refs/heads/main') }}
+        shell: bash
+        env:
+          PUSH_BEFORE: ${{ forgejo.event.before }}
+        run: |
+          if [[ -z "${PUSH_BEFORE:-}" || "$PUSH_BEFORE" =~ ^0+$ ]]; then
+            printf 'Changelog check skipped: push has no previous commit.\n'
+            exit 0
+          fi
+          node scripts/ci/check-changelog.mjs --base "$PUSH_BEFORE" --head HEAD
       - name: Generate the Prisma client
         id: prisma
         working-directory: backend

@@ -7,7 +7,7 @@ First off, thanks for taking the time to contribute! 🎉
 1. Accept collaborator access to `Tipson/soundspan`, or fork it if contributing without write access
 2. Clone the repository or your fork locally, and read [shared project knowledge](docs/knowledge/README.md)
 3. Set up the development environment and learn how to reproduce the CI gates locally — see **Local Setup & Pre-PR Verification** in [AGENTS.md](AGENTS.md). (There is no root install; each package builds on its own, and all Node packages require Node ≥ 24.)
-4. Fetch current refs and create a separate `codex/` task branch from `dev`
+4. Fetch current refs. If an open branch or PR already covers this workstream, continue there; otherwise create one branch from the current `origin/dev` head
 
 ## Git Hooks
 
@@ -26,13 +26,15 @@ Your local hook can run `awm verify` on staged code files before each commit.
 
 This fork uses `dev` for integration and `main` for accepted release source:
 
-- Task branches use the `codex/` prefix and open PRs into **`dev`**.
+- Each active workstream uses one branch and one PR into **`dev`**; follow-up fixes and refinements stay on that branch instead of creating a new branch per fix.
+- A new branch is for a new workstream after checking open PRs.
 - The owner reviews and integrates a release through a **`dev` → `main` PR**.
 - A merge does not establish that the website or APK was updated. Deployment and physical-device acceptance need their own evidence and authorization.
 - Image builds on `main` follow the changed-path selection in the image workflow; documentation changes do not require an application deployment.
-- Keep relevant [project knowledge](docs/knowledge/WORKFLOW.md) current in the same PR as implementation changes.
+- Reuse the assigned checkout/worktree. Do not create an additional worktree, clone, or per-fix release directory for each fix; remove merged branches after verifying they are no longer needed.
+- Keep relevant [project knowledge](docs/knowledge/WORKFLOW.md) current in the same PR as implementation changes. When components or dependencies change, update [project-map.json](docs/knowledge/project-map.json) and run `npm run project:status`.
 
-The full Quality Visibility workflow targets PRs into `main`, not `dev`. Inspect the actual checks for each PR and follow the local checks in `AGENTS.md`; a green `dev` PR does not imply full backend coverage. The shared workflow describes collaboration, not an assertion that branch protection is enabled.
+The Forgejo verification workflow runs on branch pushes, including backend coverage and frontend checks; pushes to `dev` and `main` also check for a `CHANGELOG.md` entry when behavior-visible files change. The upstream Quality Visibility workflow still targets PRs into `main`. Inspect the actual checks for the relevant commit and follow the local checks in `AGENTS.md`; a green run does not imply a deployment. The shared workflow describes collaboration, not an assertion that branch protection is enabled.
 
 ## Versioning Notes
 
