@@ -89,7 +89,13 @@ jest.mock("music-metadata", () => ({ parseFile: jest.fn() }), {
 });
 jest.mock("../../utils/db", () => ({
     prisma: {
-        track: { findUnique: jest.fn() },
+        track: {
+            findFirst: jest.fn(),
+            findUnique: jest.fn(),
+            findMany: jest.fn(),
+        },
+        trackYtMusic: { findUnique: jest.fn(), findMany: jest.fn() },
+        trackMusicSource: { findUnique: jest.fn(), findMany: jest.fn() },
         play: { findFirst: jest.fn(), updateMany: jest.fn(), count: jest.fn() },
         trackAudioRevision: {
             upsert: jest.fn(),
@@ -97,9 +103,16 @@ jest.mock("../../utils/db", () => ({
             updateMany: jest.fn(),
         },
         trackAudioReport: { upsert: jest.fn() },
+        trackAudioAnalysis: {
+            createMany: jest.fn(),
+            findUnique: jest.fn(),
+            findUniqueOrThrow: jest.fn(),
+            findMany: jest.fn(),
+        },
         trackAudioVersion: {
             findUnique: jest.fn(),
             findFirst: jest.fn(),
+            findMany: jest.fn(),
             upsert: jest.fn(),
             update: jest.fn(),
         },
@@ -249,6 +262,19 @@ beforeEach(async () => {
     jest.mocked(prisma.track.findUnique).mockResolvedValue({
         id: "track-1",
     } as never);
+    jest.mocked(prisma.track.findFirst).mockResolvedValue({
+        id: "original-1",
+    } as never);
+    jest.mocked(prisma.track.findMany).mockResolvedValue([]);
+    jest.mocked(prisma.trackYtMusic.findUnique).mockResolvedValue(null);
+    jest.mocked(prisma.trackYtMusic.findMany).mockResolvedValue([]);
+    jest.mocked(prisma.trackMusicSource.findUnique).mockResolvedValue(null);
+    jest.mocked(prisma.trackMusicSource.findMany).mockResolvedValue([]);
+    jest.mocked(prisma.trackAudioAnalysis.createMany).mockReset();
+    jest.mocked(prisma.trackAudioAnalysis.findUnique).mockResolvedValue(null);
+    jest.mocked(prisma.trackAudioAnalysis.findUniqueOrThrow).mockReset();
+    jest.mocked(prisma.trackAudioAnalysis.findMany).mockResolvedValue([]);
+    jest.mocked(prisma.trackAudioVersion.findMany).mockResolvedValue([]);
     jest.mocked(parseFile).mockResolvedValue({
         format: { container: "MPEG", codec: "MPEG 1 Layer 3", duration: 13 },
     } as never);
@@ -858,7 +884,9 @@ test("audio attribution requires an owned matching play, never changes an assign
 
 test("report binds to the heard revision even after replacement and deduplicates per listener", async () => {
     const db = jest.mocked(prisma);
-    db.play.findFirst.mockResolvedValueOnce({ audioRevisionId: "old" } as never);
+    db.play.findFirst.mockResolvedValueOnce({
+        audioRevisionId: "old",
+    } as never);
     await request(app)
         .post(`${base}/report`)
         .set("x-user", "alice")
@@ -906,4 +934,432 @@ test("only admins review and totals count confirmed plays, not reports", async (
         .set("x-user", "admin")
         .send({ status: "CENSORED" })
         .expect(204);
+});
+
+const analysisInput = {
+    source: "library",
+    trackId: "track-1",
+    referenceTrackId: "original-1",
+    sourceVersion: "snapshot-1",
+    analyzerVersion: "1.0",
+    currentSha256: "a".repeat(64),
+    referenceSha256: "b".repeat(64),
+    match: "same_recording",
+    priority: 72,
+    probability: null,
+    events: [
+        {
+            startMs: 120,
+            endMs: 280,
+            referenceStartMs: 124,
+            referenceEndMs: 290,
+            kind: "tone",
+        },
+    ],
+} as const;
+const importAnalysis = (body: object = analysisInput) =>
+    request(app).post("/api/track-audio/analyses").send(body);
+const reviewQueue = () =>
+    request(app).get("/api/track-audio/reviews").set("x-user", "admin");
+
+test("analysis import is admin-only and an immutable, idempotent evidence write", async () => {
+    const db = jest.mocked(prisma);
+    const createdAt = new Date("2026-12-28T12:00:00Z");
+    db.trackAudioAnalysis.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValue({ ...analysisInput, id: "a1", createdAt } as never);
+    db.trackAudioAnalysis.findUniqueOrThrow.mockResolvedValue({
+        ...analysisInput,
+        id: "a1",
+        createdAt,
+    } as never);
+    db.trackAudioAnalysis.createMany.mockResolvedValue({ count: 1 });
+    await importAnalysis().expect(401);
+    await importAnalysis().set("x-user", "listener").expect(403);
+    expect(db.trackAudioAnalysis.findUnique).not.toHaveBeenCalled();
+    await importAnalysis({ ...analysisInput, currentSha256: "A".repeat(64) })
+        .set("x-user", "admin")
+        .expect(200, { id: "a1" });
+    await importAnalysis().set("x-user", "admin").expect(200, { id: "a1" });
+    await importAnalysis({ ...analysisInput, priority: 99 })
+        .set("x-user", "admin")
+        .expect(409);
+    expect(db.trackAudioAnalysis.createMany).toHaveBeenCalledTimes(1);
+    expect(db.trackAudioAnalysis.createMany).toHaveBeenCalledWith({
+        data: analysisInput,
+        skipDuplicates: true,
+    });
+    expect(db.trackAudioAnalysis.findUnique).toHaveBeenCalledWith({
+        where: {
+            input: {
+                source: analysisInput.source,
+                trackId: analysisInput.trackId,
+                referenceTrackId: analysisInput.referenceTrackId,
+                sourceVersion: analysisInput.sourceVersion,
+                analyzerVersion: analysisInput.analyzerVersion,
+                currentSha256: analysisInput.currentSha256,
+                referenceSha256: analysisInput.referenceSha256,
+            },
+        },
+    });
+    expect(db.trackAudioRevision.upsert).not.toHaveBeenCalled();
+    expect(db.trackAudioRevision.updateMany).not.toHaveBeenCalled();
+    expect(db.trackAudioVersion.upsert).not.toHaveBeenCalled();
+    expect(db.trackAudioVersion.update).not.toHaveBeenCalled();
+});
+
+test.each([
+    { source: "tidal" },
+    { source: "youtube", trackId: "bad-id" },
+    { referenceTrackId: "../track" },
+    { currentSha256: "abc" },
+    { sourceVersion: "https://example.net" },
+    { analyzerVersion: "" },
+    { match: "censored" },
+    { priority: 101 },
+    { probability: 0.9 },
+    { status: "CENSORED" },
+    { events: [{ ...analysisInput.events[0], endMs: 119 }] },
+    { events: [{ ...analysisInput.events[0], referenceStartMs: 292 }] },
+    { events: [{ ...analysisInput.events[0], kind: "censorship" }] },
+    { events: Array.from({ length: 251 }, () => analysisInput.events[0]) },
+])("rejects malformed or out-of-stage analysis data %p", async (patch) => {
+    await importAnalysis({ ...analysisInput, ...patch })
+        .set("x-user", "admin")
+        .expect(400);
+    expect(prisma.trackAudioAnalysis.createMany).not.toHaveBeenCalled();
+});
+
+test.each([
+    ["uncertain", 90, []],
+    ["uncertain", null, analysisInput.events],
+    ["different_recording", 90, []],
+    ["different_recording", null, analysisInput.events],
+] as const)(
+    "rejects priority and events for a %s match",
+    async (match, priority, events) => {
+        const body = { ...analysisInput, match, priority, events };
+        jest.mocked(prisma.trackAudioAnalysis.findUnique).mockResolvedValue({
+            ...body,
+            id: "bad-evidence",
+            createdAt: new Date("2026-12-28T12:00:00Z"),
+        } as never);
+        await importAnalysis(body).set("x-user", "admin").expect(400);
+        expect(prisma.trackAudioAnalysis.findUnique).not.toHaveBeenCalled();
+        expect(prisma.trackAudioAnalysis.createMany).not.toHaveBeenCalled();
+    },
+);
+
+test("analysis import never resolves an unknown target through a provider", async () => {
+    await importAnalysis({
+        ...analysisInput,
+        source: "youtube",
+        trackId: "sameid00001",
+    })
+        .set("x-user", "admin")
+        .expect(404);
+    await importAnalysis({ ...analysisInput, source: "vk", trackId: "-1_2" })
+        .set("x-user", "admin")
+        .expect(404);
+    jest.mocked(prisma.track.findUnique).mockResolvedValue(null);
+    await importAnalysis().set("x-user", "admin").expect(404);
+    jest.mocked(prisma.track.findUnique).mockResolvedValue({
+        id: "track-1",
+    } as never);
+    jest.mocked(prisma.track.findFirst).mockResolvedValue(null);
+    await importAnalysis().set("x-user", "admin").expect(404);
+    expect(youtubeDownloadService.getVideoInfo).not.toHaveBeenCalled();
+    expect(musicSourceCatalog.search).not.toHaveBeenCalled();
+    expect(prisma.trackAudioAnalysis.createMany).not.toHaveBeenCalled();
+});
+
+test("a concurrent replay uses the stored result, while different input identities remain separate", async () => {
+    const db = jest.mocked(prisma);
+    db.trackYtMusic.findUnique.mockResolvedValue({
+        id: "local-youtube-row",
+    } as never);
+    const current = {
+        ...analysisInput,
+        source: "youtube",
+        trackId: "sameid00001",
+        match: "uncertain",
+        priority: null,
+        events: [],
+    };
+    const next = {
+        ...current,
+        currentSha256: "c".repeat(64),
+        sourceVersion: "snapshot-2",
+    };
+    const createdAt = new Date("2026-12-28T12:00:00Z");
+    db.trackAudioAnalysis.createMany
+        .mockResolvedValueOnce({ count: 0 })
+        .mockResolvedValueOnce({ count: 1 });
+    db.trackAudioAnalysis.findUniqueOrThrow
+        .mockResolvedValueOnce({ ...current, id: "a1", createdAt } as never)
+        .mockResolvedValueOnce({ ...next, id: "a2", createdAt } as never);
+    await importAnalysis(current)
+        .set("x-user", "admin")
+        .expect(200, { id: "a1" });
+    await importAnalysis(next).set("x-user", "admin").expect(200, { id: "a2" });
+    expect(db.trackAudioAnalysis.createMany).toHaveBeenNthCalledWith(2, {
+        data: next,
+        skipDuplicates: true,
+    });
+    expect(db.trackYtMusic.findUnique).toHaveBeenCalledWith({
+        where: { videoId: "sameid00001" },
+        select: { id: true },
+    });
+    expect(db.track.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+            where: expect.objectContaining({
+                id: "original-1",
+                origin: "LOCAL",
+                removedAt: null,
+                filePath: { not: null },
+            }),
+        }),
+    );
+    expect(youtubeDownloadService.getVideoInfo).not.toHaveBeenCalled();
+});
+
+test("reviews expose offline evidence without claims about the audio of a Play or a publication", async () => {
+    const db = jest.mocked(prisma);
+    const imported = {
+        ...analysisInput,
+        id: "a1",
+        createdAt: new Date("2026-12-28T12:00:00Z"),
+    };
+    db.trackAudioAnalysis.findMany.mockResolvedValue([imported] as never);
+    db.trackAudioRevision.findMany.mockResolvedValue([
+        {
+            source: "library",
+            trackId: "track-1",
+            version: "published-file",
+            id: "r1",
+            status: "CENSORED",
+            reports: [candidateSearch],
+            _count: { reports: 1, plays: 2 },
+        },
+    ] as never);
+    db.track.findMany.mockResolvedValue([
+        {
+            id: "track-1",
+            title: "Local title",
+            duration: 180,
+            album: { artist: { name: "Local artist" } },
+            _count: { plays: 11 },
+        },
+    ] as never);
+    await reviewQueue()
+        .expect(200)
+        .expect(({ body }) => {
+            expect(body.items).toMatchObject([
+                {
+                    id: "r1",
+                    version: "published-file",
+                    status: "CENSORED",
+                    plays: 2,
+                    playCount: 11,
+                    reports: 1,
+                    analysis: null,
+                },
+                {
+                    status: null,
+                    version: "standard",
+                    plays: 0,
+                    playCount: 11,
+                    reports: 0,
+                    replaced: false,
+                    title: "Local title",
+                    analysis: { ...analysisInput, id: "a1" },
+                },
+            ]);
+        });
+    await request(app)
+        .patch("/api/track-audio/reviews/analysis:library:track-1")
+        .set("x-user", "admin")
+        .send({ status: "CENSORED" })
+        .expect(404);
+    expect(db.trackAudioRevision.updateMany).not.toHaveBeenCalled();
+});
+
+test("reviews count provider Plays by exact catalog IDs, not user-supplied hints", async () => {
+    const db = jest.mocked(prisma);
+    const createdAt = new Date("2026-12-28T12:00:00Z");
+    db.play.count.mockResolvedValue(8);
+    db.trackAudioRevision.findMany.mockResolvedValue([]);
+    db.trackAudioAnalysis.findMany.mockResolvedValue([
+        {
+            ...analysisInput,
+            source: "vk",
+            trackId: "-1_2",
+            id: "a-vk",
+            createdAt,
+        },
+        {
+            ...analysisInput,
+            source: "yandex",
+            trackId: "120",
+            id: "a-ya",
+            createdAt,
+        },
+        {
+            ...analysisInput,
+            source: "youtube",
+            trackId: "sameid00001",
+            id: "a-yt",
+            createdAt,
+        },
+    ] as never);
+    db.trackMusicSource.findMany.mockResolvedValue([
+        {
+            provider: "vk",
+            providerTrackId: "-1_2",
+            metadataObservedAt: createdAt,
+            metadataConnectionVersion: 1,
+            verifiedMetadata: {
+                provider: "vk",
+                id: "-1_2",
+                title: "VK title",
+                artists: ["Band"],
+                duration: 180,
+                contentVersion: "unknown",
+                preview: false,
+            },
+            _count: { plays: 24 },
+        },
+        {
+            provider: "yandex",
+            providerTrackId: "120",
+            verifiedMetadata: null,
+            _count: { plays: 16 },
+        },
+    ] as never);
+    db.trackYtMusic.findMany.mockResolvedValue([
+        {
+            videoId: "sameid00001",
+            title: "YT title",
+            artist: "Band",
+            duration: 180,
+            _count: { plays: 12 },
+        },
+    ] as never);
+    await reviewQueue()
+        .query({ minPlays: 13 })
+        .expect(200)
+        .expect(({ body }) => {
+            expect(body.confirmedPlays).toBe(8);
+            expect(body.items).toMatchObject([
+                {
+                    source: "vk",
+                    trackId: "-1_2",
+                    title: "VK title",
+                    playCount: 24,
+                },
+                {
+                    source: "yandex",
+                    trackId: "120",
+                    title: "120",
+                    playCount: 16,
+                },
+            ]);
+        });
+    expect(db.trackMusicSource.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+            where: {
+                OR: [
+                    { provider: "vk", providerTrackId: { in: ["-1_2"] } },
+                    { provider: "yandex", providerTrackId: { in: ["120"] } },
+                ],
+            },
+        }),
+    );
+});
+
+test("filters use full-track Play counts and publication state before global pagination", async () => {
+    const db = jest.mocked(prisma);
+    const evidence = Array.from({ length: 31 }, (_, index) => ({
+        ...analysisInput,
+        trackId: `eligible-${index}`,
+        id: `a-${index}`,
+        createdAt: new Date(2026, 11, 28, 12, 0, 0, 100 - index),
+        priority: index === 3 ? null : index === 4 ? 20 : 80,
+    }));
+    db.trackAudioAnalysis.findMany.mockImplementation(({ where } = {}) => {
+        const ids =
+            where?.id && typeof where.id === "object" ? where.id.in : null;
+        return Promise.resolve(
+            Array.isArray(ids)
+                ? evidence.filter((e) => ids.includes(e.id))
+                : evidence,
+        ) as never;
+    });
+    db.trackAudioRevision.findMany.mockResolvedValue([
+        {
+            source: "library",
+            trackId: "eligible-5",
+            version: "standard",
+            id: "r1",
+            status: "PENDING",
+            reports: [{ ...candidateSearch, title: "Жалоба МОСТ" }],
+            _count: { reports: 1, plays: 1 },
+        },
+    ] as never);
+    db.track.findMany.mockResolvedValue(
+        evidence.map(({ trackId }, index) => ({
+            id: trackId,
+            title: index === 0 ? "No match" : "Каменный мост",
+            duration: 180,
+            album: { artist: { name: "Artist" } },
+            _count: { plays: index === 1 ? 2 : 40 },
+        })) as never,
+    );
+    db.trackAudioVersion.findMany.mockResolvedValue([
+        { source: "library", trackId: "eligible-2", publishedId: "published" },
+        {
+            source: "library",
+            trackId: "eligible-6",
+            draftId: "draft",
+            publishedId: null,
+        },
+    ] as never);
+    const filters = {
+        q: "МОСТ",
+        minPlays: 10,
+        minPriority: 75,
+        unreplaced: true,
+    };
+    const first = await reviewQueue().query(filters).expect(200);
+    const second = await reviewQueue()
+        .query({ ...filters, page: 1 })
+        .expect(200);
+    expect(first.body.hasNext).toBe(true);
+    expect(second.body.hasNext).toBe(false);
+    expect(first.body.items[0]).toMatchObject({
+        id: "r1",
+        status: "PENDING",
+        plays: 1,
+        playCount: 40,
+        reports: 1,
+        analysis: { id: "a-5" },
+    });
+    expect(first.body.items).toHaveLength(25);
+    expect(
+        second.body.items.map((row: { trackId: string }) => row.trackId),
+    ).toEqual(["eligible-30"]);
+    expect(
+        first.body.items.map((row: { trackId: string }) => row.trackId),
+    ).toEqual(evidence.slice(5, 30).map(({ trackId }) => trackId));
+});
+
+test.each([
+    { minPlays: "-1" },
+    { minPriority: "101" },
+    { unreplaced: "yes" },
+    { page: "1e2" },
+    { q: "a".repeat(301) },
+])("rejects invalid review filters %p", async (query) => {
+    await reviewQueue().query(query).expect(400);
+    expect(prisma.trackAudioRevision.findMany).not.toHaveBeenCalled();
 });

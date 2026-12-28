@@ -1,3 +1,5 @@
+import type { AudioReviewFilters } from "./api/media";
+
 /**
  * The single source of truth for React Query cache keys.
  *
@@ -9,6 +11,7 @@
  */
 
 export type AlbumDetailsSource = "library" | "remote" | "discovery";
+const audioReviewsKey = ["admin", "audio-reviews"] as const;
 export const queryKeys = {
     // Artist queries
     artist: (id: string) => ["artist", id] as const,
@@ -202,6 +205,11 @@ export const queryKeys = {
     // Downloads
     downloadHistory: () => ["download-history"] as const,
     activeDownloads: () => ["active-downloads"] as const,
+
+    // Audio reviews
+    audioReviewsAll: () => audioReviewsKey,
+    audioReviews: (page: number, filters: AudioReviewFilters) =>
+        [...audioReviewsKey, page, filters] as const,
 
     // Enrichment admin surfaces
     testApplications: (cursor: string | null) =>

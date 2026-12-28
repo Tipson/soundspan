@@ -14,6 +14,14 @@ import {
     ytMusicSearchLimiter,
 } from "../middleware/rateLimiter";
 import {
+    importTrackAudioAnalysis,
+    trackAudioAnalysisInput,
+} from "../services/trackAudioAnalyses";
+import {
+    listTrackAudioReviews,
+    trackAudioReviewQuery,
+} from "../services/trackAudioReviews";
+import {
     audioVersionIdSchema,
     canStreamTrackAudio,
     MAX_TRACK_AUDIO_DRAFT_BYTES,
@@ -221,13 +229,88 @@ router.post(
 
 /**
  * @openapi
+ * /api/track-audio/analyses:
+ *   post:
+ *     summary: Import an offline snapshot comparison without changing review or publication state
+ *     description: For uncertain or different recordings, priority must be null and events must be empty.
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             additionalProperties: false
+ *             required: [source, trackId, referenceTrackId, sourceVersion, analyzerVersion, currentSha256, referenceSha256, match, priority, probability, events]
+ *             properties:
+ *               source: { type: string, enum: [library, youtube, vk, yandex] }
+ *               trackId: { type: string, maxLength: 256, description: Exact existing catalog target in the source namespace }
+ *               referenceTrackId: { type: string, maxLength: 256, description: Exact local reference track ID }
+ *               sourceVersion: { type: string, minLength: 1, maxLength: 96, description: Opaque snapshot version (not an audio revision ID) }
+ *               analyzerVersion: { type: string, minLength: 1, maxLength: 96 }
+ *               currentSha256: { type: string, pattern: '^[a-fA-F0-9]{64}$' }
+ *               referenceSha256: { type: string, pattern: '^[a-fA-F0-9]{64}$' }
+ *               match: { type: string, enum: [same_recording, uncertain, different_recording] }
+ *               priority: { type: integer, nullable: true, minimum: 0, maximum: 100 }
+ *               probability: { type: number, nullable: true, description: Must be null without calibration }
+ *               events:
+ *                 type: array
+ *                 maxItems: 250
+ *                 items:
+ *                   type: object
+ *                   additionalProperties: false
+ *                   required: [startMs, endMs, referenceStartMs, referenceEndMs, kind]
+ *                   properties:
+ *                     startMs: { type: integer, minimum: 0, maximum: 3600000 }
+ *                     endMs: { type: integer, minimum: 0, maximum: 3600000 }
+ *                     referenceStartMs: { type: integer, minimum: 0, maximum: 3600000 }
+ *                     referenceEndMs: { type: integer, minimum: 0, maximum: 3600000 }
+ *                     kind: { type: string, enum: [tone, silence, other] }
+ *     responses:
+ *       200: { description: Imported or exact replay, returns the evidence ID }
+ *       400: { description: Invalid analysis }
+ *       401: { description: Authentication required }
+ *       403: { description: Administrator required }
+ *       404: { description: Target or reference is not known to the server }
+ *       409: { description: Same input snapshots and versions already have a different result }
+ */
+router.post(
+    "/analyses",
+    adminSurfaceLimiter,
+    requireAuth,
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+        const analysis = trackAudioAnalysisInput.safeParse(req.body);
+        if (!analysis.success)
+            return sendRouteError(res, 400, "Invalid analysis");
+        const result = await importTrackAudioAnalysis(analysis.data);
+        if (result.error) {
+            return sendRouteError(
+                res,
+                result.error === "track_not_found" ? 404 : 409,
+                result.error,
+            );
+        }
+        return res.json({ id: result.id });
+    }),
+);
+
+/**
+ * @openapi
  * /api/track-audio/reviews:
  *   get:
- *     summary: List reported audio revisions and confirmed censored play count
+ *     summary: List reported revisions and imported snapshot evidence, plus the confirmed censored play count
+ *     description: Evidence is not linked to the bytes played. Replacement means an admin publication exists, not a draft. The confirmed total is independent of filters.
  *     parameters:
- *       - { in: query, name: page, schema: { type: integer, minimum: 0 } }
+ *       - { in: query, name: page, schema: { type: integer, minimum: 0, maximum: 100000 } }
+ *       - { in: query, name: q, schema: { type: string, maxLength: 300 } }
+ *       - { in: query, name: minPlays, schema: { type: integer, minimum: 0, maximum: 2147483647 } }
+ *       - { in: query, name: minPriority, schema: { type: integer, minimum: 0, maximum: 100 } }
+ *       - { in: query, name: unreplaced, schema: { type: boolean } }
  *     responses:
- *       200: { description: Administrative queue and aggregate count }
+ *       200: { description: Administrative queue (up to 25 rows) and aggregate count }
+ *       400: { description: Invalid filters }
+ *       401: { description: Authentication required }
+ *       403: { description: Administrator required }
  */
 router.get(
     "/reviews",
@@ -235,48 +318,10 @@ router.get(
     requireAuth,
     requireAdmin,
     asyncHandler(async (req, res) => {
-        const page = z.coerce
-            .number()
-            .int()
-            .min(0)
-            .max(100000)
-            .safeParse(req.query.page ?? 0);
-        if (!page.success) return sendRouteError(res, 400, "Invalid page");
-        const [confirmedPlays, rows] = await Promise.all([
-            prisma.play.count({
-                where: { audioRevision: { status: "CENSORED" } },
-            }),
-            prisma.trackAudioRevision.findMany({
-                where: { reports: { some: {} } },
-                orderBy: [{ status: "asc" }, { id: "desc" }],
-                take: 26,
-                skip: page.data * 25,
-                select: {
-                    id: true,
-                    source: true,
-                    trackId: true,
-                    status: true,
-                    version: true,
-                    _count: { select: { reports: true, plays: true } },
-                    reports: {
-                        take: 1,
-                        orderBy: { createdAt: "desc" },
-                        select: { title: true, artist: true, duration: true },
-                    },
-                },
-            }),
-        ]);
-        return res.json({
-            confirmedPlays,
-            hasNext: rows.length > 25,
-            items: rows
-                .slice(0, 25)
-                .map(({ reports, _count, ...revision }) => ({
-                    ...revision,
-                    ...reports[0],
-                    ..._count,
-                })),
-        });
+        const query = trackAudioReviewQuery.safeParse(req.query);
+        if (!query.success)
+            return sendRouteError(res, 400, "Invalid review filters");
+        return res.json(await listTrackAudioReviews(query.data));
     }),
 );
 
@@ -305,8 +350,11 @@ router.patch(
             .strictObject({ status: z.enum(["CENSORED", "DISMISSED"]) })
             .safeParse(req.body);
         if (!input.success) return sendRouteError(res, 400, "Invalid decision");
+        const id = String(req.params.id);
+        if (id.startsWith("analysis:"))
+            return sendRouteError(res, 404, "Review not found");
         const result = await prisma.trackAudioRevision.updateMany({
-            where: { id: String(req.params.id), reports: { some: {} } },
+            where: { id, reports: { some: {} } },
             data: input.data,
         });
         if (!result.count) return sendRouteError(res, 404, "Review not found");

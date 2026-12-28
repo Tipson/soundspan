@@ -123,6 +123,50 @@ test("YouTube draft import sends the selected recording to the existing track as
     assert.deepEqual(JSON.parse(String(init?.body)), selection);
 });
 
+test("audio review filters are encoded on the authenticated admin list request", async (t) => {
+    const client = new MediaClient("https://api.soundspan.test");
+    client.setToken(ACCESS_TOKEN);
+    const result = { items: [], confirmedPlays: 8, hasNext: false };
+    const wire = t.mock.method(globalThis, "fetch", async () =>
+        Response.json(result),
+    );
+    const signal = new AbortController().signal;
+
+    assert.deepEqual(
+        await client.getAudioReviews(2, signal, {
+            q: "Трек & имя + 100%",
+            minPlays: 30,
+            minPriority: 75,
+            unreplaced: true,
+        }),
+        result,
+    );
+    assert.deepEqual(await client.getAudioReviews(0, signal), result);
+    assert.equal(wire.mock.callCount(), 2);
+
+    const [url, init] = wire.mock.calls[0]?.arguments ?? [];
+    const request = new URL(String(url));
+    assert.equal(request.pathname, "/api/track-audio/reviews");
+    assert.deepEqual(Object.fromEntries(request.searchParams), {
+        page: "2",
+        q: "Трек & имя + 100%",
+        minPlays: "30",
+        minPriority: "75",
+        unreplaced: "true",
+    });
+    assert.equal(
+        new Headers(init?.headers).get("authorization"),
+        `Bearer ${ACCESS_TOKEN}`,
+    );
+    assert.equal(init?.cache, "no-store");
+    assert.deepEqual(
+        Object.fromEntries(
+            new URL(String(wire.mock.calls[1]?.arguments[0])).searchParams,
+        ),
+        { page: "0" },
+    );
+});
+
 test("cross-tab storage reload replaces and revokes an in-memory credential", () => {
     const client = new MediaClient("https://api.soundspan.test");
     client.setToken(ACCESS_TOKEN, "refresh-secret");

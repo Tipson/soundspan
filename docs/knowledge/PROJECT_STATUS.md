@@ -16,6 +16,7 @@
 | `worker` | Backend worker | сервис | `backend/src/workers` | Фоновые задания, очереди и периодические процессы. |
 | `ytmusic-streamer` | YouTube Music sidecar | сервис | `services/ytmusic-streamer` | Поиск, метаданные и аудио YouTube Music через yt-dlp. |
 | `audio-analyzer` | Audio analyzer | сервис | `services/audio-analyzer` | Анализ аудио и расчёт признаков для рекомендаций. |
+| `censor-detector` | Пакетное сравнение версий | приложение | `scripts/censor-detector` | Сопоставляет локальные версии треков, анализирует различия на CPU и готовит результаты для админки. |
 | `vibe-provider-dclap` | Vibe provider DCLAP | сервис | `services/vibe-provider-dclap` | Текстовые и аудио-эмбеддинги DCLAP. |
 | `postgres` | PostgreSQL + pgvector | хранилище | — | Основное хранилище приложения, включая embeddings. |
 | `redis` | Redis | хранилище | — | Кэш, очереди, Listen Together presence и OIDC state. |
@@ -36,35 +37,37 @@ flowchart LR
     c3["Backend worker"]
     c4["YouTube Music sidecar"]
     c5["Audio analyzer"]
-    c6["Vibe provider DCLAP"]
-    c7["PostgreSQL + pgvector"]
-    c8["Redis"]
-    c9["Media metadata contract"]
-    c10["Общие модули sidecar"]
-    c11["YouTube / YouTube Music"]
-    c12["bgutil PO-token provider"]
-    c13["Peer-экземпляр Soundspan"]
-    c14["OIDC-провайдер"]
+    c6["Пакетное сравнение версий"]
+    c7["Vibe provider DCLAP"]
+    c8["PostgreSQL + pgvector"]
+    c9["Redis"]
+    c10["Media metadata contract"]
+    c11["Общие модули sidecar"]
+    c12["YouTube / YouTube Music"]
+    c13["bgutil PO-token provider"]
+    c14["Peer-экземпляр Soundspan"]
+    c15["OIDC-провайдер"]
     c0 -->|"HTTP + WebSocket"| c2
-    c0 -->|"пакет"| c9
+    c0 -->|"пакет"| c10
     c1 -->|"HTTP"| c2
     c2 -->|"HTTP"| c4
-    c2 -->|"HTTP"| c6
-    c2 -->|"база данных"| c7
-    c2 -->|"кэш и очереди"| c8
-    c2 -->|"пакет"| c9
-    c2 -->|"HTTPS"| c13
+    c2 -->|"HTTP"| c7
+    c2 -->|"база данных"| c8
+    c2 -->|"кэш и очереди"| c9
+    c2 -->|"пакет"| c10
     c2 -->|"HTTPS"| c14
-    c3 -->|"HTTP"| c6
-    c3 -->|"база данных"| c7
-    c3 -->|"очередь"| c8
-    c4 -->|"пакет"| c10
-    c4 -->|"HTTPS"| c11
-    c4 -.->|"HTTP (опционально)"| c12
-    c5 -->|"база данных"| c7
-    c5 -->|"очередь"| c8
-    c5 -->|"пакет"| c10
-    c6 -->|"пакет"| c10
+    c2 -->|"HTTPS"| c15
+    c3 -->|"HTTP"| c7
+    c3 -->|"база данных"| c8
+    c3 -->|"очередь"| c9
+    c4 -->|"пакет"| c11
+    c4 -->|"HTTPS"| c12
+    c4 -.->|"HTTP (опционально)"| c13
+    c5 -->|"база данных"| c8
+    c5 -->|"очередь"| c9
+    c5 -->|"пакет"| c11
+    c6 -.->|"HTTP (опционально)"| c2
+    c7 -->|"пакет"| c11
 ```
 
 | От | К | Тип | Основание | Пояснение |
@@ -88,6 +91,7 @@ flowchart LR
 | Audio analyzer | PostgreSQL + pgvector | база данных | архитектура | Записывает результаты анализа. |
 | Audio analyzer | Redis | очередь | архитектура | Читает очередь задач анализа. |
 | Audio analyzer | Общие модули sidecar | пакет | код | Логирование и общие помощники Python-сервисов. |
+| Пакетное сравнение версий | Backend API | HTTP (опционально) | код | Административная загрузка JSON-результатов без аудио. |
 | Vibe provider DCLAP | Общие модули sidecar | пакет | код | Окружение и логирование Python-сервисов. |
 
 ## Как обновлять

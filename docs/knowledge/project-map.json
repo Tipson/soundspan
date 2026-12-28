@@ -44,6 +44,13 @@
             "responsibility": "Анализ аудио и расчёт признаков для рекомендаций."
         },
         {
+            "id": "censor-detector",
+            "name": "Пакетное сравнение версий",
+            "kind": "application",
+            "path": "scripts/censor-detector",
+            "responsibility": "Сопоставляет локальные версии треков, анализирует различия на CPU и готовит результаты для админки."
+        },
+        {
             "id": "vibe-provider-dclap",
             "name": "Vibe provider DCLAP",
             "kind": "service",
@@ -234,6 +241,13 @@
             "kind": "queue",
             "source": "architecture",
             "note": "Читает очередь задач анализа."
+        },
+        {
+            "from": "censor-detector",
+            "to": "api",
+            "kind": "optional-http",
+            "source": "code",
+            "note": "Административная загрузка JSON-результатов без аудио."
         },
         {
             "from": "web",

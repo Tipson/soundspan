@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { PlaybackClientMetricInput } from "../api";
-import type { ApiClientConstructor } from "./core";
+import { toSearchParams, type ApiClientConstructor } from "./core";
 import {
     trackAudioStreamUrl,
     type TrackAudioTarget,
@@ -19,14 +19,50 @@ export interface TrackAudioCandidateQuery {
     duration: number;
 }
 
-/** Administrative review of one exact standard or published recording. */
+/** Server-side filters applied before review queue pagination. */
+export interface AudioReviewFilters {
+    q?: string;
+    minPlays?: number;
+    minPriority?: number;
+    unreplaced?: boolean;
+}
+
+/** One reported difference and its positions in both analyzed recordings. */
+export interface AudioReviewEvent {
+    startMs: number;
+    endMs: number;
+    referenceStartMs: number;
+    referenceEndMs: number;
+    kind: "tone" | "silence" | "other";
+}
+
+/** Offline comparison evidence, not a Play attribution or a manual review outcome. */
+export interface AudioReviewAnalysis {
+    id: string;
+    createdAt: string;
+    referenceTrackId: string;
+    source: TrackAudioTarget["source"];
+    sourceVersion: string;
+    analyzerVersion: string;
+    match: "same_recording" | "uncertain" | "different_recording";
+    priority: number | null;
+    probability: null;
+    events: AudioReviewEvent[];
+}
+
+/** An exact reported revision or track with offline analysis evidence only. */
 export interface AudioReview
     extends TrackAudioTarget, TrackAudioCandidateQuery {
     id: string;
     version: string;
-    status: "PENDING" | "CENSORED" | "DISMISSED";
+    status: "PENDING" | "CENSORED" | "DISMISSED" | null;
     reports: number;
+    /** Plays attributed to the reported revision. */
     plays: number;
+    /** Recorded plays across the exact track, independent of revision. */
+    playCount: number;
+    replaced: boolean;
+    analysis: AudioReviewAnalysis | null;
 }
 
 const trackAudioCandidateSource = z.enum(["youtube", "vk", "yandex"]);
@@ -104,13 +140,18 @@ export function WithMedia<TBase extends ApiClientConstructor>(Base: TBase) {
                 body: JSON.stringify({ playId, ...hints }),
             });
         }
-        /** Read the admin queue and aggregate count for confirmed versions. */
-        getAudioReviews(page: number, signal: AbortSignal) {
+        /** Read the filtered admin queue and aggregate count for confirmed versions. */
+        getAudioReviews(
+            page: number,
+            signal: AbortSignal,
+            filters: AudioReviewFilters = {},
+        ) {
+            const params = toSearchParams({ page, ...filters });
             return this.request<{
                 items: AudioReview[];
                 confirmedPlays: number;
                 hasNext: boolean;
-            }>(`/track-audio/reviews?page=${page}`, {
+            }>(`/track-audio/reviews?${params}`, {
                 signal,
                 cache: "no-store",
             });

@@ -614,6 +614,32 @@ model TrackAudioReport {
   @@index([userId])
 }
 
+enum TrackAudioAnalysisMatch {
+  same_recording
+  uncertain
+  different_recording
+}
+
+/// Immutable offline comparison of two identified byte snapshots, not a Play or review decision.
+model TrackAudioAnalysis {
+  id               String                  @id @default(cuid())
+  source           String
+  trackId          String
+  referenceTrackId String
+  sourceVersion    String
+  analyzerVersion   String
+  currentSha256    String
+  referenceSha256  String
+  match            TrackAudioAnalysisMatch
+  priority         Int?
+  probability      Float?
+  events           Json
+  createdAt        DateTime                @default(now())
+
+  @@unique([source, trackId, referenceTrackId, sourceVersion, analyzerVersion, currentSha256, referenceSha256], name: "input", map: "TrackAudioAnalysis_input_key")
+  @@index([source, trackId, createdAt(sort: Desc), id(sort: Desc)], map: "TrackAudioAnalysis_target_latest_idx")
+}
+
 model TrackFingerprint {
   trackId          String    @id
   fingerprint      String    @db.Text

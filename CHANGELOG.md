@@ -3,6 +3,7 @@
 ## Audio review
 
 - Report censored or shortened web streams from the track menu. Administrators review versions, see confirmed play counts and open the Sefon/manual upload editor without automatic publication.
+- Compare already available audio editions in offline batches and import review evidence with paired timecodes. Search the admin queue and filter by play count, review priority and whether a replacement is published, without presenting the priority as a probability.
 
 ## External-service recovery and proxy trust
 
