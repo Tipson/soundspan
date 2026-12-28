@@ -24,6 +24,7 @@ jobs:
       CI: "true"
       npm_config_audit: "false"
       npm_config_fund: "false"
+      npm_config_cache: /tmp/soundspan-npm-cache
       # Deliberately fake fixtures; no environment files or live endpoints.
       DATABASE_URL: postgresql://fixture:fixture@127.0.0.1:1/soundspan_ci
       REDIS_URL: redis://127.0.0.1:1
@@ -44,6 +45,13 @@ jobs:
           sha=$(git rev-parse --verify HEAD)
           [[ "$sha" =~ ^[0-9a-f]{40}$ && "$sha" == "$GITHUB_SHA" ]]
           printf 'Verified checkout SHA: %s\n' "$sha"
+      - name: Restore npm download cache
+        uses: https://code.forgejo.org/actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0, Node 20 action runtime
+        with:
+          path: /tmp/soundspan-npm-cache
+          key: soundspan-npm-${{ hashFiles('packages/media-metadata-contract/package-lock.json', 'backend/package-lock.json', 'frontend/package-lock.json') }}
+          restore-keys: |
+            soundspan-npm-
       - name: Check Node 24 and install lockfile dependencies
         id: setup
         shell: bash
@@ -100,7 +108,7 @@ jobs:
                 fi
               fi
               local retry
-              for retry in 1 2; do
+              for retry in 1 2 3; do
                 if [[ "$phase" != contract-ci && "$phase" != backend-ci && "$phase" != frontend-ci ]]; then
                   break
                 fi
@@ -221,16 +229,16 @@ jobs:
           export npm_config_logs_max=0 npm_config_color=false
 
           # Keep this order in sync with the root package.json setup:ci script.
-          run_phase contract-ci "$npm_stderr" npm --prefix packages/media-metadata-contract ci --prefer-offline
-          run_contract_build "$npm_stderr" npm --prefix packages/media-metadata-contract run build
-          # Bounded fetch budget for backend and frontend: lower fan-out, more retries per
-          # request, longer per-request timeout, and a 420s wall-clock cap per attempt (max 2).
+          # Bounded fetch budget for all dependency installs: lower fan-out, more retries
+          # per request, longer per-request timeout, and a 420s wall-clock cap per attempt.
           fetch_budget=(timeout 420 env
             npm_config_maxsockets=2
             npm_config_fetch_retries=5
             npm_config_fetch_retry_mintimeout=5000
             npm_config_fetch_retry_maxtimeout=30000
             npm_config_fetch_timeout=180000)
+          run_phase contract-ci "$npm_stderr" "${fetch_budget[@]}" npm --prefix packages/media-metadata-contract ci --prefer-offline
+          run_contract_build "$npm_stderr" npm --prefix packages/media-metadata-contract run build
           run_phase backend-ci "$npm_stderr" "${fetch_budget[@]}" npm --prefix backend ci --prefer-offline
           # Match frontend/Dockerfile's peer resolution for the existing lockfile.
           run_phase frontend-ci "$npm_stderr" "${fetch_budget[@]}" npm --prefix frontend ci --prefer-offline --legacy-peer-deps
