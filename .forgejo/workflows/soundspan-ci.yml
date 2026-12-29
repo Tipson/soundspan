@@ -238,6 +238,8 @@ jobs:
             npm_config_fetch_retry_maxtimeout=30000
             npm_config_fetch_timeout=180000)
           run_phase contract-ci "$npm_stderr" "${fetch_budget[@]}" npm --prefix packages/media-metadata-contract ci --prefer-offline
+          printf 'Setup: contract-native\n'
+          "${fetch_budget[@]}" node scripts/ci/contract-native.mjs packages/media-metadata-contract || fail_phase contract-native "$?"
           run_contract_build "$npm_stderr" npm --prefix packages/media-metadata-contract run build
           run_phase backend-ci "$npm_stderr" "${fetch_budget[@]}" npm --prefix backend ci --prefer-offline
           # Match frontend/Dockerfile's peer resolution for the existing lockfile.
@@ -247,7 +249,7 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         shell: bash
         run: |
-          node --test scripts/docs/__tests__/generate-project-status.test.mjs scripts/ci/__tests__/check-changelog.test.mjs
+          node --test scripts/docs/__tests__/generate-project-status.test.mjs scripts/ci/__tests__/check-changelog.test.mjs scripts/ci/__tests__/contract-native.test.mjs
           node scripts/docs/generate-project-status.mjs --check
       - name: Check changelog for integration branches
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && (forgejo.ref == 'refs/heads/dev' || forgejo.ref == 'refs/heads/main') }}
