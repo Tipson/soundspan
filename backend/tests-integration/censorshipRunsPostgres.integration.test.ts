@@ -265,7 +265,74 @@ describeWithPostgres(
                 await prisma.censorshipRun.findUnique({
                     where: { id: current.runId },
                 }),
-            ).toMatchObject({ pCensored: null, calibrationId: null });
+            ).toMatchObject({
+                pCensored: null,
+                calibrationId: null,
+                modelVersion: null,
+            });
+        });
+
+        it("preserves a completed item in an active scan when another scan forces the same input", async () => {
+            const pendingTrack = "censorship-pending";
+            await seedTrack(pendingTrack);
+            const { scanId } = await createCensorshipScan(actor, randomUUID(), {
+                scope: "ids",
+                trackIds: [track, pendingTrack],
+                mode: "if_changed",
+            });
+            const item = await prisma.censorshipScanItem.findFirstOrThrow({
+                where: { scanId, trackId: track },
+                select: { runId: true },
+            });
+            const delivery = (await findDispatchable(16, later(1))).find(
+                (job) => job.runId === item.runId,
+            );
+            if (!delivery) throw new Error("fixture run not dispatched");
+            const run = await claimCensorshipRun(delivery, later(1));
+            if (!run) throw new Error("fixture run not leased");
+            await expect(
+                finishCensorshipRun(
+                    {
+                        runId: run.id,
+                        generation: run.generation,
+                        inputRevision: run.inputRevision,
+                        leaseToken: run.leaseToken,
+                    },
+                    {
+                        ...completion,
+                        coverage: {
+                            audioDurationMs: 120_000,
+                            asrAnalyzedMs: 120_000,
+                            modelVersion: "small-int8:fixture",
+                        },
+                    },
+                    later(1),
+                ),
+            ).resolves.toBe("COMPLETED");
+            expect((await getCensorshipScan(scanId))?.counts.completed).toBe(1);
+
+            await createCensorshipScan(actor, randomUUID(), {
+                scope: "ids",
+                trackIds: [track],
+                mode: "force",
+            });
+            expect((await getCensorshipScan(scanId))?.counts.completed).toBe(1);
+            await expect(
+                prisma.censorshipScanItem.findUnique({
+                    where: { scanId_trackId: { scanId, trackId: track } },
+                    select: {
+                        run: { select: { id: true, modelVersion: true } },
+                    },
+                }),
+            ).resolves.toEqual({
+                run: { id: run.id, modelVersion: "small-int8:fixture" },
+            });
+            const target = await prisma.censorshipTarget.findUniqueOrThrow({
+                where: { trackId: track },
+            });
+            expect(target.latestRunId).toBeTruthy();
+            expect(target.latestRunId).not.toBe(run.id);
+            expect(target.resultRunId).toBe(run.id);
         });
 
         it("honors retry delay and supersedes changed database inputs", async () => {

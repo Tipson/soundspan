@@ -291,11 +291,12 @@ export async function enqueueRun(
                 lastErrorCode: "INPUT_CHANGED",
             },
         });
-        // Refresh ordinary consumers against the new input; never redirect an exact comparison.
+        // A FORCE rerun of unchanged input must not restart other scans' finished items.
         const prior = censorshipSourceSnapshotSchema.safeParse(
             latest.sourceSnapshot,
         );
         if (
+            latest.inputRevision !== revision &&
             snapshot.reference === null &&
             prior.success &&
             prior.data.reference === null

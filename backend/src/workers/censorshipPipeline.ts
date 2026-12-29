@@ -42,6 +42,11 @@ import { audioVersionIdSchema } from "../services/trackAudioVersions";
 
 const searchTake = 24;
 const embeddedLimit = 256 * 1024;
+const optionalAsrErrors = new Set([
+    "ASR_TIMEOUT",
+    "MODEL_ERROR",
+    "COMPUTE_ERROR",
+]);
 type PipelineStage = "QUICK" | "ASR" | "COMPARE" | "FINALIZE";
 type RawSource = {
     root: AnalyzerLocator["root"];
@@ -325,13 +330,20 @@ export async function computeCensorshipRun(
     } catch (error) {
         // After the configured retry series, keep measured DSP rather than
         // presenting an unavailable optional model as a negative signal.
+        if (run.attempts < 4 || signal.aborted) throw error;
         if (
-            run.attempts < 4 ||
-            !(error instanceof CensorshipAnalyzerError) ||
-            error.code !== "ANALYZER_UNAVAILABLE"
-        )
+            error instanceof CensorshipAnalyzerError &&
+            error.code === "ANALYZER_UNAVAILABLE"
+        ) {
+            reasonCodes.push("ASR_ANALYZER_UNAVAILABLE");
+        } else if (
+            error instanceof CensorshipStageError &&
+            optionalAsrErrors.has(error.code)
+        ) {
+            reasonCodes.push(error.code);
+        } else {
             throw error;
-        reasonCodes.push("ASR_ANALYZER_UNAVAILABLE");
+        }
     }
     await advance("COMPARE");
     const approved: CensorshipApprovedReference[] = snapshot.reference

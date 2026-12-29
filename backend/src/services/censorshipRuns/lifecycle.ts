@@ -484,6 +484,7 @@ export async function finishCensorshipRun(
             .safeParse(result.observedInputs);
         if (!observed.success)
             throw new CensorshipStoreError("UNSUPPORTED_INPUT");
+        const modelVersion = result.coverage?.modelVersion;
         // CAS before evidence prevents a duplicate worker from ever creating partial rows.
         const written = await tx.censorshipRun.updateMany({
             where,
@@ -498,6 +499,10 @@ export async function finishCensorshipRun(
                 priority: result.priority,
                 pCensored: null,
                 calibrationId: null,
+                ...(typeof modelVersion === "string" &&
+                /^[a-zA-Z0-9][a-zA-Z0-9_.:@-]{0,127}$/.test(modelVersion)
+                    ? { modelVersion }
+                    : {}),
                 reasonCodes: [...result.reasonCodes],
                 ...(result.coverage
                     ? { coverage: versioned(result.coverage) }

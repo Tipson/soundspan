@@ -210,12 +210,16 @@ const deferredAsr = {
 } satisfies AnalyzerResult;
 
 function analyzer(
-    asr: Extract<AnalyzerResult, { stage: "asr" }> | null,
+    asr:
+        | Extract<AnalyzerResult, { stage: "asr" }>
+        | { errorCode: string }
+        | null,
     compare: Extract<AnalyzerResult, { stage: "compare" }> = comparison,
 ) {
     const jobs: AnalyzerJobInput[] = [];
-    const accepted = new Map<string, AnalyzerResult | null>();
-    function resultFor(job: AnalyzerJobInput): AnalyzerResult | null {
+    type ResponseResult = AnalyzerResult | { errorCode: string } | null;
+    const accepted = new Map<string, ResponseResult>();
+    function resultFor(job: AnalyzerJobInput): ResponseResult {
         switch (job.stage) {
             case "prepare": {
                 const input = [subject, candidate].find(
@@ -266,6 +270,12 @@ function analyzer(
                     return new Response(null, { status: 204 });
                 if (init?.method === "GET") {
                     const result = accepted.get(jobId);
+                    if (result && "errorCode" in result)
+                        return Response.json({
+                            jobId,
+                            state: "error",
+                            errorCode: result.errorCode,
+                        });
                     return result
                         ? Response.json({ jobId, state: "done", result })
                         : new Response(null, { status: 404 });
@@ -346,6 +356,30 @@ test("records the measured ready ASR duration even without text references", asy
         asrAnalyzedMs: measuredAsrMs,
         expectedTokenCount: null,
     });
+});
+
+test.each(["ASR_TIMEOUT", "MODEL_ERROR", "COMPUTE_ERROR"])(
+    "retries an optional %s then preserves measured DSP after the final attempt",
+    async (errorCode) => {
+        const { client } = analyzer({ errorCode });
+        await expect(
+            compute({ ...claimedRun(), attempts: 1 }, client),
+        ).rejects.toMatchObject({ code: errorCode });
+        const result = await compute(claimedRun(), client);
+        expect(result.reasonCodes).toContain(errorCode);
+        expect(result.coverage).toMatchObject({
+            dspAnalyzedMs: durationMs,
+            asrAnalyzedMs: null,
+        });
+    },
+);
+
+test("does not downgrade stale input to optional ASR failure on the final attempt", async () => {
+    const { client, jobs } = analyzer({ errorCode: "STALE_INPUT" });
+    await expect(compute(claimedComparison(), client)).rejects.toMatchObject({
+        code: "STALE_INPUT",
+    });
+    expect(jobs.map(({ stage }) => stage)).toEqual(["prepare", "quick", "asr"]);
 });
 
 test.each([

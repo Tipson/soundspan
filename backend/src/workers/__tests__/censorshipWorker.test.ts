@@ -1,11 +1,15 @@
 import { config } from "../../config";
+import { CensorshipAnalyzerError } from "../../services/censorshipAnalyzerClient";
 import { CensorshipStageError } from "../../services/censorshipOperations";
 import {
     claimCensorshipRun,
     failCensorshipRun,
     findDispatchable,
+    finishCensorshipRun,
     planCensorshipAutoscanTick,
     planCensorshipScanPage,
+    renewCensorshipRun,
+    type CensorshipDelivery,
     type ClaimedCensorshipRun,
 } from "../../services/censorshipRuns";
 import { computeCensorshipRun } from "../censorshipPipeline";
@@ -29,6 +33,8 @@ jest.mock("../../config", () => ({
 jest.mock("../../services/censorshipRuns", () => ({
     claimCensorshipRun: jest.fn(),
     failCensorshipRun: jest.fn().mockResolvedValue("FAILED"),
+    finishCensorshipRun: jest.fn().mockResolvedValue("COMPLETED"),
+    renewCensorshipRun: jest.fn(),
     planCensorshipAutoscanTick: jest.fn().mockResolvedValue(undefined),
     planCensorshipScanPage: jest.fn().mockResolvedValue(undefined),
     findDispatchable: jest.fn().mockResolvedValue([]),
@@ -40,16 +46,69 @@ jest.mock("../queueEvents", () => ({
 jest.mock("../queues", () => ({
     censorshipQueue: {
         client: { status: "ready" },
+        add: jest.fn().mockResolvedValue(undefined),
         process: jest.fn().mockResolvedValue(undefined),
         close: jest.fn().mockResolvedValue(undefined),
         removeAllListeners: jest.fn(),
     },
 }));
 
+const delivery: CensorshipDelivery = {
+    runId: "run",
+    generation: 1,
+    stage: "PREPARE",
+    deliverySeq: 1,
+};
+const lease = {
+    runId: delivery.runId,
+    generation: 1,
+    inputRevision: "rev",
+    leaseToken: "lease",
+};
+const result = {
+    audioRevision: `sha256:${"a".repeat(64)}`,
+    priority: 0,
+    machineDecision: "INSUFFICIENT" as const,
+    reasonCodes: [],
+};
+
+function deferredResult() {
+    let resolve!: (value: typeof result) => void;
+    const promise = new Promise<typeof result>((complete) => {
+        resolve = complete;
+    });
+    return { promise, resolve };
+}
+
+function mockClaim() {
+    const claimed = {
+        id: lease.runId,
+        generation: lease.generation,
+        inputRevision: lease.inputRevision,
+        leaseToken: lease.leaseToken,
+    } satisfies Pick<
+        ClaimedCensorshipRun,
+        "id" | "generation" | "inputRevision" | "leaseToken"
+    >;
+    jest.mocked(claimCensorshipRun).mockResolvedValueOnce(
+        claimed as unknown as ClaimedCensorshipRun,
+    );
+}
+
+function startProcessor() {
+    startCensorshipWorker();
+    const [[, , processor]] = (censorshipQueue!.process as jest.Mock).mock
+        .calls as [
+        [string, number, (job: { data: unknown }) => Promise<string>],
+    ];
+    return (data: unknown = delivery) => processor({ data });
+}
+
 afterEach(() => {
     config.censorship.enabled = true;
     config.censorship.autoscanEnabled = false;
     censorshipQueue!.client.status = "ready";
+    jest.useRealTimers();
     jest.clearAllMocks();
 });
 
@@ -107,41 +166,13 @@ it.each([
 ])(
     "classifies a real analyzer terminal code %s for SQL",
     async (code, sqlCode, retryable) => {
-        const lease = {
-            runId: "run",
-            generation: 1,
-            inputRevision: "rev",
-            leaseToken: "lease",
-        };
-        const claimed = {
-            id: lease.runId,
-            generation: lease.generation,
-            inputRevision: lease.inputRevision,
-            leaseToken: lease.leaseToken,
-        } satisfies Pick<
-            ClaimedCensorshipRun,
-            "id" | "generation" | "inputRevision" | "leaseToken"
-        >;
-        jest.mocked(claimCensorshipRun).mockResolvedValueOnce(
-            claimed as unknown as ClaimedCensorshipRun,
-        );
+        mockClaim();
         jest.mocked(computeCensorshipRun).mockRejectedValueOnce(
             new CensorshipStageError(code),
         );
-        startCensorshipWorker();
-        const [[, , processor]] = (censorshipQueue!.process as jest.Mock).mock
-            .calls as [
-            [string, number, (job: { data: unknown }) => Promise<string>],
-        ];
+        const process = startProcessor();
         try {
-            await processor({
-                data: {
-                    runId: "run",
-                    generation: 1,
-                    stage: "PREPARE",
-                    deliverySeq: 1,
-                },
-            });
+            await process();
             expect(failCensorshipRun).toHaveBeenCalledWith(lease, {
                 code: sqlCode,
                 retryable,
@@ -151,3 +182,104 @@ it.each([
         }
     },
 );
+
+it("rejects malformed or superseded deliveries without starting compute", async () => {
+    jest.mocked(claimCensorshipRun).mockResolvedValueOnce(null);
+    const process = startProcessor();
+    try {
+        await expect(
+            process({ ...delivery, relativePath: "private.wav" }),
+        ).resolves.toBe("REJECTED");
+        expect(claimCensorshipRun).not.toHaveBeenCalled();
+        await expect(process()).resolves.toBe("LOST_LEASE");
+        expect(claimCensorshipRun).toHaveBeenCalledWith(delivery);
+        expect(computeCensorshipRun).not.toHaveBeenCalled();
+        expect(failCensorshipRun).not.toHaveBeenCalled();
+    } finally {
+        await stopCensorshipWorker();
+    }
+});
+
+it("publishes the minimal durable receipt and finishes only with the acquired lease", async () => {
+    jest.mocked(findDispatchable).mockResolvedValueOnce([delivery]);
+    mockClaim();
+    jest.mocked(computeCensorshipRun).mockResolvedValueOnce(result);
+    const process = startProcessor();
+    try {
+        await expect(process()).resolves.toBe("COMPLETED");
+        expect(censorshipQueue!.add).toHaveBeenCalledWith("analyze", delivery, {
+            jobId: "censor-run-1",
+        });
+        expect(finishCensorshipRun).toHaveBeenCalledWith(lease, result);
+    } finally {
+        await stopCensorshipWorker();
+    }
+});
+
+it.each(["lost", "db-error"])(
+    "fences late output when a heartbeat reports %s",
+    async (reason) => {
+        jest.useFakeTimers();
+        mockClaim();
+        const blocked = deferredResult();
+        jest.mocked(computeCensorshipRun).mockReturnValueOnce(blocked.promise);
+        const renew = jest.mocked(renewCensorshipRun);
+        if (reason === "lost") renew.mockResolvedValueOnce(false);
+        else renew.mockRejectedValueOnce(new Error("unavailable"));
+        const process = startProcessor();
+        try {
+            const running = process();
+            await jest.advanceTimersByTimeAsync(29_999);
+            expect(renew).not.toHaveBeenCalled();
+            await jest.advanceTimersByTimeAsync(1);
+            expect(renew).toHaveBeenCalledWith(lease);
+            expect(
+                jest.mocked(computeCensorshipRun).mock.calls[0][3].aborted,
+            ).toBe(true);
+            blocked.resolve(result);
+            await expect(running).resolves.toBe("LOST_LEASE");
+            expect(failCensorshipRun).not.toHaveBeenCalled();
+            expect(finishCensorshipRun).not.toHaveBeenCalled();
+        } finally {
+            blocked.resolve(result);
+            await stopCensorshipWorker();
+        }
+    },
+);
+
+it("defers a stopped worker's attempt rather than persisting late compute output", async () => {
+    mockClaim();
+    const blocked = deferredResult();
+    jest.mocked(computeCensorshipRun).mockReturnValueOnce(blocked.promise);
+    const process = startProcessor();
+    const running = process();
+    await new Promise<void>((done) => setImmediate(done));
+    const stopped = stopCensorshipWorker();
+    blocked.resolve(result);
+    await running;
+    await stopped;
+    expect(failCensorshipRun).toHaveBeenCalledWith(lease, {
+        code: "WORKER_STOPPED",
+        retryable: true,
+    });
+    expect(finishCensorshipRun).not.toHaveBeenCalled();
+    await expect(process()).resolves.toBe("REJECTED");
+});
+
+it("persists Retry-After from the transport as seconds on the SQL failure contract", async () => {
+    mockClaim();
+    jest.mocked(computeCensorshipRun).mockRejectedValueOnce(
+        new CensorshipAnalyzerError("ANALYZER_UNAVAILABLE", 2500),
+    );
+    const process = startProcessor();
+    try {
+        await process();
+        expect(failCensorshipRun).toHaveBeenCalledWith(lease, {
+            code: "ANALYZER_UNAVAILABLE",
+            retryable: true,
+            retryAfterSeconds: 3,
+        });
+    } finally {
+        await stopCensorshipWorker();
+    }
+});

@@ -259,3 +259,184 @@ it("keeps independent stage coverage distinct from zero or absent event evidence
         }).coverage,
     ).toMatchObject({ reliableAnchorCount: 7 });
 });
+
+it("keeps text without a suitable reference insufficient despite full measured ASR and DSP", () => {
+    const result = foldCensorshipRunResult({
+        ...base,
+        quick: { ...runQuick, events: [] },
+        asrAnalyzedMs: durationMs,
+        text: null,
+        reasonCodes: ["LYRICS_UNAVAILABLE", "LYRICS_UNAVAILABLE"],
+    });
+    expect(result).toMatchObject({
+        priority: 0,
+        machineDecision: "INSUFFICIENT",
+        reasonCodes: ["INCOMPLETE_COVERAGE", "LYRICS_UNAVAILABLE"],
+        coverage: {
+            dspAnalyzedMs: durationMs,
+            asrAnalyzedMs: durationMs,
+            expectedTokenCount: null,
+            matchedExpectedTokens: null,
+            checkedWindows: null,
+            candidateWindows: 0,
+            missingSources: ["T", "R", "M", "C"],
+        },
+    });
+    expect(result.events?.map(({ isControl }) => isControl)).toEqual([
+        true, true, true,
+    ]);
+});
+
+it("clips all three controls to a short recording without giving them any evidence weight", () => {
+    const result = foldCensorshipRunResult({ ...base, durationMs: 300 });
+    expect(result).toMatchObject({
+        priority: 0,
+        machineDecision: "INSUFFICIENT",
+        coverage: { candidateWindows: null, checkedWindows: null },
+    });
+    const controls = result.events ?? [];
+    expect(controls.map(({ evidence }) => evidence.positionPercent).sort()).toEqual([
+        25, 50, 75,
+    ]);
+    expect(controls).toMatchObject(
+        Array.from({ length: 3 }, () => ({
+            isControl: true,
+            startMs: 0,
+            endMs: 300,
+            eventScore: 0,
+        })),
+    );
+    const normalControls = foldCensorshipRunResult(base).events ?? [];
+    expect(new Set(controls.map(({ stableKey }) => stableKey))).toEqual(
+        new Set(normalControls.map(({ stableKey }) => stableKey)),
+    );
+});
+
+it("credits a second known context but not an unclassified repeat attached to the strongest cluster", () => {
+    const input = {
+        ...base,
+        quick: {
+            ...runQuick,
+            events: [tone, { ...tone, startMs: 9000, endMs: 9200 }],
+        },
+        text: {
+            events: [
+                { ...textEvent, independenceKey: "fixture-one" },
+                {
+                    ...textEvent,
+                    independenceKey: "fixture-two",
+                    startMs: 6000,
+                    endMs: 6200,
+                    T: { ...textEvent.T, value: 0.5 as const },
+                },
+            ],
+        },
+    };
+    const result = foldCensorshipRunResult(input);
+    expect(result).toMatchObject({ priority: 63, machineDecision: "SUSPECTED" });
+    const events = result.events?.filter(({ isControl }) => !isControl) ?? [];
+    expect(events).toMatchObject([
+        { startMs: 2050, endMs: 2200, eventScore: 60 },
+        { startMs: 6000, endMs: 6200, eventScore: 18 },
+        { startMs: 9000, endMs: 9200, eventScore: 25 },
+    ]);
+    expect(events[2].clusterKey).toBe(events[0].clusterKey);
+    expect(events[1].clusterKey).not.toBe(events[0].clusterKey);
+
+    const touching = foldCensorshipRunResult({
+        ...base,
+        quick: runQuick,
+        text: { events: [{ ...textEvent, startMs: 2200, independenceKey: "fixture-one" }] },
+    });
+    expect(touching).toMatchObject({ priority: 35, machineDecision: "INSUFFICIENT" });
+    expect(touching.events?.filter(({ isControl }) => !isControl)).toMatchObject([
+        { startMs: 2000, endMs: 2200, evidence: { T: null, A: 1 } },
+        { startMs: 2200, endMs: 2250, evidence: { T: 1, A: null } },
+    ]);
+});
+
+it("persists only the strongest local agreement when one paired window spans disjoint signals", () => {
+    const pairedEvent = {
+        ...comparison.events[0],
+        startMs: 1800,
+        endMs: 3000,
+        referenceStartMs: 2050,
+        referenceEndMs: 3250,
+    };
+    const result = foldCensorshipRunResult({
+        ...base,
+        references: [reference, reference],
+        quick: runQuick,
+        compare: { ...compare, comparisons: [{ ...comparison, events: [pairedEvent] }] },
+        text: { events: [{ ...textEvent, startMs: 2400, endMs: 2600 }] },
+    });
+    expect(result).toMatchObject({ priority: 46, machineDecision: "INSUFFICIENT" });
+    expect(result.events?.filter(({ isControl }) => !isControl)).toMatchObject([
+        {
+            kind: "VERSION_DIFFERENCE",
+            startMs: 1800,
+            endMs: 3000,
+            referenceIndex: 1,
+            referenceStartMs: 2050,
+            referenceEndMs: 3250,
+            eventScore: 46,
+            evidence: { T: 1, A: null, R: 0.25, comparisonAnchors: 5 },
+        },
+    ]);
+});
+
+it("invalidates evidence and coverage from stale-duration analyzer results", () => {
+    const result = foldCensorshipRunResult({
+        ...base,
+        quick: { ...runQuick, durationMs: durationMs + 1 },
+        compare: { ...compare, durationMs: durationMs - 1 },
+        references: [reference, reference],
+        verifiedFullVersions: [true, true],
+        text: {
+            events: [
+                { ...textEvent, endMs: durationMs + 1 },
+                { ...textEvent, timeUncertaintyMs: -1 },
+            ],
+        },
+    });
+    expect(result).toMatchObject({
+        priority: 0,
+        machineDecision: "INSUFFICIENT",
+        reasonCodes: ["INCOMPLETE_COVERAGE", "ANALYZER_DURATION_MISMATCH"],
+        coverage: { dspAnalyzedMs: null, pairedAlignedMs: null, checkedWindows: 0 },
+        references: [reference, reference],
+    });
+    expect(result.events?.filter(({ isControl }) => !isControl)).toEqual([]);
+});
+
+it("does not bind audio differences to a non-audio reference or to windows without bracketing anchors", () => {
+    const textReference = { kind: "LYRICS_PROVIDED" as const, locator: { id: "fixture" } };
+    const verified = { ...reference, quality: "reviewer_verified" };
+    const pair = comparison.events[0];
+    const result = foldCensorshipRunResult({
+        ...base,
+        references: [textReference, verified],
+        compare: {
+            ...compare,
+            comparisons: [
+                { ...comparison, referenceIndex: 0 },
+                {
+                    ...comparison,
+                    events: [
+                        { ...pair, startMs: 0, endMs: 100, referenceStartMs: 250, referenceEndMs: 350 },
+                        { ...pair, startMs: 18600, endMs: 18800, referenceStartMs: 18850, referenceEndMs: 19050 },
+                        { ...pair, referenceEndMs: durationMs + 1 },
+                    ],
+                },
+            ],
+        },
+    });
+    expect(result).toMatchObject({
+        priority: 0,
+        machineDecision: "INSUFFICIENT",
+        reasonCodes: ["INCOMPLETE_COVERAGE", "UNBOUND_COMPARISON", "UNCONFIRMED_COMPARISON_WINDOW"],
+        coverage: { pairedAlignedMs: comparison.alignedMs, checkedWindows: 0, candidateWindows: 0 },
+        references: [textReference, verified],
+    });
+    expect(result.events?.filter(({ isControl }) => !isControl)).toEqual([]);
+});

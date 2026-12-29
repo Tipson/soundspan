@@ -38,6 +38,14 @@ const http = (status: number, headers: Record<string, string> = {}) => ({
     response: { status, headers },
 });
 const external = { approvedSourceIds: [1, 2, 3, 5] };
+const isCandidateCache = (key: string) => key.startsWith("lyrics:censorship:");
+const cachedCandidate = (id: number, fetchedAt: number) => ({
+    id: `lrclib:${id}`,
+    kind: "lrclib",
+    quality: "strict",
+    plainLyrics: `образец флюмар ${id}`,
+    fetchedAt,
+});
 
 beforeEach(() => {
     jest.resetAllMocks();
@@ -244,5 +252,94 @@ describe("detector-only LRCLIB adapter", () => {
             reason: "LRCLIB_UNAVAILABLE",
         });
         expect(mockCacheSet).not.toHaveBeenCalled();
+    });
+
+    it("revalidates cached candidates against authorization, source kind and age before reuse", async () => {
+        const now = Date.now();
+        const entries = [
+            cachedCandidate(1, now - 60_000),
+            cachedCandidate(2, now - 8 * 86400_000),
+            cachedCandidate(4, now),
+            { ...cachedCandidate(3, now), kind: "provided" },
+        ];
+        mockCacheGet.mockImplementation(async (key: string) =>
+            isCandidateCache(key)
+                ? JSON.stringify({ status: "found", candidates: entries })
+                : null,
+        );
+        const result = await getCensorshipLyricsCandidates(context, { external });
+        expect(result).toMatchObject({
+            status: "found",
+            externalStatus: "found",
+            candidates: [
+                { id: "lrclib:1", quality: "strict", fetchedAt: now - 60_000 },
+            ],
+        });
+        expect(get).not.toHaveBeenCalled();
+        expect(mockCacheSet).not.toHaveBeenCalled();
+    });
+
+    it("refreshes a stale positive cache and reuses only the confirmed negative lookup", async () => {
+        let cached = JSON.stringify({
+            status: "found",
+            candidates: [cachedCandidate(1, Date.now() - 8 * 86400_000)],
+        });
+        mockCacheGet.mockImplementation(async (key: string) =>
+            isCandidateCache(key) ? cached : null,
+        );
+        mockCacheSet.mockImplementation(async (key: string, _ttl: number, entry: string) => {
+            if (isCandidateCache(key)) cached = entry;
+            return "OK";
+        });
+        get.mockResolvedValue({ data: [provider(1, { duration: 113 })] });
+        for (let attempt = 0; attempt < 2; attempt++) {
+            expect(await getCensorshipLyricsCandidates(context, { external })).toEqual({
+                status: "no_match",
+                externalStatus: "no_match",
+                candidates: [],
+            });
+        }
+        expect(get).toHaveBeenCalledTimes(1);
+        expect(mockCacheSet).toHaveBeenCalledWith(
+            expect.stringMatching(/^lyrics:censorship:/),
+            86400,
+            JSON.stringify({ status: "no_match", candidates: [] }),
+        );
+    });
+
+    it("keeps authorized local text usable through a hard external error without caching a miss", async () => {
+        get.mockRejectedValueOnce(http(403));
+        const result = await getCensorshipLyricsCandidates(context, {
+            external,
+            mode: "compare_editions",
+            authorizedReferences: [
+                { id: "empty", kind: "embedded", syncedLyrics: "[00:04.00]" },
+                { id: "local-tag", kind: "embedded", plainLyrics: "флюмар кварц" },
+            ],
+        });
+        expect(result).toMatchObject({
+            status: "found",
+            externalStatus: "unavailable",
+            reason: "LRCLIB_UNAVAILABLE",
+            candidates: [{ id: "local-tag", quality: "strict" }],
+        });
+        expect(get).toHaveBeenCalledTimes(1);
+        expect(mockCacheSet).not.toHaveBeenCalled();
+    });
+
+    it("continues with live mock results when the detector cache cannot be read or written", async () => {
+        mockCacheGet.mockImplementation(async (key: string) => {
+            if (isCandidateCache(key)) throw new Error("fixture cache read failure");
+            return null;
+        });
+        mockCacheSet.mockRejectedValue(new Error("fixture cache write failure"));
+        get.mockResolvedValue({ data: [provider(1)] });
+        expect(await getCensorshipLyricsCandidates(context, { external })).toMatchObject({
+            status: "found",
+            externalStatus: "found",
+            candidates: [{ id: "lrclib:1" }],
+        });
+        expect(get).toHaveBeenCalledTimes(1);
+        expect(mockCacheSet).toHaveBeenCalledTimes(1);
     });
 });

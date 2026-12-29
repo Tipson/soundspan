@@ -22,6 +22,31 @@ const job: AnalyzerJobInput = {
 const json = (body: unknown, status = 200, headers?: Record<string, string>) =>
     new Response(JSON.stringify(body), { status, headers });
 
+function mockedClient(...responses: Response[]) {
+    const fetcher = jest.fn<
+        ReturnType<typeof fetch>,
+        Parameters<typeof fetch>
+    >();
+    for (const response of responses) fetcher.mockResolvedValueOnce(response);
+    return {
+        client: new CensorshipAnalyzerClient(
+            "http://analyzer:8000",
+            "local-test",
+            fetcher,
+        ),
+        fetcher,
+    };
+}
+
+const signalEvent = {
+    startMs: 1000,
+    endMs: 1100,
+    uncertaintyMs: 50,
+    strength: 1,
+    reasonCode: "TEST_SIGNAL",
+    measurements: { score: 0.9 },
+} as const;
+
 it("contacts only the configured origin without following redirects", async () => {
     const fetcher = jest
         .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
@@ -165,7 +190,13 @@ it("derives stable job IDs for stateless preview lookups", () => {
     );
 });
 
-it("keeps explicit comparison anchors and both measured durations from the wire", async () => {
+it("keeps explicit comparison anchors and rejects inverted reference event bounds", async () => {
+    const pairedEvent = {
+        ...signalEvent,
+        kind: "VERSION_DIFFERENCE",
+        referenceStartMs: 1200,
+        referenceEndMs: 1300,
+    };
     const comparison = {
         referenceIndex: 0,
         referenceDurationMs: 7600,
@@ -176,7 +207,7 @@ it("keeps explicit comparison anchors and both measured durations from the wire"
         drift: 0.001,
         medianErrorMs: 8,
         mapping: [{ startMs: 0, endMs: 7510, drift: 0.001, offsetMs: 12 }],
-        events: [],
+        events: [pairedEvent],
     };
     const result = {
         schemaVersion: 1,
@@ -184,13 +215,188 @@ it("keeps explicit comparison anchors and both measured durations from the wire"
         durationMs: 7612,
         comparisons: [comparison],
     };
-    const fetcher = jest
-        .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-        .mockResolvedValue(json({ jobId: "job-1", state: "done", result }));
+    const invalid = {
+        ...result,
+        comparisons: [
+            {
+                ...comparison,
+                events: [{ ...pairedEvent, referenceEndMs: 1199 }],
+            },
+        ],
+    };
+    const { client } = mockedClient(
+        json({ jobId: "job-1", state: "done", result }),
+        json({ jobId: "job-1", state: "done", result: invalid }),
+    );
+    await expect(client.state("job-1")).resolves.toMatchObject({ result });
+    await expect(client.state("job-1")).rejects.toMatchObject({
+        code: "ANALYZER_PROTOCOL",
+    });
+});
+
+it("validates quick event bounds and requires a result for a completed job", async () => {
+    const event = { ...signalEvent, kind: "BLEEP" };
+    const result = {
+        schemaVersion: 1,
+        stage: "quick",
+        durationMs: 2000,
+        events: [event],
+    };
+    const { client } = mockedClient(
+        json({ jobId: "job-1", state: "done", result }),
+        json({
+            jobId: "job-1",
+            state: "done",
+            result: { ...result, events: [{ ...event, endMs: event.startMs }] },
+        }),
+        json({ jobId: "job-1", state: "done" }),
+    );
+    await expect(client.state("job-1")).resolves.toMatchObject({ result });
+    await expect(client.state("job-1")).rejects.toMatchObject({
+        code: "ANALYZER_PROTOCOL",
+    });
+    await expect(client.state("job-1")).rejects.toMatchObject({
+        code: "ANALYZER_PROTOCOL",
+    });
+});
+
+it("reads evicted status as missing and sends only bounded DELETE for cancellation", async () => {
+    const missingStatus = new Response("synthetic status", { status: 404 });
+    const canceled = new Response("synthetic ack", { status: 202 });
+    const missingCancel = new Response("synthetic missing", { status: 404 });
+    const { client, fetcher } = mockedClient(
+        missingStatus,
+        canceled,
+        missingCancel,
+    );
+    await expect(client.state("job-1")).resolves.toBeNull();
+    await expect(client.cancel("job-1")).resolves.toBeUndefined();
+    await expect(client.cancel("job-1")).resolves.toBeUndefined();
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    for (const [index, method] of ["GET", "DELETE", "DELETE"].entries()) {
+        expect(fetcher).toHaveBeenNthCalledWith(
+            index + 1,
+            "http://analyzer:8000/v1/jobs/job-1",
+            {
+                method,
+                redirect: "error",
+                cache: "no-store",
+                headers: { "x-internal-secret": "local-test" },
+                signal: expect.any(AbortSignal),
+            },
+        );
+    }
+    expect(
+        [missingStatus, canceled, missingCancel].every(
+            (response) => response.bodyUsed,
+        ),
+    ).toBe(true);
+});
+
+it("forwards caller abort to the scoped fetch without leaking the underlying reason", async () => {
+    const controller = new AbortController();
+    const abortReason = new Error("synthetic internal details");
+    const fetcher = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>(
+        async (_url, init) => {
+            controller.abort(abortReason);
+            init?.signal?.throwIfAborted();
+            return json({ jobId: "job-1", state: "running" });
+        },
+    );
     const client = new CensorshipAnalyzerClient(
         "http://analyzer:8000",
         "local-test",
         fetcher,
     );
-    await expect(client.state("job-1")).resolves.toMatchObject({ result });
+    await expect(
+        client.state("job-1", controller.signal),
+    ).rejects.toMatchObject({
+        code: "ANALYZER_UNAVAILABLE",
+        message: "ANALYZER_UNAVAILABLE",
+    });
+    const requestSignal = fetcher.mock.calls[0][1]?.signal;
+    expect(requestSignal).not.toBe(controller.signal);
+    expect(requestSignal?.reason).toBe(abortReason);
+});
+
+it.each([
+    [409, "ANALYZER_STALE"],
+    [401, "ANALYZER_PROTOCOL"],
+    [503, "ANALYZER_UNAVAILABLE"],
+])("sanitizes and discards error response %d", async (status, code) => {
+    const errorResponse = json({ message: "synthetic private detail" }, status);
+    const { client } = mockedClient(errorResponse);
+    await expect(client.submit(job)).rejects.toMatchObject({
+        code,
+        message: code,
+        retryAfterMs: 0,
+    });
+    expect(errorResponse.bodyUsed).toBe(true);
+});
+
+it("accepts HTTP-date retry hints, clamps long delays, and ignores invalid or expired hints", async () => {
+    const now = Date.parse("2030-01-01T00:00:00Z");
+    const clock = jest.spyOn(Date, "now").mockReturnValue(now);
+    try {
+        const { client } = mockedClient(
+            ...[
+                new Date(now + 3_000).toUTCString(),
+                "999999999",
+                "invalid date",
+                new Date(now - 3_000).toUTCString(),
+            ].map((hint) => json(null, 503, { "retry-after": hint })),
+        );
+        for (const retryAfterMs of [3_000, 604_800_000, 0, 0]) {
+            await expect(client.submit(job)).rejects.toMatchObject({
+                code: "ANALYZER_UNAVAILABLE",
+                retryAfterMs,
+            });
+        }
+    } finally {
+        clock.mockRestore();
+    }
+});
+
+it("rejects an oversized advertised JSON body before decoding it and releases the reader", async () => {
+    const oversized = json({ jobId: "job-1" }, 202, {
+        "content-length": String(4 * 1024 * 1024 + 1),
+    });
+    const { client } = mockedClient(oversized);
+    await expect(client.submit(job)).rejects.toMatchObject({
+        code: "ANALYZER_PROTOCOL",
+    });
+    expect(oversized.bodyUsed).toBe(true);
+    expect(oversized.body?.locked).toBe(false);
+});
+
+it("refuses non-audio and empty clips, and sanitizes an interrupted audio body", async () => {
+    const wrongType = json({ unexpected: "body" }, 200, {
+        "content-type": "application/json",
+    });
+    const audio = { headers: { "content-type": "audio/mpeg" } };
+    const interrupted = new Response(
+        new ReadableStream({
+            start(stream) {
+                stream.error(new Error("synthetic body read error"));
+            },
+        }),
+        audio,
+    );
+    const { client } = mockedClient(
+        wrongType,
+        new Response(null, audio),
+        interrupted,
+    );
+    await expect(client.media("job-1")).rejects.toMatchObject({
+        code: "ANALYZER_PROTOCOL",
+    });
+    expect(wrongType.bodyUsed).toBe(true);
+    await expect(client.media("job-1")).rejects.toMatchObject({
+        code: "ANALYZER_PROTOCOL",
+    });
+    await expect(client.media("job-1")).rejects.toMatchObject({
+        code: "ANALYZER_UNAVAILABLE",
+        message: "ANALYZER_UNAVAILABLE",
+    });
+    expect(interrupted.body?.locked).toBe(false);
 });

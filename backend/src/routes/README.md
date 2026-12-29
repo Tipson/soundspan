@@ -305,9 +305,10 @@ interactive administrator session and reject API key transport.
 | `POST /runs/{runId}/events/{eventId}/preview` | Body `{side:"target" \| "reference"}`. `202 {state:"queued",retryAfterSeconds}` or `200 {state:"ready"}`. |
 | `GET /runs/{runId}/events/{eventId}/preview` | `?side=target` or `?side=reference`; returns `200 audio/mpeg` for a ready clip (up to 30 seconds), `404 PREVIEW_NOT_READY` if absent, or `409 STALE_INPUT` for stale media. Reference playback requires a stored interval on the reference timeline. No `Play` is created. |
 
-Scan creation, review and comparison require a UUID `Idempotency-Key`. Reusing
-that key for different input in the operation's namespace returns `409
-IDEMPOTENCY_CONFLICT`. Event times are integer milliseconds on the source's own
+Scan creation, review and comparison require a UUID `Idempotency-Key`. Keys are
+scoped to the administrator; scan creation and comparison share a namespace,
+and reviews use a separate one. Reusing a key for different input in the same
+namespace returns `409 IDEMPOTENCY_CONFLICT`. Event times are integer milliseconds on the source's own
 timeline (`[startMs, endMs)`). `priority` is an ordering score from 0 to 100;
 `pCensored` and `calibrationId` are null without a validated calibration.
 `INSUFFICIENT` describes limited evidence, not a clean recording.
