@@ -43,8 +43,38 @@ def test_successful_primary_never_requests_token(fallback: Any) -> None:
     assert fallback.run(lambda: "audio", lambda: pytest.fail("unneeded PO")) == "audio"
 
 
+def test_only_recovery_requests_optional_player_token() -> None:
+    from unittest.mock import Mock
+
+    from yt_dlp import YoutubeDL
+    from yt_dlp.extractor.youtube._video import _PoTokenContext
+    from ytmusic_po_fallback import primary_options, token_options
+
+    primary = primary_options({"cachedir": False})
+    for options, recovering in ((primary, False), (token_options(primary), True)):
+        with YoutubeDL(options) as downloader:
+            extractor = downloader.get_info_extractor("Youtube")
+            director = Mock()
+            director.get_po_token.return_value = "synthetic"
+            extractor._pot_director = director
+            # mweb's PLAYER policy is optional; GVS is evaluated only after playback info.
+            result = extractor.fetch_po_token(
+                client="mweb",
+                context=_PoTokenContext.PLAYER,
+                ytcfg=extractor._get_default_ytcfg("mweb"),
+                video_id="abcdefghijk",
+                required=False,
+            )
+            if recovering:
+                director.get_po_token.assert_called_once()
+                assert result == "synthetic"
+            else:
+                director.get_po_token.assert_not_called()
+                assert result is None
+
+
 @pytest.mark.parametrize(
-    "message", ["Private video", "Sign in to confirm your age", "403 Forbidden"]
+    "message", ["Private video", "Sign in to confirm your age", "403 Forbidden", "HTTP Error 451"]
 )
 def test_only_bot_challenge_is_eligible(fallback: Any, message: str) -> None:
     def primary() -> None:
@@ -184,7 +214,10 @@ def test_options_preserve_audio_limits_without_mutating_primary() -> None:
     assert result["progress_hooks"][0] is hook
     assert result["outtmpl"] == options["outtmpl"]
     assert result.get("js_runtimes") == {"deno": {}}
-    assert result["extractor_args"]["youtube"] == {"player_client": ["mweb"]}
+    assert result["extractor_args"]["youtube"] == {
+        "player_client": ["mweb"],
+        "fetch_pot": ["always"],
+    }
     assert result["retries"] == result["extractor_retries"] == result["fragment_retries"] == 0
     assert options["extractor_args"]["youtube"]["player_client"] == ["visionos"]
     assert options["js_runtimes"] == {}
