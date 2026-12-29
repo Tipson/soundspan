@@ -222,7 +222,8 @@ jobs:
 
           printf 'Setup: npm-capture\n'
           npm_stderr=$(umask 077; mktemp 2>/dev/null) || fail_phase npm-capture "$?"
-          trap 'rm -f -- "$npm_stderr" >/dev/null 2>&1 || :' EXIT
+          prisma_cache_home=
+          trap 'rm -f -- "$npm_stderr" >/dev/null 2>&1 || :; if [[ "$prisma_cache_home" == /tmp/soundspan-prisma.* && ! -L "$prisma_cache_home" ]]; then rm -rf -- "$prisma_cache_home"; fi' EXIT
           trap 'exit 129' HUP
           trap 'exit 130' INT
           trap 'exit 143' TERM
@@ -241,7 +242,9 @@ jobs:
           printf 'Setup: contract-native\n'
           "${fetch_budget[@]}" node scripts/ci/contract-native.mjs packages/media-metadata-contract || fail_phase contract-native "$?"
           run_contract_build "$npm_stderr" npm --prefix packages/media-metadata-contract run build
-          run_phase backend-ci "$npm_stderr" "${fetch_budget[@]}" npm --prefix backend ci --prefer-offline
+          prisma_cache_home=$(umask 077; mktemp -d /tmp/soundspan-prisma.XXXXXXXX) || fail_phase prisma-cache "$?"
+          XDG_CACHE_HOME="$prisma_cache_home" node scripts/ci/prisma-cache.mjs || fail_phase prisma-cache "$?"
+          XDG_CACHE_HOME="$prisma_cache_home" run_phase backend-ci "$npm_stderr" "${fetch_budget[@]}" npm --prefix backend ci --prefer-offline
           # Match frontend/Dockerfile's peer resolution for the existing lockfile.
           run_phase frontend-ci "$npm_stderr" "${fetch_budget[@]}" npm --prefix frontend ci --prefer-offline --legacy-peer-deps
           run_phase env-after /dev/null reject_env_files
@@ -249,7 +252,7 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         shell: bash
         run: |
-          node --test scripts/docs/__tests__/generate-project-status.test.mjs scripts/ci/__tests__/check-changelog.test.mjs scripts/ci/__tests__/contract-native.test.mjs
+          node --test scripts/docs/__tests__/generate-project-status.test.mjs scripts/ci/__tests__/check-changelog.test.mjs scripts/ci/__tests__/contract-native.test.mjs scripts/ci/__tests__/prisma-cache.test.mjs
           node scripts/docs/generate-project-status.mjs --check
       - name: Check changelog for integration branches
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && (forgejo.ref == 'refs/heads/dev' || forgejo.ref == 'refs/heads/main') }}
