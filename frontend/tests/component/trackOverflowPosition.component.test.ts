@@ -4,6 +4,10 @@ import React from "react";
 import { NativePlaylistSelectorFixture } from "../fixtures/NativePlaylistSelectorFixture";
 import type { Track } from "../../lib/audio-state-context";
 import { toMusicSourcePlaybackTrack } from "../../lib/audio/musicSourcePlayback";
+import {
+    captureAudioListen,
+    clearAudioListen,
+} from "../../lib/audio/audioReview";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import {
     installTrackOverflowHarness,
@@ -16,6 +20,9 @@ GlobalRegistrator.register();
 ).IS_REACT_ACT_ENVIRONMENT = true;
 const queued: string[] = [];
 const playlistAdds: { id: string; ref: unknown }[] = [];
+const reportCensoredAudio = mock.fn(
+    async (_target: unknown, _play: string, _metadata: unknown) => {},
+);
 const track = {
     id: "only-track",
     title: "Единственный трек",
@@ -60,11 +67,17 @@ mock.module("@/lib/api", {
             addTrackToPlaylist: async (id: string, ref: unknown) => {
                 playlistAdds.push({ id, ref });
             },
+            reportCensoredAudio,
         },
     },
 });
 mock.module("@/features/device-offline/DeviceOfflineProvider", {
     namedExports: { useOptionalDeviceOffline: () => null },
+});
+mock.module("@/lib/auth-context", {
+    namedExports: {
+        useAuth: () => ({ user: { id: "listener", role: "user" } }),
+    },
 });
 mock.module("@/components/ui/ShareLinkModal", {
     namedExports: { ShareLinkModal: () => null },
@@ -80,6 +93,8 @@ let anchor = {
 };
 const originalBounds = HTMLElement.prototype.getBoundingClientRect;
 beforeEach(() => {
+    clearAudioListen();
+    reportCensoredAudio.mock.resetCalls();
     queued.length = 0;
     playlistAdds.length = 0;
     Object.defineProperty(window, "visualViewport", {
@@ -182,6 +197,41 @@ async function renderMenu(
     assert.ok(menu);
     return { container, menu, trigger, rowPlays: () => rowPlays };
 }
+
+test("an already open audio complaint action cannot submit an invalidated listen", async (t) => {
+    const youtubeVideoId = "original001";
+    const target = { source: "youtube" as const, trackId: youtubeVideoId };
+    const url = `/api/ytmusic/stream/${youtubeVideoId}`;
+    await captureAudioListen(target, url, async () => {})?.("old-play");
+    const { menu, trigger } = await renderMenu(t, {
+        ...track,
+        id: `yt:${youtubeVideoId}`,
+        streamSource: "youtube",
+        youtubeVideoId,
+    });
+    const reportAction = (parent: ParentNode) => {
+        const action = [
+            ...parent.querySelectorAll<HTMLButtonElement>("button"),
+        ].find((button) =>
+            button.textContent?.includes("цензурная или обрезанная версия"),
+        );
+        assert.ok(action);
+        return action;
+    };
+    const staleAction = reportAction(menu);
+    clearAudioListen();
+    await pointerClick(staleAction);
+    assert.equal(reportCensoredAudio.mock.callCount(), 0);
+
+    await captureAudioListen(target, url, async () => {})?.("next-play");
+    await pointerClick(trigger);
+    await pointerClick(reportAction(document));
+    assert.equal(reportCensoredAudio.mock.callCount(), 1);
+    assert.deepEqual(reportCensoredAudio.mock.calls[0]?.arguments.slice(0, 2), [
+        target,
+        "next-play",
+    ]);
+});
 
 for (const provider of ["vk", "yandex"] as const) {
     test(`${provider} menu opens the existing playlist selector and submits its exact recording`, async (t) => {

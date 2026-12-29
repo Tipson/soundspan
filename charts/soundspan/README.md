@@ -484,9 +484,14 @@ mount that volume read-write so the analyzer can remove completed assets.
 These settings apply to AIO, backend, and backend-worker pods. All chart values
 default to `null` and render only when set, including an explicit `false`.
 Workload-specific `env` overrides take precedence. The chart does not provision
-the analyzer; provide it on a private network with read-only library access
-and the same `INTERNAL_API_SECRET`. Set its HTTP(S) origin (no credentials,
-path, query, or fragment) on any enabled worker or combined process.
+the external analyzer or enforce its network policy. Provide read-only library
+access and the same `INTERNAL_API_SECRET` on the analyzer and its callers. Use
+an enforced deny-by-default ingress and egress policy at the analyzer: allow
+only the API and worker pods (or their combined workload) to reach the analyzer
+port and allow responses to those connections. Do not give the analyzer access
+to PostgreSQL, Redis, or outbound internet. Set its internal HTTP(S) origin
+(no credentials, path, query, or fragment) on the API for diagnostic previews
+and on the worker for analysis, or on their combined process.
 
 | `config.censorship` key | Environment variable | Application default |
 | ----------------------- | -------------------- | ------------------- |

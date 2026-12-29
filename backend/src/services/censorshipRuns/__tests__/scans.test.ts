@@ -305,7 +305,9 @@ describe("compare admission", () => {
             schemaVersion: 1,
             subject: {
                 ...defaultSnapshot(subject).subject,
-                pathFingerprint: null,
+                fileModified: modified.toISOString(),
+                fileSize: subject.fileSize,
+                pathFingerprint: digest(subject.filePath),
             },
             expectedAudioRevision: audioRevision,
             comparePins: { subject: subjectStamp, reference: referenceStamp },

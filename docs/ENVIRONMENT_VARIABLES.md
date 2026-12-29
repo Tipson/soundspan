@@ -56,7 +56,7 @@ Status labels:
 | `tidal-streamer`            | `docker-compose.yml`          | TIDAL sidecar                                                     |
 | `ytmusic-streamer`          | `docker-compose.yml`          | YouTube Music sidecar                                             |
 | `audio-analyzer`            | `docker-compose.yml`          | MusicCNN/Essentia analyzer                                        |
-| `censorship-analyzer`       | `docker-compose.censorship.yml` | Opt-in local-file evidence analyzer (split or AIO) |
+| `censorship-analyzer`       | `docker-compose.censorship.yml` | Opt-in local-file evidence analyzer (split only) |
 | `vibe-provider-dclap`       | `docker-compose.yml`          | Default DCLAP ONNX embedding provider                             |
 | `lidarr`                    | `docker-compose.services.yml` | Optional external Lidarr                                          |
 | `postgres-local`            | `docker-compose.local.yml`    | Local host-run Postgres                                           |
@@ -218,16 +218,16 @@ See the [`OIDC_SSO.md` topology matrix](OIDC_SSO.md#deployment-topology) for pro
 
 ### Local-file censorship detection
 
-These optional operational settings apply to `backend`, `backend-worker`, and
-`soundspan` (AIO); they are not browser or System Settings inputs. The analyzer
-is not started by standard Compose commands, and both feature flags default to
-`false`.
+The API, worker, and combined runtime (including `soundspan` in AIO) recognize
+these optional environment variables; they are not browser or System Settings
+inputs. The supplied Compose opt-in is split only. The analyzer is not started
+by standard Compose commands, and both feature flags default to `false`.
 
 | Variable | Default | Description |
 | -------- | ------- | ----------- |
 | `CENSORSHIP_DETECTION_ENABLED` | `false` | Master flag for the feature; `GET /api/system/features` advertises it to authenticated clients. Accepts `true` or `false`. |
 | `CENSORSHIP_AUTOSCAN_ENABLED` | `false` | Opt into automatic reconciliation when detection is enabled. Accepts `true` or `false`. |
-| `CENSORSHIP_ANALYZER_URL` | unset | Operator-configured internal HTTP(S) origin, for example `http://censorship-analyzer:8000`. Supply it when detection is enabled on a worker or combined process. A trailing slash is accepted and stripped; credentials, paths, query strings, and fragments are not allowed. |
+| `CENSORSHIP_ANALYZER_URL` | unset | Operator-configured internal HTTP(S) origin, for example `http://censorship-analyzer:8000`. Set it on the API for diagnostic previews and on the worker for analysis (or on their combined process). A trailing slash is accepted and stripped; credentials, paths, query strings, and fragments are not allowed. |
 | `CENSORSHIP_WORKER_CONCURRENCY` | `1` | Concurrent analyses per worker. Accepts `1` or `2`; size the total across worker replicas to the sidecar's capacity. |
 | `CENSORSHIP_ASR_PROFILE` | `cpu-small-int8` | ASR profile. Use `gpu-medium-fp16` only with a compatible analyzer deployment and model. |
 | `CENSORSHIP_MAX_DURATION_SECONDS` | `900` | Maximum track duration in seconds; the analyzer accepts at most `1800`. Longer tracks are excluded from analysis. |
@@ -246,9 +246,8 @@ Run the commands below from the repository root with an application build that
 includes the detector, keeping your usual project name and configuration. In
 your private Compose environment, set `MUSIC_PATH` to the existing host music
 directory and set a nonempty `INTERNAL_API_SECRET` to the same value used by the
-application and worker. A secret generated only inside an AIO container is not
-automatically shared with the sidecar. Do not put the secret in the analyzer URL.
-Set these additional values:
+API and worker. Do not put the secret in the analyzer URL. Set these additional
+values:
 
 ```dotenv
 CENSORSHIP_DETECTION_ENABLED=true
@@ -277,22 +276,25 @@ If the split stack uses prebuilt application images, keep
 file list and profiles, run `build censorship-analyzer` first, then your usual
 `up -d --no-build`.
 
-For AIO, select an AIO image with the detector and run:
+Do not use the detector overlay with `docker-compose.aio.yml`. AIO PostgreSQL
+binds to loopback, but the bundled Redis does not explicitly bind to loopback.
+Adding the AIO service to the analyzer network would not enforce the same
+storage isolation. Leave both flags off in the supplied AIO deployment; use
+the split layout to opt in.
 
-```bash
-docker compose -f docker-compose.aio.yml -f docker-compose.censorship.yml up -d --build
-```
-
-The analyzer joins the same Compose network as the application and exposes no
-host port. `/health` is liveness; `/ready` and computation use the
-`x-internal-secret` header. The overlay uses a read-only root filesystem, UID/GID
-`1000:1000`, 4 CPUs, 6 GiB of RAM and 128 tasks. Scratch is ephemeral and counts
-towards the container's memory limit when used. Neither music nor model weights
-are downloaded by this analyzer. For offline ASR with a separately provisioned
-read-only model, see the [analyzer guide](../services/censorship-analyzer/README.md#optional-offline-asr).
+The analyzer joins only the `censorship-internal` network, marked `internal` in
+Compose, and publishes no host port. Only the API and active worker (or their
+combined service) join that network alongside the analyzer. PostgreSQL, Redis,
+and the single-host egress proxy are not peers on this network. Do not attach
+the analyzer to any other network. `/health` is liveness; `/ready` and
+computation use the `x-internal-secret` header. The overlay uses a read-only root
+filesystem, UID/GID `1000:1000`, 4 CPUs, 6 GiB of RAM and 128 tasks. Scratch is
+ephemeral and counts towards the container's memory limit when used. Neither
+music nor model weights are downloaded by this analyzer. For offline ASR with a
+separately provisioned read-only model, see the [analyzer guide](../services/censorship-analyzer/README.md#optional-offline-asr).
 
 The analyzer reads `/music` and `/music/.track-audio` without write access. In
-AIO and plain split, the latter is part of the library bind mount; in hardened
+plain split, the latter is part of the library bind mount; in hardened
 single-host, the final overlay mounts the same `track_audio` volume read-only
 in the worker and analyzer. The API retains its existing write access for
 explicit draft uploads. Ensure the analyzer user can traverse and read both

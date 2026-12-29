@@ -173,7 +173,7 @@ function stillMatchesScanner(
         (subject.fileSize === null || subject.fileSize === observation.size) &&
         (subject.fileModified === null ||
             new Date(subject.fileModified).getTime() ===
-                Number(BigInt(observation.modifiedNs) / 1_000_000n))
+                Math.round(Number(BigInt(observation.modifiedNs)) / 1_000_000))
     );
 }
 
@@ -368,7 +368,7 @@ export async function computeCensorshipRun(
     const used = new Set([subject.locator.audioRevision]);
     for (const [index, reference] of approved.entries()) {
         if (reference.kind === "library" && reference.trackId === run.trackId)
-            continue;
+            throw new CensorshipStageError("INPUT_CHANGED");
         const expected =
             snapshot.reference?.kind === "library" &&
             reference.kind === "library" &&
@@ -376,62 +376,39 @@ export async function computeCensorshipRun(
                 ? snapshot.reference.subject.audioRevision
                 : null;
         const input = await explicitSource(run.trackId, reference, expected);
-        if (!input) {
-            if (pins) throw new CensorshipStageError("INPUT_CHANGED");
-            reasonCodes.push("REFERENCE_INPUT_MISSING");
-            continue;
-        }
-        try {
-            const source = await prepare(
-                input,
-                `ref-${index}`,
-                pins?.reference,
-            );
-            const audioRevision = source.locator.audioRevision!;
-            if (used.has(audioRevision)) {
-                reasonCodes.push("DUPLICATE_REFERENCE_AUDIO");
-                continue;
-            }
-            used.add(audioRevision);
-            sources.push(source);
-            references.push({
-                kind:
-                    reference.kind === "library"
-                        ? "AUDIO_LIBRARY"
-                        : "AUDIO_DRAFT",
-                sourceId:
-                    reference.kind === "library"
-                        ? reference.trackId
-                        : reference.versionId,
-                locator: {
-                    ...(reference.kind === "library"
-                        ? { trackId: reference.trackId }
-                        : {
-                              targetTrackId: run.trackId,
-                              draftId: reference.versionId,
-                          }),
-                    audioRevision,
-                    observedInput: { ...exactStamp(source) },
-                    durationMs: source.durationMs,
-                },
-                contentHash: audioRevision,
-                quality: "metadata_only",
-                provenance: {
-                    identitySource: snapshot.reference
-                        ? "admin_selected"
-                        : "catalog",
-                },
-            });
-        } catch (error) {
-            if (
-                error instanceof CensorshipAnalyzerError ||
-                (error instanceof CensorshipStageError &&
-                    ["INPUT_CHANGED", "STALE_INPUT"].includes(error.code)) ||
-                signal.aborted
-            )
-                throw error;
-            reasonCodes.push("REFERENCE_INPUT_UNUSABLE");
-        }
+        if (!input) throw new CensorshipStageError("INPUT_CHANGED");
+        const source = await prepare(input, `ref-${index}`, pins?.reference);
+        const audioRevision = source.locator.audioRevision!;
+        if (used.has(audioRevision))
+            throw new CensorshipStageError("DUPLICATE_REFERENCE_AUDIO");
+        used.add(audioRevision);
+        sources.push(source);
+        references.push({
+            kind:
+                reference.kind === "library" ? "AUDIO_LIBRARY" : "AUDIO_DRAFT",
+            sourceId:
+                reference.kind === "library"
+                    ? reference.trackId
+                    : reference.versionId,
+            locator: {
+                ...(reference.kind === "library"
+                    ? { trackId: reference.trackId }
+                    : {
+                          targetTrackId: run.trackId,
+                          draftId: reference.versionId,
+                      }),
+                audioRevision,
+                observedInput: { ...exactStamp(source) },
+                durationMs: source.durationMs,
+            },
+            contentHash: audioRevision,
+            quality: "metadata_only",
+            provenance: {
+                identitySource: snapshot.reference
+                    ? "admin_selected"
+                    : "catalog",
+            },
+        });
     }
     const compared = sources.length
         ? await execute(

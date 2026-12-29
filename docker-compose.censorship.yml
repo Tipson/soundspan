@@ -1,6 +1,15 @@
-# Opt-in analyzer overlay for the split or AIO stack. See the operator guide in
+# Opt-in analyzer overlay for the split stack only. See the operator guide in
 # docs/ENVIRONMENT_VARIABLES.md for flags, secrets, and the single-host overlay.
 services:
+    backend:
+        networks:
+            censorship-internal: {}
+
+    backend-worker:
+        networks:
+            default: {}
+            censorship-internal: {}
+
     censorship-analyzer:
         build:
             context: .
@@ -11,6 +20,8 @@ services:
         cap_drop: [ALL]
         security_opt: ["no-new-privileges:true"]
         expose: ["8000"]
+        networks:
+            censorship-internal: {}
         environment:
             INTERNAL_API_SECRET: "${INTERNAL_API_SECRET:?Set the shared INTERNAL_API_SECRET in the deployment environment}"
             MUSIC_PATH: /music
@@ -32,3 +43,7 @@ services:
         mem_limit: 6g
         pids_limit: 128
         restart: unless-stopped
+
+networks:
+    censorship-internal:
+        internal: true

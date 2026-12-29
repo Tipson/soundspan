@@ -6,6 +6,9 @@
 - Compare already available audio editions in offline batches and import review evidence with paired timecodes. Search the admin queue and filter by play count, review priority and whether a replacement is published, without presenting the priority as a probability.
 - Run local comparisons for recordings with saved plays, review the result independently of playback reports, and compare exact local snapshots without an external fallback. Keep retired published audio versions so an administrator can preview and explicitly restore them.
 - Optionally scan the local library with a recoverable queue and isolated audio analysis. Administrators can track progress, compare bounded A/B clips with an exact local recording or current draft, and label individual findings without publishing an audio replacement. Detection and automatic scanning are off by default; the review priority is not a calibrated probability.
+- Preserve the previous result when an explicitly selected reference is missing, unusable, or identical to the recording. Recheck a recording when its indexed file revision changes, even if its audio packets did not change.
+- Run the opt-in Compose analyzer on its own internal network with the split backend and worker, leaving the base deployments unchanged.
+- Prevent a censorship report from targeting an earlier audio version when playback recovers on a different stream or the report menu is stale. Do not record a second Play for that recovery.
 
 ## External-service recovery and proxy trust
 

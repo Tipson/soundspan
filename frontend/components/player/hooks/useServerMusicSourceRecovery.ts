@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { api } from "@/lib/api";
 import { playbackStateMachine } from "@/lib/audio";
+import { invalidatePublishedAudioListen } from "@/lib/audio/audioReview";
+import { trackAudioTarget } from "@/lib/audio/trackAudioVersions";
 import { audioSeekEmitter } from "@/lib/audio-seek-emitter";
 import {
     getAuthRuntimeGeneration,
@@ -164,10 +166,14 @@ export function useServerMusicSourceRecovery(options: Options) {
                     },
                     apply: async (url, input, signal) => {
                         const state = latest.current;
+                        const track = state.refs.currentTrackRef.current!;
+                        // The coordinator fenced this apply to the current load.
+                        // Recovery leases serve standard audio, not the published file.
+                        invalidatePublishedAudioListen(trackAudioTarget(track));
                         await loadRecoveredMusicSource({
                             engine: audioEngine,
                             url,
-                            trackId: state.refs.currentTrackRef.current!.id,
+                            trackId: track.id,
                             durationSec: input.recording.duration,
                             positionSec: input.positionSec,
                             signal,

@@ -125,9 +125,11 @@ export function snapshotSubject(
         recordingMbid: track.recordingMbid,
         isrc: track.isrc,
         audioRevision,
-        fileModified: audioRevision ? null : track.fileModified.toISOString(),
-        fileSize: audioRevision ? null : track.fileSize,
-        pathFingerprint: audioRevision ? null : digest(track.filePath),
+        // A packet hash does not identify the physical file. Use the existing v1
+        // fields so older hash-only snapshots get a new revision on recheck.
+        fileModified: track.fileModified.toISOString(),
+        fileSize: track.fileSize,
+        pathFingerprint: digest(track.filePath),
     };
 }
 

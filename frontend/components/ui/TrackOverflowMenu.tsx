@@ -708,6 +708,11 @@ export function TrackOverflowMenu({
                                     label="Сообщить: цензурная или обрезанная версия"
                                     onClick={() => {
                                         setIsOpen(false);
+                                        if (
+                                            currentAudioListen(audioTarget) !==
+                                            heardPlay
+                                        )
+                                            return;
                                         void api
                                             .reportCensoredAudio(
                                                 audioTarget,

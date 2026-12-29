@@ -215,6 +215,7 @@ function analyzer(
         | { errorCode: string }
         | null,
     compare: Extract<AnalyzerResult, { stage: "compare" }> = comparison,
+    referencePrepare?: { errorCode: string } | { audioRevision: string },
 ) {
     const jobs: AnalyzerJobInput[] = [];
     type ResponseResult = AnalyzerResult | { errorCode: string } | null;
@@ -226,6 +227,16 @@ function analyzer(
                     ({ filePath }) => filePath === job.subject.relativePath,
                 );
                 if (!input) throw new Error("Unexpected prepare input");
+                if (input.id === candidate.id && referencePrepare) {
+                    if ("errorCode" in referencePrepare)
+                        return referencePrepare;
+                    return {
+                        schemaVersion: 1,
+                        stage: job.stage,
+                        durationMs,
+                        audioRevision: referencePrepare.audioRevision,
+                    };
+                }
                 return {
                     schemaVersion: 1,
                     stage: job.stage,
@@ -358,6 +369,30 @@ test("records the measured ready ASR duration even without text references", asy
     });
 });
 
+test.each([
+    ["1000744000", 1001, true],
+    ["1000524000", 1001, true],
+    ["1001744000", 1001, false],
+] as const)(
+    "matches scanner Date against fractional mtime %s",
+    async (modifiedNs, scannerTime, matches) => {
+        const run = claimedRun();
+        run.sourceSnapshot.subject.fileModified = new Date(
+            scannerTime,
+        ).toISOString();
+        mockObservations.set(subject.filePath, { ...subjectStamp, modifiedNs });
+        const { client } = analyzer(deferredAsr);
+
+        if (matches) {
+            await expect(compute(run, client)).resolves.toBeDefined();
+        } else {
+            await expect(compute(run, client)).rejects.toMatchObject({
+                code: "INPUT_CHANGED",
+            });
+        }
+    },
+);
+
 test.each(["ASR_TIMEOUT", "MODEL_ERROR", "COMPUTE_ERROR"])(
     "retries an optional %s then preserves measured DSP after the final attempt",
     async (errorCode) => {
@@ -437,6 +472,83 @@ test("compares an explicit library reference and keeps the difference undirected
             evidence: { R: 0.25, RReason: "UNDIRECTED_VERSION_DIFFERENCE" },
         },
     ]);
+});
+
+test("rejects an explicit reference with the same measured audio hash", async () => {
+    const run = claimedComparison();
+    if (run.sourceSnapshot.reference?.kind !== "library")
+        throw new Error("Expected a library reference");
+    run.sourceSnapshot.reference.subject.audioRevision = null;
+    const { client, jobs } = analyzer(deferredAsr, comparison, {
+        audioRevision: subject.audioHash,
+    });
+
+    await expect(compute(run, client)).rejects.toMatchObject({
+        code: "DUPLICATE_REFERENCE_AUDIO",
+    });
+    expect(jobs.filter(({ stage }) => stage === "compare")).toHaveLength(0);
+});
+
+test.each(["DURATION_LIMIT", "STALE_INPUT", "DECODE_TIMEOUT"])(
+    "propagates %s preparing an explicit reference",
+    async (errorCode) => {
+        const { client, jobs } = analyzer(deferredAsr, comparison, {
+            errorCode,
+        });
+
+        await expect(
+            compute(claimedComparison(), client),
+        ).rejects.toMatchObject({ code: errorCode });
+        expect(jobs.filter(({ stage }) => stage === "compare")).toHaveLength(0);
+    },
+);
+
+test("rejects a missing explicitly selected library reference", async () => {
+    mockFindTrack.mockImplementation(async ({ where: { id } }) =>
+        id === subject.id ? subject : null,
+    );
+    const { client, jobs } = analyzer(deferredAsr);
+
+    await expect(compute(claimedComparison(), client)).rejects.toMatchObject({
+        code: "INPUT_CHANGED",
+    });
+    expect(jobs.filter(({ stage }) => stage === "compare")).toHaveLength(0);
+});
+
+test("rejects a measured reference hash that differs from its snapshot", async () => {
+    const { client, jobs } = analyzer(deferredAsr, comparison, {
+        audioRevision: `sha256:${"c".repeat(64)}`,
+    });
+
+    await expect(compute(claimedComparison(), client)).rejects.toMatchObject({
+        code: "INPUT_CHANGED",
+    });
+    expect(jobs.filter(({ stage }) => stage === "compare")).toHaveLength(0);
+});
+
+test("rejects an explicit library reference to the subject itself", async () => {
+    const run = claimedRun({
+        kind: "library",
+        trackId: subject.id,
+        subject: snapshotSubject(subject),
+    });
+    const { client, jobs } = analyzer(deferredAsr);
+
+    await expect(compute(run, client)).rejects.toMatchObject({
+        code: "INPUT_CHANGED",
+    });
+    expect(jobs.filter(({ stage }) => stage === "compare")).toHaveLength(0);
+});
+
+test("rejects an explicit reference without pinned inputs", async () => {
+    const run = claimedComparison();
+    delete run.sourceSnapshot.comparePins;
+    const { client, jobs } = analyzer(deferredAsr);
+
+    await expect(compute(run, client)).rejects.toMatchObject({
+        code: "INPUT_CHANGED",
+    });
+    expect(jobs).toHaveLength(0);
 });
 
 const alignedRow = comparison.comparisons[0];

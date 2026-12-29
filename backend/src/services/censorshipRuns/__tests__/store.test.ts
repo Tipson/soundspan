@@ -36,6 +36,15 @@ const subjectStamp = {
     inode: "11",
 };
 const ordinary = defaultSnapshot(track);
+const legacyHashed: CensorshipSourceSnapshot = {
+    ...ordinary,
+    subject: {
+        ...ordinary.subject,
+        fileModified: null,
+        fileSize: null,
+        pathFingerprint: null,
+    },
+};
 const pinned: CensorshipSourceSnapshot = {
     ...ordinary,
     reference: { kind: "draft", trackId: track.id, versionId },
@@ -109,6 +118,58 @@ beforeEach(() => {
 });
 
 describe("generation sharing and replacement", () => {
+    it.each([
+        ["path", { filePath: "fixtures/moved.wav" }],
+        ["size", { fileSize: track.fileSize + 1 }],
+        ["mtime", { fileModified: new Date(now.getTime() - 1) }],
+    ] as const)(
+        "starts a new IF_CHANGED run for a changed DB %s with the same current packet hash, then shares an unchanged repeat",
+        async (_field, change) => {
+            const previous = run(ordinary, "COMPLETED");
+            db.censorshipRun.findUnique.mockResolvedValue(previous);
+            const changedTrack = { ...track, ...change };
+            const changed = defaultSnapshot(changedTrack);
+
+            expect(changed.expectedAudioRevision).toBe(track.audioHash);
+            await expect(
+                enqueueRun(tx, changed, "IF_CHANGED", "admin-new", now),
+            ).resolves.toBe("next-run");
+            expect(db.censorshipRun.create).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    data: expect.objectContaining({
+                        generation: 8,
+                        inputRevision: inputRevision(changed),
+                        sourceSnapshot: changed,
+                    }),
+                }),
+            );
+            expect(inputRevision(changed)).not.toBe(previous.inputRevision);
+
+            db.censorshipTarget.upsert.mockResolvedValue({
+                generation: 8,
+                latestRunId: "next-run",
+            });
+            db.censorshipRun.findUnique.mockResolvedValue({
+                ...run(changed, "COMPLETED"),
+                id: "next-run",
+                generation: 8,
+            });
+            await expect(
+                enqueueRun(
+                    tx,
+                    defaultSnapshot({
+                        ...changedTrack,
+                        audioHashedAt: new Date(now.getTime() + 1),
+                    }),
+                    "IF_CHANGED",
+                    "admin-new",
+                    now,
+                ),
+            ).resolves.toBe("next-run");
+            expect(db.censorshipRun.create).toHaveBeenCalledTimes(1);
+        },
+    );
+
     it.each([
         ["FORCE", "RUNNING"],
         ["FORCE", "RETRY_WAIT"],
@@ -249,6 +310,25 @@ describe("generation sharing and replacement", () => {
 });
 
 describe("current snapshot for fenced writes", () => {
+    it("reads a queued v1 hashed snapshot without a DB stamp but gives it a new revision for replacement", async () => {
+        const queued = run(legacyHashed, "QUEUED");
+        const current = await currentSnapshot(tx, queued);
+
+        expect(current).toEqual(ordinary);
+        expect(current?.schemaVersion).toBe(1);
+        expect(inputRevision(ordinary, queued)).not.toBe(queued.inputRevision);
+    });
+
+    it("keeps the existing v1 revision for a queued snapshot that already had all DB fields", async () => {
+        const unhashed = { ...track, audioHashedAt: null };
+        db.track.findFirst.mockResolvedValue(unhashed);
+        const snapshot = defaultSnapshot(unhashed);
+        const queued = run(snapshot, "QUEUED");
+
+        expect(snapshot.expectedAudioRevision).toBeNull();
+        await expect(currentSnapshot(tx, queued)).resolves.toEqual(snapshot);
+    });
+
     it.each([replacementId, null])(
         "refuses an admitted comparison when the current draft is %s",
         async (draftId) => {
