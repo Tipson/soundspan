@@ -4356,6 +4356,94 @@ test("offline load timeout stops without retrying or advancing the queue", async
     assert.ok(toastErrors.length <= 1);
 });
 
+test("foreground preserves a failed background YouTube selection until manual Retry or Next", async () => {
+    mock.timers.enable();
+    resetForegroundRecoveryThrottle();
+    const visibilityDocument = installVisibilityDocument();
+    const tracks = [
+        makeTrack("playing-a"),
+        makeTrack("failed-b", {
+            streamSource: "youtube",
+            youtubeVideoId: "challenge01",
+            artist: { name: "Test artist" },
+        }),
+        makeTrack("next-c"),
+    ];
+    audioState.currentTrack = tracks[0];
+    audioState.queue = tracks;
+    playbackState.isPlaying = true;
+    recoverUnavailableYtMusicTrackImpl = async () => {
+        throw new Error("HTTP 503");
+    };
+    renderOrchestrator();
+    await flushAsync();
+    engine.emit("load", { durationSec: 210 });
+    engine.playing = true;
+    engine.emit("play");
+    await flushAsync();
+    visibilityDocument.dispatchVisibility("hidden");
+    writePlaybackAdvanceOrigin("manual", tracks[0].id);
+    selectTrack(tracks, 1);
+    await flushAsync();
+    mock.timers.tick(3_000);
+    await flushAsync();
+    assert.equal(
+        engine.loadCalls.at(-1)?.args[0],
+        "https://stream.test/yt/challenge01",
+    );
+
+    const failSource = async () => {
+        engine.playing = false;
+        engine.emit("loaderror", {
+            error: new Error("MEDIA_ERR_SRC_NOT_SUPPORTED"),
+            code: "4",
+            recoverable: false,
+        });
+        await flushAsync(40);
+        assert.equal(playbackMachine.state, "ERROR");
+        assert.equal(playbackState.isPlaying, false);
+    };
+    await failSource();
+    assert.equal(apiCalls.recoverUnavailableYtMusicTrack.length, 1);
+    const plays = engine.playCalls;
+    const loads = engine.loadCalls.length + engine.reloadCalls;
+    visibilityDocument.dispatchVisibility("visible");
+    mock.timers.tick(301);
+    await flushAsync();
+    assert.equal(engine.playCalls, plays);
+    assert.equal(engine.loadCalls.length + engine.reloadCalls, loads);
+    assert.equal(controlCalls.next, 0);
+    assert.equal(playbackMachine.state, "ERROR");
+    assert.equal(playbackState.isBuffering, false);
+    assert.equal(audioState.currentTrack?.id, tracks[1].id);
+
+    // Retry clears the visible error before resuming the same track.
+    transitionPlaybackMachine("IDLE");
+    playbackState.isPlaying = true;
+    rerenderOrchestrator();
+    await flushAsync();
+    assert.equal(engine.loadCalls.length + engine.reloadCalls, loads + 1);
+    assert.equal(
+        engine.loadCalls.at(-1)?.args[0],
+        "https://stream.test/yt/challenge01",
+    );
+    await failSource();
+    writePlaybackAdvanceOrigin("manual", tracks[1].id);
+    playbackState.isPlaying = true;
+    selectTrack(tracks, 2);
+    await flushAsync();
+    assert.equal(
+        engine.loadCalls.at(-1)?.args[0],
+        "https://stream.test/direct/next-c",
+    );
+    engine.emit("load", { durationSec: 210 });
+    engine.playing = true;
+    engine.emit("play");
+    await flushAsync();
+    assert.equal(playbackMachine.state, "PLAYING");
+    assert.equal(audioState.currentTrack?.id, tracks[2].id);
+});
+
 test("foreground visibility does not bypass a tripped failure breaker", async () => {
     mock.timers.enable();
     const visibilityDocument = installVisibilityDocument();
