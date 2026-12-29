@@ -944,6 +944,117 @@ describe("playbackState routes runtime", () => {
         );
     });
 
+    it("keeps valid track and album leveling measurements through queue save and continue", async () => {
+        const app = createRuntimeApp();
+        const track = {
+            id: "track-leveling",
+            duration: 180,
+            loudnessLufs: -19.2,
+            truePeakDb: 0,
+            album: {
+                id: "album-leveling",
+                albumLoudnessLufs: -17,
+                albumTruePeakDb: 2,
+            },
+        };
+        const flatAlbum = {
+            id: "track-flat-album",
+            duration: 120,
+            albumLoudnessLufs: -70,
+            albumTruePeakDb: 10,
+            album: { id: "album-flat" },
+        };
+        mockUpsert.mockResolvedValueOnce({ id: "state-leveling" });
+
+        await request(app)
+            .post("/")
+            .set("X-Playback-Device-Id", "leveling-source")
+            .send({
+                playbackType: "track",
+                trackId: track.id,
+                queue: [track, flatAlbum],
+            })
+            .expect(200);
+
+        const expected = [
+            { ...track, albumLoudnessLufs: -17, albumTruePeakDb: 2 },
+            {
+                ...flatAlbum,
+                album: {
+                    ...flatAlbum.album,
+                    albumLoudnessLufs: -70,
+                    albumTruePeakDb: 10,
+                },
+            },
+        ];
+        const { update, create } = mockUpsert.mock.calls[0][0];
+        expect(update.queue).toMatchObject(expected);
+        expect(create.queue).toMatchObject(expected);
+
+        mockFindMany.mockResolvedValueOnce([
+            {
+                updatedAt: new Date(),
+                trackId: track.id,
+                currentIndex: 0,
+                queue: update.queue,
+            },
+        ]);
+        const response = await request(app)
+            .get("/continue")
+            .set("X-Playback-Device-Id", "leveling-receiver")
+            .expect(200);
+        expect(response.body.state.queue).toMatchObject(expected);
+    });
+
+    it("strips invalid track and album leveling measurements before saving or continuing", async () => {
+        const app = createRuntimeApp();
+        const track = {
+            id: "track-invalid-leveling",
+            duration: 180,
+            loudnessLufs: "-20",
+            truePeakDb: 11,
+            album: {
+                id: "album-invalid-leveling",
+                albumLoudnessLufs: -71,
+                albumTruePeakDb: "-1",
+            },
+        };
+        mockUpsert.mockResolvedValueOnce({ id: "state-invalid-leveling" });
+        const expectStripped = (item: unknown) => {
+            for (const field of [
+                "loudnessLufs",
+                "truePeakDb",
+                "albumLoudnessLufs",
+                "albumTruePeakDb",
+                "album.albumLoudnessLufs",
+                "album.albumTruePeakDb",
+            ]) {
+                expect(item).not.toHaveProperty(field);
+            }
+        };
+
+        await request(app)
+            .post("/")
+            .set("X-Playback-Device-Id", "invalid-leveling-source")
+            .send({ playbackType: "track", trackId: track.id, queue: [track] })
+            .expect(200);
+        expectStripped(mockUpsert.mock.calls[0][0].update.queue[0]);
+
+        mockFindMany.mockResolvedValueOnce([
+            {
+                updatedAt: new Date(),
+                trackId: track.id,
+                currentIndex: 0,
+                queue: [track],
+            },
+        ]);
+        const response = await request(app)
+            .get("/continue")
+            .set("X-Playback-Device-Id", "invalid-leveling-receiver")
+            .expect(200);
+        expectStripped(response.body.state.queue[0]);
+    });
+
     it("round-trips youtube-direct queue items with their audio format", async () => {
         mockUpsert.mockResolvedValueOnce({
             id: "state-yt-direct",

@@ -1,6 +1,12 @@
 import express, { RequestHandler } from "express";
 import request from "supertest";
 import { createMobileDiagnosticsRouter } from "../clientDiagnostics";
+import { logPreloadFailure } from "../../services/preloadFailure";
+
+jest.mock("../../services/preloadFailure", () => ({
+    ...jest.requireActual("../../services/preloadFailure"),
+    logPreloadFailure: jest.fn(),
+}));
 
 const now = Date.parse("2026-01-01T12:00:00.000Z");
 const event = {
@@ -45,6 +51,91 @@ const post = (app: express.Express) =>
         .set("x-test-user", "principal-a");
 
 describe("mobile diagnostics boundary", () => {
+    it.each(["web_preload_failure", "preload_failure"])(
+        "accepts legacy %s only as safe local metadata",
+        async (kind) => {
+            const { app, send } = setup();
+            const log = jest.mocked(logPreloadFailure);
+            log.mockClear();
+            const preload = {
+                source: "vk",
+                phase: "prefix",
+                reason: "http",
+                httpStatus: 503,
+                elapsedMs: 214,
+                correlation: "123e4567-e89b-42d3-b456-426614174001",
+            };
+            const body = {
+                ...event,
+                kind,
+                code: "PRELOAD_FAILED",
+                stage: "playback",
+                preload,
+            };
+            await request(app)
+                .post("/api/client-diagnostics/mobile-error")
+                .send(body)
+                .expect(401);
+            await post(app).send(body).expect(202);
+            expect(log).toHaveBeenCalledWith(
+                kind === "web_preload_failure" ? "web" : "mobile",
+                preload,
+                Date.parse(event.occurredAt),
+            );
+            expect(send).not.toHaveBeenCalled();
+            log.mockClear();
+            for (const extra of [
+                { url: "https://private.test/?token=secret" },
+                { token: "secret" },
+                { correlation: "invalid" },
+                { httpStatus: 600 },
+                { elapsedMs: -1 },
+                { reason: "secret" },
+            ]) {
+                await post(app)
+                    .send({ ...body, preload: { ...preload, ...extra } })
+                    .expect(400);
+            }
+            await post(app)
+                .send({ ...body, stage: "runtime" })
+                .expect(400);
+            await post(app)
+                .send({ ...body, secret: "private" })
+                .expect(400);
+            await post(app)
+                .send({ ...event, preload })
+                .expect(400);
+            expect(log).not.toHaveBeenCalled();
+            expect(send).not.toHaveBeenCalled();
+        },
+    );
+    it("records legacy preload locally even when alerts are disabled", async () => {
+        const { app, send } = setup({ enabled: false });
+        const log = jest.mocked(logPreloadFailure);
+        log.mockClear();
+        const preload = {
+            source: "ytmusic",
+            phase: "engine",
+            reason: "timeout",
+            elapsedMs: 200,
+            correlation: event.eventId,
+        };
+        await post(app)
+            .send({
+                ...event,
+                kind: "web_preload_failure",
+                code: "PRELOAD_FAILED",
+                stage: "playback",
+                preload,
+            })
+            .expect(202);
+        expect(log).toHaveBeenCalledWith(
+            "web",
+            preload,
+            Date.parse(event.occurredAt),
+        );
+        expect(send).not.toHaveBeenCalled();
+    });
     it("authenticates and projects the event independently of the principal and wire id", async () => {
         const { app, send } = setup();
         await request(app)

@@ -295,6 +295,28 @@ long-audio test also self-skips when ffmpeg is unavailable.
 > `ALLOW_SCALE_TEST_REDIS_DB_ZERO=1` is set deliberately. The release workflow
 > uses database 13. Never point either URL at shared or production services.
 
+### Playback report transactions on local PostgreSQL
+
+This opt-in suite checks the real report service, including legacy reason codes,
+deduplication, per-listener limits and rollback when the administrator inbox
+cannot be populated. Use a disposable PostgreSQL cluster with `pgvector`, TCP
+listening disabled, and peer authentication as the current OS user. Set
+`FEEDBACK_PG_SOCKET` to the private Unix socket directory under a root created
+by `mktemp -d /tmp/ss-feedback-pg.XXXXXXXX`; the root, `socket` subdirectory
+and socket must be owned by the test user with permissions `0700`. Use the
+port number configured for that socket, not a TCP endpoint.
+
+```bash
+PLAYBACK_FEEDBACK_LOCAL_PG=1 \
+INTEGRATION_DATABASE_URL="postgresql://$(id -un)@localhost:${FEEDBACK_PG_PORT}/postgres?host=${FEEDBACK_PG_SOCKET}" \
+npm --prefix backend run test:integration -- --runTestsByPath tests-integration/playbackFeedbackPostgres.integration.test.ts
+```
+
+The suite creates and drops its own database inside that cluster. It skips
+without the local opt-in and rejects an unsafe URL when opted in. A skip does
+not verify the transaction; stop the disposable cluster after the run. These
+checks do not exercise external notifications or production data.
+
 ### Frontend E2E on host-run +1 ports (recommended)
 
 When a live/dev stack may already be using canonical ports (`3030`/`3006`), run local validation on `3031`/`3007`.

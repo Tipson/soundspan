@@ -103,6 +103,7 @@ jest.mock("../../utils/db", () => ({
             updateMany: jest.fn(),
         },
         trackAudioReport: { upsert: jest.fn() },
+        playbackReport: { findMany: jest.fn(), updateMany: jest.fn() },
         trackAudioAnalysis: {
             createMany: jest.fn(),
             findUnique: jest.fn(),
@@ -1135,6 +1136,168 @@ test("report binds to the heard revision even after replacement and deduplicates
         }),
     );
     expect(db.trackAudioVersion.update).not.toHaveBeenCalled();
+});
+
+describe("legacy playback report moderation", () => {
+    const url = "/api/track-audio/reports";
+    const db = (
+        prisma as unknown as {
+            playbackReport: {
+                findMany: jest.Mock;
+                updateMany: jest.Mock;
+            };
+        }
+    ).playbackReport;
+
+    it.each([
+        ["GET", undefined, 401],
+        ["GET", "listener", 403],
+        ["PATCH", undefined, 401],
+        ["PATCH", "listener", 403],
+    ] as const)(
+        "protects %s reports for user %s",
+        async (method, user, status) => {
+            const call =
+                method === "GET"
+                    ? request(app).get(url)
+                    : request(app)
+                          .patch(`${url}/report-1`)
+                          .send({ status: "resolved" });
+            if (user) call.set("x-user", user);
+            await call.expect(status);
+            expect(db.findMany).not.toHaveBeenCalled();
+            expect(db.updateMany).not.toHaveBeenCalled();
+        },
+    );
+
+    it.each(["open", "resolved", "dismissed"])(
+        "lists %s reports with legacy labels and target data",
+        async (status) => {
+            db.findMany.mockResolvedValueOnce([
+                {
+                    id: "report-1",
+                    reason: "broken",
+                    trackId: "yt:example",
+                    artist: "Example artist",
+                    title: "Example title",
+                    source: "youtube",
+                    sourceId: "sameid00001",
+                    sourceKind: "youtube",
+                    position: 15,
+                    duration: 180,
+                    observedAt: new Date("2026-01-01T12:00:00Z"),
+                    user: { username: "listener" },
+                },
+            ]);
+            const response = await request(app)
+                .get(url)
+                .query({ status, cursor: "previous-report" })
+                .set("x-user", "admin")
+                .expect(200);
+            expect(response.body).toEqual({
+                items: [
+                    {
+                        id: "report-1",
+                        reason: "Битый трек",
+                        trackId: "yt:example",
+                        artist: "Example artist",
+                        title: "Example title",
+                        source: "youtube",
+                        sourceKind: "youtube",
+                        position: 15,
+                        duration: 180,
+                        observedAt: "2026-01-01T12:00:00.000Z",
+                        user: { username: "listener" },
+                        target: { source: "youtube", trackId: "sameid00001" },
+                    },
+                ],
+                next: null,
+            });
+            expect(db.findMany).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    where: { status },
+                    cursor: { id: "previous-report" },
+                    skip: 1,
+                    take: 26,
+                    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+                }),
+            );
+        },
+    );
+
+    it("defaults to open, pages 25 records, and rejects invalid filters", async () => {
+        db.findMany.mockResolvedValueOnce(
+            Array.from({ length: 26 }, (_, index) => ({
+                id: `report-${index}`,
+                reason: "other",
+                source: "unknown",
+                sourceId: "unknown",
+            })),
+        );
+        const response = await request(app)
+            .get(url)
+            .set("x-user", "admin")
+            .expect(200);
+        expect(response.body.items).toHaveLength(25);
+        expect(response.body.items[0]).toMatchObject({
+            reason: "Другое",
+            target: null,
+        });
+        expect(response.body.next).toBe("report-24");
+        expect(db.findMany).toHaveBeenCalledWith(
+            expect.objectContaining({ where: { status: "open" } }),
+        );
+        await request(app)
+            .get(url)
+            .query({ status: "invalid" })
+            .set("x-user", "admin")
+            .expect(400, { error: "Invalid report filter" });
+        await request(app)
+            .get(url)
+            .query({ cursor: "bad.cursor" })
+            .set("x-user", "admin")
+            .expect(400, { error: "Invalid report filter" });
+        expect(db.findMany).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["open", "resolved", "dismissed"])(
+        "updates moderation status to %s",
+        async (status) => {
+            db.updateMany.mockResolvedValueOnce({ count: 1 });
+            await request(app)
+                .patch(`${url}/report-1`)
+                .set("x-user", "admin")
+                .send({ status })
+                .expect(200, { status });
+            expect(db.updateMany).toHaveBeenCalledWith({
+                where: { id: "report-1" },
+                data: { status },
+            });
+        },
+    );
+
+    it("returns the explicit not-found error for an unknown report", async () => {
+        db.updateMany.mockResolvedValueOnce({ count: 0 });
+        await request(app)
+            .patch(`${url}/missing`)
+            .set("x-user", "admin")
+            .send({ status: "resolved" })
+            .expect(404, { error: "Report not found" });
+        expect(db.updateMany).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        ["bad.id", { status: "resolved" }],
+        ["report-1", { status: "invalid" }],
+        ["report-1", { status: "open", extra: true }],
+    ])("rejects invalid moderation request %s %p", async (id, body) => {
+        await request(app)
+            .patch(`${url}/${id}`)
+            .set("x-user", "admin")
+            .send(body)
+            .expect(400, { error: "Invalid report update" });
+        expect(db.updateMany).not.toHaveBeenCalled();
+    });
 });
 
 test("only admins review and totals count confirmed plays, not reports", async () => {

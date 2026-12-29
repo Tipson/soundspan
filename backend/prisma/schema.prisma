@@ -21,7 +21,38 @@ model MusicSourceConnection {
   createdAt DateTime @default(now())
 }
 
+enum PlaybackReportStatus {
+  open
+  resolved
+  dismissed
+}
+
+/// Shared moderation state, independent of each administrator's notification.
+model PlaybackReport {
+  id         String               @id @default(cuid())
+  userId     String
+  user       User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  eventId    String
+  trackId    String
+  source     String?
+  sourceId   String?
+  sourceKind String?
+  title      String?
+  artist     String?
+  reason     String
+  position   Float?
+  duration   Float?
+  observedAt DateTime
+  createdAt  DateTime             @default(now())
+  status     PlaybackReportStatus @default(open)
+
+  @@unique([userId, eventId])
+  @@index([userId, createdAt])
+  @@index([status, createdAt, id])
+}
+
 model User {
+  playbackReports           PlaybackReport[]
   audioReports               TrackAudioReport[]
   id                        String                     @id @default(cuid())
   username                  String                     @unique
@@ -337,6 +368,8 @@ model SystemSettings {
   federationInstanceId        String?
   federationInstanceName      String?
   catalogEpoch                String?
+  importResyncEnabled         Boolean  @default(false)
+  importResyncIntervalHours   Int      @default(24)
 }
 
 model Artist {
@@ -1087,6 +1120,18 @@ model ImportJob {
   resolutionProcessed   Int       @default(0)
   resolutionAttempt     Int       @default(0)
   error                 String?
+  /// Owner opt-in for periodic append-only refresh of this import's source playlist.
+  resyncEnabled         Boolean   @default(false)
+  /// Per-job interval override in hours; null uses the admin default.
+  resyncIntervalHours   Int?
+  resyncNextRunAt       DateTime?
+  resyncLastAttemptAt   DateTime?
+  resyncLastSuccessAt   DateTime?
+  resyncLastError       String?
+  resyncFailureCount    Int       @default(0)
+  resyncLeaseUntil      DateTime?
+  /// Versioned resync baseline: source track keys already observed, never re-added.
+  resyncSnapshot        Json?
   createdAt             DateTime  @default(now())
   updatedAt             DateTime  @updatedAt
   user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -1096,6 +1141,7 @@ model ImportJob {
   @@index([createdAt])
   @@index([normalizedSource])
   @@index([userId, normalizedSource, status])
+  @@index([resyncEnabled, resyncNextRunAt])
 }
 
 model Genre {

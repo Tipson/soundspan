@@ -38,6 +38,7 @@ import {
     type PersonalizedPlaybackSignal,
     type PersonalizedCatalogSignals,
 } from "../personalizedCatalog";
+import { createRadioRequestExecution } from "../recommendations/radioRequestExecution";
 
 type StoredYoutubeTrack = PersonalizedCatalogSignals["recentPlays"][number];
 
@@ -706,6 +707,69 @@ describe("PersonalizedCatalogService", () => {
         expect(result.degraded).toBe(true);
         expect(result.reason).toBe("provider_partial_failure");
         expect(result.seedCount).toBe(2);
+    });
+
+    it("returns a degraded Wave with fast candidates when one radio seed hangs", async () => {
+        jest.useFakeTimers();
+        const execution = createRadioRequestExecution();
+        let release!: (queue: {
+            seedVideoId: string;
+            playlistId: null;
+            tracks: ReturnType<typeof radioTrack>[];
+        }) => void;
+        const hung = new Promise<{
+            seedVideoId: string;
+            playlistId: null;
+            tracks: ReturnType<typeof radioTrack>[];
+        }>((resolve) => {
+            release = resolve;
+        });
+        const getRadio = jest.fn((seedVideoId: string) =>
+            seedVideoId === "seed-a"
+                ? hung
+                : Promise.resolve({
+                      seedVideoId,
+                      playlistId: null,
+                      tracks: [radioTrack("survivor")],
+                  }),
+        );
+        const service = createService({
+            loadSignals: async () => ({
+                ...emptySignals(),
+                likedTracks: [storedTrack("seed-a"), storedTrack("seed-b")],
+            }),
+            getRadio,
+            getListenBrainzCandidates: async () => [storedTrack("external")],
+        });
+        let result: Awaited<ReturnType<typeof service.getHomeFeed>> | undefined;
+        const pending = execution.run(() =>
+            service.getHomeFeed("user-1", 12, { surface: "wave", execution }),
+        );
+        void pending.then((value) => {
+            result = value;
+        });
+        try {
+            await jest.advanceTimersByTimeAsync(6_499);
+            expect(getRadio).toHaveBeenCalledTimes(2);
+            expect(result).toBeUndefined();
+            await jest.advanceTimersByTimeAsync(2);
+            expect(result).toEqual(
+                expect.objectContaining({
+                    degraded: true,
+                    reason: "provider_partial_failure",
+                    degradedSources: ["youtube-radio"],
+                    seedCount: 2,
+                }),
+            );
+            expect(result!.shelves.discovery.map((track) => track.id)).toEqual(
+                expect.arrayContaining(["yt:survivor", "yt:external"]),
+            );
+        } finally {
+            release({ seedVideoId: "seed-a", playlistId: null, tracks: [] });
+            await pending.catch(() => {});
+            execution.dispose();
+            jest.useRealTimers();
+        }
     });
 
     it("returns existing shelves and reports provider unavailable when every radio call fails", async () => {

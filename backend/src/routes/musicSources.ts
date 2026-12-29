@@ -15,6 +15,7 @@ import {
     requireAdmin,
 } from "../middleware/auth";
 import { asyncHandler } from "../middleware/asyncHandler";
+import { musicSourceHealthSnapshot } from "../metrics/musicSourceHealth";
 import { sendRouteError } from "../utils/routeErrorResponse";
 import {
     listMusicSourceConnections,
@@ -28,6 +29,7 @@ import {
 import { resolveApprovedYouTubePlayback } from "../services/musicSources/approvedYouTubePlayback";
 import { MusicSourceError } from "../services/musicSources/types";
 import { createStreamProxyRequestAbort } from "./streamProxyRequestAbort";
+import { preloadCorrelation } from "../services/preloadFailure";
 
 const router = Router();
 const sourceSchema = z.enum(["yandex", "vk"]);
@@ -114,7 +116,7 @@ router.use(
  *     summary: Inspect redacted server music connections as an administrator
  *     tags: [Admin]
  *     responses:
- *       200: { description: Connection state and bounded runtime health }
+ *       200: { description: "Connection state, playback counters and passive per-source HTTP availability, latency, error counts and timestamps for this API process" }
  *       401: { description: Authentication required }
  *       403: { description: Administrator required }
  */
@@ -125,7 +127,10 @@ router.get(
     asyncHandler(async (req, res) =>
         jsonOperation(req, res, async () => ({
             connections: await listMusicSourceConnections(),
-            health: musicSourceResolver.health(),
+            health: {
+                ...musicSourceResolver.health(),
+                sources: musicSourceHealthSnapshot(),
+            },
         })),
     ),
 );
@@ -229,8 +234,27 @@ router.get(
  * /api/music-sources/resolve:
  *   post:
  *     summary: Resolve an exact recording to a user-bound same-origin playback lease
- *     description: Recovery clients can send youtubeVideoId to use server-side recording metadata in place of display metadata. Native warmup may mark purpose=preload with an exact provider identity to use the coalesced speculative probe.
+ *     description: Recovery clients can send youtubeVideoId to use server-side recording metadata in place of display metadata. Native warmup may mark purpose=preload with an exact provider identity to use the coalesced speculative probe. Optional UUID v4 correlation is accepted for legacy clients and does not change resolution.
  *     tags: [Streaming]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             additionalProperties: false
+ *             required: [title, artists, duration, contentVersion]
+ *             properties:
+ *               title: { type: string, minLength: 1, maxLength: 200 }
+ *               artists: { type: array, minItems: 1, maxItems: 10, items: { type: string, minLength: 1, maxLength: 100 } }
+ *               duration: { type: number, minimum: 0, exclusiveMinimum: true, maximum: 3600 }
+ *               contentVersion: { type: string, enum: [explicit, clean, unknown] }
+ *               isrc: { type: string, pattern: '^[A-Za-z]{2}[A-Za-z0-9]{3}\d{7}$' }
+ *               provider: { type: string, enum: [yandex, vk] }
+ *               providerTrackId: { type: string, minLength: 1, maxLength: 42, description: Must match the selected provider identity }
+ *               purpose: { type: string, enum: [playback, preload], description: Preload requires provider and providerTrackId }
+ *               youtubeVideoId: { type: string, pattern: '^[A-Za-z0-9_-]{11}$', description: Mutually exclusive with provider }
+ *               correlation: { type: string, format: uuid, description: Optional UUID v4 }
  *     responses:
  *       200: { description: Opaque playback lease or no exact candidate }
  *       400: { description: Invalid recording }
@@ -244,6 +268,7 @@ router.post(
             .extend({
                 provider: sourceSchema.optional(),
                 providerTrackId: z.string().min(1).max(42).optional(),
+                correlation: preloadCorrelation.optional(),
                 purpose: z.enum(["playback", "preload"]).optional(),
                 youtubeVideoId: z
                     .string()
@@ -272,50 +297,52 @@ router.post(
                 providerTrackId,
                 youtubeVideoId,
                 purpose,
+                correlation: _correlation,
                 ...display
             } = parsed.data;
-            const recording = youtubeVideoId
-                ? await readYouTubeRecoveryRecording(youtubeVideoId)
-                : provider === undefined
-                  ? await readLegacyYouTubeRecoveryRecording(display)
-                  : display;
-            if (!recording) return { playback: null };
-            const approved =
-                provider === undefined
-                    ? await resolveApprovedYouTubePlayback(
-                          req.user!.id,
-                          youtubeVideoId
-                              ? { videoId: youtubeVideoId }
-                              : recording,
-                          signal,
-                      )
-                    : null;
+            const userId = req.user!.id;
+            if (provider === undefined) {
+                const recording = youtubeVideoId
+                    ? await readYouTubeRecoveryRecording(youtubeVideoId)
+                    : await readLegacyYouTubeRecoveryRecording(display);
+                const original = youtubeVideoId
+                    ? { videoId: youtubeVideoId }
+                    : recording;
+                if (!original) return { playback: null };
+                return {
+                    playback: await resolvePlaybackAlternates(
+                        userId,
+                        recording,
+                        signal,
+                        undefined,
+                        (attempt) =>
+                            resolveApprovedYouTubePlayback(
+                                userId,
+                                original,
+                                attempt,
+                            ),
+                    ),
+                };
+            }
             return {
                 playback:
-                    approved ??
-                    (provider === undefined
-                        ? await resolvePlaybackAlternates(
-                              req.user!.id,
-                              recording,
+                    purpose === "preload" && providerTrackId !== undefined
+                        ? // Warmup probes coalesce speculatively and never
+                          // hold an opened stream; playback keeps the
+                          // foreground path.
+                          await musicSourceResolver.preload(
+                              userId,
+                              provider,
+                              providerTrackId,
                               signal,
                           )
-                        : purpose === "preload" && providerTrackId !== undefined
-                          ? // Warmup probes coalesce speculatively and never
-                            // hold an opened stream; playback keeps the
-                            // foreground path.
-                            await musicSourceResolver.preload(
-                                req.user!.id,
-                                provider,
-                                providerTrackId,
-                                signal,
-                            )
-                          : await musicSourceResolver.resolve(
-                                req.user!.id,
-                                recording,
-                                signal,
-                                provider,
-                                providerTrackId,
-                            )),
+                        : await musicSourceResolver.resolve(
+                              userId,
+                              display,
+                              signal,
+                              provider,
+                              providerTrackId,
+                          ),
             };
         });
     }),

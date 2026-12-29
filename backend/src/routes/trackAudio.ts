@@ -19,6 +19,7 @@ import {
     streamingLimiter,
     ytMusicSearchLimiter,
 } from "../middleware/rateLimiter";
+import { playbackReportLabels } from "../services/playbackFeedback";
 import {
     importTrackAudioAnalysis,
     trackAudioAnalysisInput,
@@ -116,6 +117,124 @@ router.use((_req, res, next) => {
     next();
 });
 router.use(trackAudioArchiveRouter);
+
+const reportStatus = z.enum(["open", "resolved", "dismissed"]);
+const reportId = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
+
+/**
+ * @openapi
+ * /api/track-audio/reports:
+ *   get:
+ *     summary: Page through the shared playback report moderation queue
+ *     tags: [Streaming]
+ *     parameters:
+ *       - { in: query, name: status, schema: { type: string, enum: [open, resolved, dismissed], default: open } }
+ *       - { in: query, name: cursor, schema: { type: string, pattern: '^[a-zA-Z0-9_-]{1,128}$' } }
+ *     responses:
+ *       200: { description: Up to 25 reports and the next cursor (null on the last page) }
+ *       400: { description: Invalid report filter }
+ *       401: { description: Authentication required }
+ *       403: { description: Administrator required }
+ *       429: { description: Administrator request limit reached }
+ */
+router.get(
+    "/reports",
+    adminSurfaceLimiter,
+    requireAuth,
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+        const query = z
+            .object({
+                status: reportStatus.default("open"),
+                cursor: reportId.optional(),
+            })
+            .safeParse(req.query);
+        if (!query.success)
+            return sendRouteError(res, 400, "Invalid report filter");
+        const { status, cursor } = query.data;
+        const rows = await prisma.playbackReport.findMany({
+            where: { status },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+            take: 26,
+            select: {
+                id: true,
+                reason: true,
+                trackId: true,
+                artist: true,
+                title: true,
+                source: true,
+                sourceId: true,
+                sourceKind: true,
+                position: true,
+                duration: true,
+                observedAt: true,
+                user: { select: { username: true } },
+            },
+        });
+        const items = rows
+            .slice(0, 25)
+            .map(({ source, sourceId, reason, ...row }) => {
+                const target = trackAudioTargetSchema.safeParse({
+                    source,
+                    trackId: sourceId,
+                });
+                return {
+                    ...row,
+                    source,
+                    reason:
+                        playbackReportLabels[
+                            reason as keyof typeof playbackReportLabels
+                        ] ?? reason,
+                    target: target.success ? target.data : null,
+                };
+            });
+        return res.json({ items, next: rows.length > 25 ? rows[24].id : null });
+    }),
+);
+
+/**
+ * @openapi
+ * /api/track-audio/reports/{id}:
+ *   patch:
+ *     summary: Resolve, dismiss or reopen a playback report
+ *     tags: [Streaming]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string, pattern: '^[a-zA-Z0-9_-]{1,128}$' } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema: { type: object, additionalProperties: false, required: [status], properties: { status: { type: string, enum: [open, resolved, dismissed] } } }
+ *     responses:
+ *       200: { description: Report status updated }
+ *       400: { description: Invalid report update }
+ *       401: { description: Authentication required }
+ *       403: { description: Administrator required }
+ *       404: { description: Report not found }
+ *       429: { description: Administrator request limit reached }
+ */
+router.patch(
+    "/reports/:id",
+    adminSurfaceLimiter,
+    requireAuth,
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+        const id = reportId.safeParse(req.params.id);
+        const body = z
+            .object({ status: reportStatus })
+            .strict()
+            .safeParse(req.body);
+        if (!id.success || !body.success)
+            return sendRouteError(res, 400, "Invalid report update");
+        const { count } = await prisma.playbackReport.updateMany({
+            where: { id: id.data },
+            data: body.data,
+        });
+        if (!count) return sendRouteError(res, 404, "Report not found");
+        return res.json(body.data);
+    }),
+);
 
 /**
  * @openapi
