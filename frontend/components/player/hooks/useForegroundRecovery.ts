@@ -98,6 +98,16 @@ export function useForegroundRecovery({
             }
 
             if (isPlaybackAutoRestartSuppressed()) return;
+            // A terminal YouTube Music error needs an explicit source reload,
+            // not play() based on a snapshot from a previous track.
+            if (
+                playbackTypeRef.current === "track" &&
+                currentTrackRef.current?.streamSource === "youtube" &&
+                playbackStateMachine.getState() === "ERROR"
+            ) {
+                wasPlayingWhenHiddenRef.current = false;
+                return;
+            }
             consecutiveErrorBreakerRef.current.reset();
             setPlaybackAutoRestartSuppressed(false);
 
