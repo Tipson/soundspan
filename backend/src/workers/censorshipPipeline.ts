@@ -165,6 +165,20 @@ function inspect(input: RawSource) {
     return inspectCensorshipInput(config.music.musicPath, input.catalogPath);
 }
 
+function scannerMtimeMs(modifiedNs: string): number {
+    const epochNs = BigInt(modifiedNs);
+    const nsPerSecond = 1_000_000_000n;
+    let seconds = epochNs / nsPerSecond;
+    let nanos = epochNs % nsPerSecond;
+    // Match fs.Stats.mtime: libuv's timespec has a nonnegative ns component,
+    // and Node adds the split components before rounding the Date to ms.
+    if (nanos < 0n) {
+        seconds -= 1n;
+        nanos += nsPerSecond;
+    }
+    return Math.round(Number(seconds) * 1000 + Number(nanos) / 1_000_000);
+}
+
 function stillMatchesScanner(
     observation: CensorshipInputObservation,
     subject: ClaimedCensorshipRun["sourceSnapshot"]["subject"],
@@ -173,7 +187,7 @@ function stillMatchesScanner(
         (subject.fileSize === null || subject.fileSize === observation.size) &&
         (subject.fileModified === null ||
             new Date(subject.fileModified).getTime() ===
-                Math.round(Number(BigInt(observation.modifiedNs)) / 1_000_000))
+                scannerMtimeMs(observation.modifiedNs))
     );
 }
 

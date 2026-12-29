@@ -373,6 +373,10 @@ test.each([
     ["1000744000", 1001, true],
     ["1000524000", 1001, true],
     ["1001744000", 1001, false],
+    // At this epoch, converting the whole ns value to Number can round .49985 ms to .5 ms.
+    ["1800000000000499850", 1_800_000_000_000, true],
+    ["1800000000000500850", 1_800_000_000_000, false],
+    ["-1000500000", -1000, true],
 ] as const)(
     "matches scanner Date against fractional mtime %s",
     async (modifiedNs, scannerTime, matches) => {
@@ -610,3 +614,16 @@ test.each([
         });
     },
 );
+
+test("rejects a compare pin changed by one nanosecond within the same scanner millisecond", async () => {
+    mockObservations.set(subject.filePath, {
+        ...subjectStamp,
+        modifiedNs: "1000000001",
+    });
+    const { client, jobs } = analyzer(deferredAsr);
+
+    await expect(compute(claimedComparison(), client)).rejects.toMatchObject({
+        code: "INPUT_CHANGED",
+    });
+    expect(jobs).toHaveLength(0);
+});
