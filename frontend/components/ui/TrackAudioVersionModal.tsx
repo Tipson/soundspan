@@ -20,6 +20,9 @@ interface Props {
     trackArtist: string;
     trackDuration: number;
     onClose(): void;
+    /** In this administrative mode lookup is metadata-only; audio comes from an uploaded file. */
+    localDraftOnly?: boolean;
+    onCompareDraft?(versionId: string, signal: AbortSignal): Promise<void>;
 }
 
 function youtubeImportError(error: unknown) {
@@ -183,6 +186,8 @@ export function TrackAudioVersionModal({
     trackArtist,
     trackDuration,
     onClose,
+    localDraftOnly = false,
+    onCompareDraft,
 }: Props) {
     const signal = useRef<AbortController | null>(null);
     const saving = useRef<AbortSignal | null>(null);
@@ -213,6 +218,7 @@ export function TrackAudioVersionModal({
     const [error, setError] = useState("");
     const [sefonError, setSefonError] = useState("");
     const [loadRevision, setLoadRevision] = useState(0);
+    const [showSefon, setShowSefon] = useState(false);
 
     useEffect(() => {
         const controller = new AbortController();
@@ -282,39 +288,62 @@ export function TrackAudioVersionModal({
         <Modal isOpen onClose={onClose} title="Полная версия трека">
             <div className="space-y-4">
                 <p className="break-words font-semibold">{trackName}</p>
-                {versions && canSearchSefon && (
-                    <TrackAudioSefonSearch
-                        key={candidateKey}
-                        target={target}
-                        query={candidateQuery}
-                        saveDisabled={busy || file !== null}
-                        hasDraft={versions.draftId !== null}
-                        importing={operation === "sefon"}
-                        importError={sefonError}
-                        onSelect={(url) => {
-                            if (file !== null) return;
-                            void update(
-                                (signal) =>
-                                    api.importSefonTrackAudio(
-                                        target,
-                                        {
-                                            url,
-                                            duration: trackDuration,
-                                            expectedDraftId: versions.draftId,
-                                        },
-                                        signal,
-                                    ),
-                                sefonImportError,
-                                {
-                                    kind: "sefon",
-                                    onSuccess: () => {
-                                        focusNewDraft.current = true;
-                                    },
-                                },
-                            );
-                        }}
-                    />
+                {localDraftOnly && (
+                    <p className="text-sm text-content-muted">
+                        Поиск показывает только сведения о записях. Загрузите
+                        MP3, который у вас есть право предоставить.
+                    </p>
                 )}
+                {versions && localDraftOnly && canSearchSefon && !showSefon && (
+                    <Button
+                        type="button"
+                        variant="secondary"
+                        onClick={() => setShowSefon(true)}
+                    >
+                        Найти сведения на Sefon
+                    </Button>
+                )}
+                {versions &&
+                    canSearchSefon &&
+                    (!localDraftOnly || showSefon) && (
+                        <TrackAudioSefonSearch
+                            key={candidateKey}
+                            target={target}
+                            query={candidateQuery}
+                            saveDisabled={busy || file !== null}
+                            hasDraft={versions.draftId !== null}
+                            importing={operation === "sefon"}
+                            importError={sefonError}
+                            onSelect={
+                                localDraftOnly
+                                    ? undefined
+                                    : (url) => {
+                                          if (file !== null) return;
+                                          void update(
+                                              (signal) =>
+                                                  api.importSefonTrackAudio(
+                                                      target,
+                                                      {
+                                                          url,
+                                                          duration:
+                                                              trackDuration,
+                                                          expectedDraftId:
+                                                              versions.draftId,
+                                                      },
+                                                      signal,
+                                                  ),
+                                              sefonImportError,
+                                              {
+                                                  kind: "sefon",
+                                                  onSuccess: () => {
+                                                      focusNewDraft.current = true;
+                                                  },
+                                              },
+                                          );
+                                      }
+                            }
+                        />
+                    )}
                 {versions && (
                     <form
                         className="space-y-2"
@@ -384,28 +413,33 @@ export function TrackAudioVersionModal({
                         }}
                         saveDisabled={busy || file !== null}
                         hasDraft={versions.draftId !== null}
-                        onSaveYouTube={(videoId) => {
-                            if (file !== null) return;
-                            void update(
-                                (signal) =>
-                                    api.importYouTubeTrackAudio(
-                                        target,
-                                        {
-                                            videoId,
-                                            duration: trackDuration,
-                                            expectedDraftId: versions.draftId,
-                                        },
-                                        signal,
-                                    ),
-                                youtubeImportError,
-                                {
-                                    kind: "youtube",
-                                    onSuccess: () => {
-                                        focusNewDraft.current = true;
-                                    },
-                                },
-                            );
-                        }}
+                        onSaveYouTube={
+                            localDraftOnly
+                                ? undefined
+                                : (videoId) => {
+                                      if (file !== null) return;
+                                      void update(
+                                          (signal) =>
+                                              api.importYouTubeTrackAudio(
+                                                  target,
+                                                  {
+                                                      videoId,
+                                                      duration: trackDuration,
+                                                      expectedDraftId:
+                                                          versions.draftId,
+                                                  },
+                                                  signal,
+                                              ),
+                                          youtubeImportError,
+                                          {
+                                              kind: "youtube",
+                                              onSuccess: () => {
+                                                  focusNewDraft.current = true;
+                                              },
+                                          },
+                                      );
+                                  }
+                        }
                     />
                 )}
                 {draft && versions?.draftId && (
@@ -420,6 +454,32 @@ export function TrackAudioVersionModal({
                             tabIndex={0}
                             aria-label="Прослушать черновик"
                         />
+                        {onCompareDraft && (
+                            <Button
+                                type="button"
+                                variant="secondary"
+                                disabled={busy || file !== null}
+                                onClick={() => {
+                                    const draftId = versions.draftId;
+                                    if (!draftId) return;
+                                    void update(
+                                        async (signal) => {
+                                            await onCompareDraft(
+                                                draftId,
+                                                signal,
+                                            );
+                                            return versions;
+                                        },
+                                        (error) =>
+                                            hasApiErrorStatus(error, 409)
+                                                ? "Исходник или черновик изменился. Откройте карточку заново."
+                                                : "Не удалось сравнить с черновиком. Проверьте, что он доступен, и повторите попытку.",
+                                    );
+                                }}
+                            >
+                                Сравнить с черновиком
+                            </Button>
+                        )}
                         <Button
                             type="button"
                             disabled={busy || file !== null}

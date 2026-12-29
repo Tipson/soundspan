@@ -176,6 +176,19 @@ describe("envWriter", () => {
         expect(mockRenameSync).not.toHaveBeenCalled();
     });
 
+    it("keeps operator-configured censorship options grouped during env sync", async () => {
+        process.env.ENV_FILE_PATH = "/tmp/soundspan.env";
+        mockReadFileSync.mockReturnValue(
+            "CENSORSHIP_ANALYZER_URL=http://analyzer:8000\nCENSORSHIP_DETECTION_ENABLED=false\n",
+        );
+
+        await writeEnvFile({ PORT: "3006" });
+
+        expect(mockWriteFileSync.mock.calls[0][1]).toContain(
+            "# Censorship Detection\nCENSORSHIP_DETECTION_ENABLED=false\nCENSORSHIP_ANALYZER_URL=http://analyzer:8000\n",
+        );
+    });
+
     it("rejects carriage-return injection without writing the env file", async () => {
         process.env.ENV_FILE_PATH = "/tmp/soundspan.env";
 

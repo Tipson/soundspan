@@ -5,6 +5,7 @@
 - Report censored or shortened web streams from the track menu. Administrators review versions, see confirmed play counts and open the Sefon/manual upload editor without automatic publication.
 - Compare already available audio editions in offline batches and import review evidence with paired timecodes. Search the admin queue and filter by play count, review priority and whether a replacement is published, without presenting the priority as a probability.
 - Run local comparisons for recordings with saved plays, review the result independently of playback reports, and compare exact local snapshots without an external fallback. Keep retired published audio versions so an administrator can preview and explicitly restore them.
+- Optionally scan the local library with a recoverable queue and isolated audio analysis. Administrators can track progress, compare bounded A/B clips with an exact local recording or current draft, and label individual findings without publishing an audio replacement. Detection and automatic scanning are off by default; the review priority is not a calibrated probability.
 
 ## External-service recovery and proxy trust
 

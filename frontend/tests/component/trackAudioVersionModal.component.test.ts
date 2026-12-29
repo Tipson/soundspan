@@ -116,6 +116,108 @@ mock.module("@/lib/api", {
     },
 });
 
+test("detector editor compares the exact local draft without acquiring or publishing audio", async (t) => {
+    searchCandidates.mock.mockImplementationOnce(async () => ({
+        candidates: [
+            {
+                source: "youtube",
+                trackId: "a1B2c3D4efG",
+                title: "Сведения YouTube",
+                artist: "Исполнитель",
+                duration: 225,
+                hint: "uncensored_title",
+                uploadDate: null,
+            },
+        ],
+        unavailable: [],
+    }));
+    searchSefon.mock.mockImplementationOnce(async () => ({
+        candidates: [
+            {
+                url: "https://sefon.pro/mp3/133-other-version/",
+                title: "Сведения Sefon",
+                artist: "Исполнитель",
+                duration: 225,
+            },
+        ],
+    }));
+    const { createRoot } = await import("react-dom/client");
+    const { TrackAudioVersionModal } =
+        await import("../../components/ui/TrackAudioVersionModal");
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    t.after(async () => {
+        await React.act(async () => root.unmount());
+        container.remove();
+    });
+    const onCompareDraft = mock.fn(
+        async (_id: string, _signal: AbortSignal) => {},
+    );
+    await React.act(async () =>
+        root.render(
+            React.createElement(TrackAudioVersionModal, {
+                target: { source: "library", trackId: "track-1" },
+                trackName: "Трек",
+                trackArtist: "Исполнитель",
+                trackDuration: 225,
+                onClose: () => undefined,
+                localDraftOnly: true,
+                onCompareDraft,
+            }),
+        ),
+    );
+    const dialog = document.body.querySelector('[role="dialog"]')!;
+    const buttonByText = (text: string) =>
+        Array.from(dialog.querySelectorAll("button")).find(
+            (button) => button.textContent?.trim() === text,
+        );
+    assert.ok(buttonByText("Загрузить черновик"));
+    assert.ok(buttonByText("Опубликовать для всех"));
+    assert.equal(searchSefon.mock.callCount(), 0);
+    const metadataSearch = dialog.querySelector<HTMLButtonElement>(
+        'section[aria-label="Поиск оригинала"] button',
+    )!;
+    await React.act(async () => metadataSearch.click());
+    await React.act(async () =>
+        buttonByText("Найти сведения на Sefon")!.click(),
+    );
+    assert.match(dialog.textContent ?? "", /Сведения YouTube/);
+    assert.match(dialog.textContent ?? "", /Сведения Sefon/);
+    assert.doesNotMatch(
+        dialog.textContent ?? "",
+        /Заменить черновик|Сохранить в черновик/,
+    );
+    assert.ok(
+        Array.from(dialog.querySelectorAll("audio, iframe")).every((node) =>
+            node.getAttribute("src")?.startsWith("/api/track-audio/versions/"),
+        ),
+    );
+    const uploadInput =
+        dialog.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const mp3 = new File(["fixture MP3"], "owned.mp3", { type: "audio/mpeg" });
+    Object.defineProperty(uploadInput, "files", {
+        configurable: true,
+        value: [mp3],
+    });
+    await React.act(async () =>
+        uploadInput.dispatchEvent(new Event("change", { bubbles: true })),
+    );
+    const publishBefore = publications.length;
+    await React.act(async () => buttonByText("Загрузить черновик")!.click());
+    await React.act(async () => buttonByText("Сравнить с черновиком")!.click());
+    assert.deepEqual(
+        onCompareDraft.mock.calls.map(({ arguments: args }) => args[0]),
+        [second],
+    );
+    assert.equal(publications.length, publishBefore);
+    assert.equal(importCandidate.mock.callCount(), 0);
+    assert.equal(importSefon.mock.callCount(), 0);
+    await React.act(async () => buttonByText("Опубликовать для всех")!.click());
+    assert.deepEqual(publications.splice(publishBefore), [second]);
+    uploads.pop();
+});
+
 test("the audio dialog escapes the clipped player surface", async (t) => {
     const { createRoot } = await import("react-dom/client");
     const { TrackAudioVersionModal } =

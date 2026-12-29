@@ -337,6 +337,17 @@ on the same site or its supported CDN. Set `SEFON_HTTPS_PROXY` to route
 these requests through a trusted HTTP(S) CONNECT proxy. The server checks
 the MP3 format, size and duration before staging it.
 
+### Censorship review editor
+
+The full-version editor opened from **Admin → Медиатека → Проверка цензуры**
+uses YouTube and Sefon search for metadata hints only. It does not import or
+play provider audio in this mode. Upload an authorized local MP3 copy as a draft
+and explicitly select its current UUID for comparison, or select a local track
+by its exact library ID. A matching MBID or ISRC is not authorization to compare
+audio. Comparison and review never publish a draft; publication is a separate
+action in the full-version editor. The search and import flows of the ordinary
+full-version editor and AudioReviews are separate from this detector mode.
+
 ## Last.fm and ListenBrainz Scrobbling
 
 Each user can send their soundspan listening history to Last.fm and/or ListenBrainz. Connections are per user, under **Settings** -> **Scrobbling**. Plays from the web app and from connected Subsonic clients both forward.

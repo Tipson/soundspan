@@ -84,6 +84,14 @@ const QueueDashboardSection = dynamic(
     { loading: renderSectionFallback },
 );
 
+const CensorshipSection = dynamic(
+    () =>
+        import("@/features/censorship/CensorshipSection").then(
+            (mod) => mod.CensorshipSection,
+        ),
+    { loading: renderSectionFallback },
+);
+
 const TestApplicationsSection = dynamic(
     () =>
         import("@/features/settings/components/sections/TestApplicationsSection").then(
@@ -114,7 +122,7 @@ const logger = createFrontendLogger("Admin.Page");
  * Renders the AdminPage component.
  */
 export default function AdminPage() {
-    const { federation } = useFeatures();
+    const { federation, censorshipDetection } = useFeatures();
     const { isAuthenticated, isLoading: authLoading, user } = useAuth();
     const router = useRouter();
     const [isSaving, setIsSaving] = useState(false);
@@ -127,8 +135,11 @@ export default function AdminPage() {
         () => [
             ...getPersonalStreamingAdminSidebarItems(federation),
             { id: "track-audio", label: "Полные версии треков" },
+            ...(censorshipDetection
+                ? [{ id: "censorship", label: "Проверка цензуры" }]
+                : []),
         ],
-        [federation],
+        [federation, censorshipDetection],
     );
 
     const isAdmin = user?.role === "admin";
@@ -255,6 +266,9 @@ export default function AdminPage() {
                         />
                     ),
                     "queue-dashboard": <QueueDashboardSection />,
+                    censorship: (active) => (
+                        <CensorshipSection active={active} />
+                    ),
                     "library-safety": (
                         <LibrarySafetySection
                             settings={systemSettings}

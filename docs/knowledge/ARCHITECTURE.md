@@ -14,6 +14,7 @@
 | Общий контракт   | [media-metadata-contract](../../packages/media-metadata-contract)            | Типы и границы общих медиа-данных                               |
 | YouTube          | [ytmusic-streamer](../../services/ytmusic-streamer)                          | Каталог, extraction и поток аудио                               |
 | Аудиоанализ      | [audio-analyzer](../../services/audio-analyzer/README.md)                    | Анализ доступного аудио                                         |
+| Проверка цензуры | [API](../../backend/src/routes/README.md#local-censorship-review), [sidecar](../../services/censorship-analyzer/README.md) | Админская очередь локальной медиатеки и диагностика по ревизии файла |
 | Embeddings       | [vibe-provider-dclap](../../services/vibe-provider-dclap)                    | Вычисления в зафиксированном пространстве модели                |
 | Flutter          | [mobile/README](../../mobile/README.md)                                      | Native lifecycle, плеер, account scope и локальные загрузки     |
 | Проверки         | [TESTING](../TESTING.md), [TEST_MATRIX](../TEST_MATRIX.md)                   | Реальные команды, области и границы проверки                    |

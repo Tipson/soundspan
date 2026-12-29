@@ -8,6 +8,12 @@ import { logger } from "../utils/logger";
 import { redisClient } from "../utils/redis";
 import { normalizeForFuzzyMatch } from "../utils/artistNormalization";
 import { BRAND_USER_AGENT } from "../config/brand";
+import {
+    collectCensorshipLyricsCandidates,
+    type CensorshipLyricsOptions,
+    type CensorshipLyricsRemoteResult,
+    type CensorshipLyricsResult,
+} from "./censorshipEvidence/lyricsCandidates";
 
 const LRCLIB_BASE_URL = "https://lrclib.net/api";
 const LRCLIB_USER_AGENT = BRAND_USER_AGENT;
@@ -25,6 +31,8 @@ const LRCLIB_BACKOFF_KEY = "lyrics:lrclib:backoff_until";
 const LRCLIB_DEFAULT_429_BACKOFF_SECONDS = 120;
 const LRCLIB_DEFAULT_5XX_BACKOFF_SECONDS = 30;
 const LRCLIB_MAX_BACKOFF_SECONDS = 15 * 60;
+const CENSORSHIP_LRCLIB_BACKOFF_KEY = "lyrics:censorship:lrclib:backoff_until";
+const CENSORSHIP_LRCLIB_MAX_DURATION_DIFFERENCE_SECONDS = 12;
 
 let lrclibActiveRequests = 0;
 let lrclibNextDispatchAt = 0;
@@ -169,6 +177,7 @@ function matchesLrclibRecording(
     artistName: string,
     trackName: string,
     duration?: number,
+    maxDurationDifference = LRCLIB_MAX_DURATION_DIFFERENCE_SECONDS,
 ): boolean {
     if (
         typeof candidate?.artistName !== "string" ||
@@ -179,8 +188,7 @@ function matchesLrclibRecording(
     if (
         hasLyricsDuration(duration) &&
         hasLyricsDuration(candidate.duration) &&
-        Math.abs(candidate.duration - duration) >
-            LRCLIB_MAX_DURATION_DIFFERENCE_SECONDS
+        Math.abs(candidate.duration - duration) > maxDurationDifference
     ) {
         return false;
     }
@@ -282,9 +290,11 @@ function parseRetryAfterSeconds(value: unknown): number | null {
     return remainingSeconds > 0 ? remainingSeconds : 0;
 }
 
-async function getLrclibBackoffUntilMs(): Promise<number> {
+async function getLrclibBackoffUntilMs(
+    key = LRCLIB_BACKOFF_KEY,
+): Promise<number> {
     try {
-        const value = await redisClient.get(LRCLIB_BACKOFF_KEY);
+        const value = await redisClient.get(key);
         if (!value) return 0;
         const parsed = Number(value);
         if (!Number.isFinite(parsed) || parsed <= 0) return 0;
@@ -298,6 +308,7 @@ async function getLrclibBackoffUntilMs(): Promise<number> {
 async function setLrclibBackoff(
     seconds: number,
     reason: string,
+    key = LRCLIB_BACKOFF_KEY,
 ): Promise<void> {
     const clamped = Math.max(
         1,
@@ -306,15 +317,11 @@ async function setLrclibBackoff(
     const backoffUntil = Date.now() + clamped * 1000;
 
     try {
-        const existingUntil = await getLrclibBackoffUntilMs();
+        const existingUntil = await getLrclibBackoffUntilMs(key);
         // Do not shorten an existing backoff period.
         if (existingUntil >= backoffUntil) return;
 
-        await redisClient.setEx(
-            LRCLIB_BACKOFF_KEY,
-            clamped,
-            String(backoffUntil),
-        );
+        await redisClient.setEx(key, clamped, String(backoffUntil));
         logger.warn(
             `[Lyrics] LRCLIB backoff enabled for ${clamped}s (${reason})`,
         );
@@ -877,4 +884,192 @@ export async function clearLyricsCache(trackId: string): Promise<void> {
     await prisma.trackLyrics.deleteMany({
         where: { trackId },
     });
+}
+
+/** Detector-only lookup: internal authorized text, independent from player cache. */
+export function getCensorshipLyricsCandidates(
+    context: LyricsLookupContext,
+    options: CensorshipLyricsOptions = {},
+): Promise<CensorshipLyricsResult> {
+    return collectCensorshipLyricsCandidates(options, {
+        contextCacheKey: buildExternalLyricsCacheKey(context),
+        search: (ids, compareEditions) =>
+            searchCensorshipLyrics(context, ids, compareEditions),
+        get: (key) => redisClient.get(key),
+        set: (key, ttl, entry) => redisClient.setEx(key, ttl, entry),
+    });
+}
+
+async function censorshipLrclibCooldownSeconds(): Promise<number> {
+    const until = Math.max(
+        ...(await Promise.all([
+            getLrclibBackoffUntilMs(),
+            getLrclibBackoffUntilMs(CENSORSHIP_LRCLIB_BACKOFF_KEY),
+        ])),
+    );
+    return Math.max(0, Math.ceil((until - Date.now()) / 1000));
+}
+
+async function searchCensorshipLyrics(
+    context: LyricsLookupContext,
+    approvedIds: ReadonlySet<number>,
+    compareEditions: boolean,
+): Promise<CensorshipLyricsRemoteResult> {
+    const artist = context.artistName?.trim();
+    const title = context.trackName?.trim();
+    const duration = context.duration;
+    if (
+        !artist ||
+        !title ||
+        !hasLyricsDuration(duration) ||
+        !approvedIds.size
+    ) {
+        return { status: "unavailable", reason: "LRCLIB_MISSING_IDENTITY" };
+    }
+    const label = "censorship lyrics search";
+    const deferred = (retryAfterSeconds: number) => ({
+        status: "deferred" as const,
+        reason: "LRCLIB_COOLDOWN",
+        retryAfterSeconds,
+    });
+    const cooldown = await censorshipLrclibCooldownSeconds();
+    if (cooldown > 0) return deferred(cooldown);
+    try {
+        const request = await runLrclibRequest(label, async () => {
+            // The permit is shared with the player. Recheck cooldown after wait.
+            const retry = await censorshipLrclibCooldownSeconds();
+            if (retry > 0) return { retry } as const;
+            const response = await axios.get<unknown>(
+                `${LRCLIB_BASE_URL}/search`,
+                {
+                    params: {
+                        artist_name: artist,
+                        track_name: title,
+                        ...(context.albumName
+                            ? { album_name: context.albumName }
+                            : {}),
+                    },
+                    headers: { "User-Agent": LRCLIB_USER_AGENT },
+                    timeout: 10000,
+                    maxRedirects: 0,
+                    maxContentLength: 1024 * 1024,
+                },
+            );
+            return { data: response.data };
+        });
+        if (!request) return deferred(await censorshipLrclibCooldownSeconds());
+        if (typeof request.retry === "number") return deferred(request.retry);
+        if (!Array.isArray(request.data))
+            return { status: "unavailable", reason: "LRCLIB_INVALID_RESPONSE" };
+        const matches = (request.data as LrclibResponse[])
+            .filter(
+                (candidate) =>
+                    approvedIds.has(candidate?.id) &&
+                    !candidate.instrumental &&
+                    hasLyricsDuration(candidate.duration) &&
+                    matchesLrclibRecording(
+                        candidate,
+                        artist,
+                        title,
+                        duration,
+                        CENSORSHIP_LRCLIB_MAX_DURATION_DIFFERENCE_SECONDS,
+                    ),
+            )
+            .flatMap((entry) => {
+                const plainLyrics =
+                    typeof entry.plainLyrics === "string"
+                        ? entry.plainLyrics.trim() || null
+                        : null;
+                const syncedLyrics =
+                    typeof entry.syncedLyrics === "string"
+                        ? entry.syncedLyrics.trim() || null
+                        : null;
+                if (!plainLyrics && !syncedLyrics) return [];
+                const delta = Math.abs(entry.duration - duration);
+                return [
+                    {
+                        id: `lrclib:${entry.id}`,
+                        kind: "lrclib" as const,
+                        plainLyrics,
+                        syncedLyrics,
+                        delta,
+                        quality:
+                            delta <= LRCLIB_MAX_DURATION_DIFFERENCE_SECONDS
+                                ? ("strict" as const)
+                                : ("weak_length_match" as const),
+                        rank: scoreLrclibCandidate(
+                            {
+                                ...entry,
+                                albumName:
+                                    typeof entry.albumName === "string"
+                                        ? entry.albumName
+                                        : "",
+                                syncedLyrics,
+                            },
+                            context.albumName,
+                        ),
+                    },
+                ];
+            })
+            .sort(
+                (a, b) =>
+                    Number(a.quality !== "strict") -
+                        Number(b.quality !== "strict") ||
+                    b.rank - a.rank ||
+                    a.delta - b.delta ||
+                    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+            );
+        const strict = matches.filter(({ quality }) => quality === "strict");
+        const selected = compareEditions || !strict.length ? matches : strict;
+        return selected.length
+            ? { status: "found", matches: selected }
+            : { status: "no_match" };
+    } catch (error: unknown) {
+        const { response, code } = (error ?? {}) as {
+            response?: { status?: number; headers?: Record<string, unknown> };
+            code?: string;
+        };
+        const status = response?.status;
+        if (status === 404) return { status: "no_match" };
+        if (
+            status === 429 ||
+            (typeof status === "number" && status >= 500 && status < 600)
+        ) {
+            const seconds =
+                parseRetryAfterSeconds(response?.headers?.["retry-after"]) ??
+                (status === 429
+                    ? LRCLIB_DEFAULT_429_BACKOFF_SECONDS
+                    : LRCLIB_DEFAULT_5XX_BACKOFF_SECONDS);
+            const retryAfterSeconds = Math.max(
+                1,
+                Math.min(LRCLIB_MAX_BACKOFF_SECONDS, seconds),
+            );
+            await setLrclibBackoff(retryAfterSeconds, label);
+            return {
+                status: "deferred",
+                reason:
+                    status === 429
+                        ? "LRCLIB_RATE_LIMIT"
+                        : "LRCLIB_UPSTREAM_ERROR",
+                retryAfterSeconds,
+            };
+        }
+        if (status === undefined) {
+            const reason =
+                code === "ECONNABORTED" || code === "ETIMEDOUT"
+                    ? "LRCLIB_TIMEOUT"
+                    : "LRCLIB_NETWORK_ERROR";
+            await setLrclibBackoff(
+                LRCLIB_DEFAULT_5XX_BACKOFF_SECONDS,
+                label,
+                CENSORSHIP_LRCLIB_BACKOFF_KEY,
+            );
+            return {
+                status: "deferred",
+                reason,
+                retryAfterSeconds: LRCLIB_DEFAULT_5XX_BACKOFF_SECONDS,
+            };
+        }
+        return { status: "unavailable", reason: "LRCLIB_UNAVAILABLE" };
+    }
 }

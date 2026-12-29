@@ -86,10 +86,14 @@ router.get(
  *           application/json:
  *             schema:
  *               type: object
+ *               required: [censorshipDetection]
  *               properties:
  *                 audius:
  *                   type: boolean
  *                   description: Audius is available to the authenticated account.
+ *                 censorshipDetection:
+ *                   type: boolean
+ *                   description: Whether censorship detection is enabled by the operator. This is not a sidecar health or authorization check.
  *                 importDrafts:
  *                   type: object
  *                   additionalProperties: false
@@ -161,6 +165,7 @@ router.get("/features", requireAuth, async (req, res) => {
             autoPlaylists: config.features.autoPlaylists,
             federation: config.features.federation,
             audius: isAudiusEnabledForUser(req.user!.id),
+            censorshipDetection: config.censorship.enabled,
             loudnessTargetLufs: config.loudnessTargetLufs,
         });
     } catch (error: any) {

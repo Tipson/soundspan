@@ -74,6 +74,7 @@ not a router; it pins one representation for each YouTube playback attempt.
 | Route File                                 | Mounted Prefixes                                                                                      |
 | ------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
 | `backend/src/routes/admin.ts`              | `/api/admin`                                                                                          |
+| `backend/src/routes/adminCensorship.ts`   | `/api/admin/censorship` (opt-in local analysis, review, comparison and diagnostic previews)             |
 | `backend/src/routes/adminLibraryHealthPurge.ts` | Library-health purge handler; not a router                                                       |
 | `backend/src/routes/adminRecommendationTrace.ts` | `/api/admin/recommendation-trace` (read-only exact-account diagnostics; interactive-admin handler) |
 | `backend/src/routes/analysis.ts`           | `/api/analysis`                                                                                       |
@@ -284,6 +285,35 @@ stays rate limited (`apiLimiter`) and returns
 - `FEDERATION_ENABLED`: `/api/federation/v1`, `/api/federation/admin`, consumer sync/health jobs, and federated playback/cover branches
 - `FEATURE_REQUESTS`: `/api/requests` (Helm value: `config.features.requests`)
 - `FEATURE_AUDIUS` / `AUDIUS_PREVIEW_USER_ID`: `/api/audius` (default off). The authenticated account must be eligible by the same rule used by `/api/system/features`. The separate search shelf and personal playback use a limited set of approved media nodes. See `docs/AUDIUS.md` for proxy and browser verification requirements.
+
+### Local censorship review
+
+`CENSORSHIP_DETECTION_ENABLED` defaults to `false`. The disabled prefix returns
+404 with `FEATURE_DISABLED`. When enabled, the surface is admin-rate-limited,
+requires authentication and the administrator role, and marks responses
+`Cache-Control: private, no-store`. Writes and both preview methods require an
+interactive administrator session and reject API key transport.
+
+| Method and path (under `/api/admin/censorship`) | Contract |
+| --- | --- |
+| `POST /scans` | `202 {scanId,state}`. Use `{scope:"ids",trackIds,mode}` (1–100 distinct exact IDs) or `{scope:"library",mode}`. `mode` is `if_changed` or `force`. Only one library scan can be active. |
+| `GET /scans/{scanId}` / `DELETE /scans/{scanId}` | Read scan state, scope, counts and discovery progress; or request idempotent cancellation (`202`). Work shared with another active scan is not cancelled. |
+| `GET /tracks` | Filter by `q`, `jobState`, `decision`, `reviewState`, `kind`, `minPriority` or `minProbability`. `sort` accepts `priority_desc` (default), `probability_desc`, `updated_desc`. `limit` is 1–100 (default 30). Reuse `nextCursor` with the same filters and sort. |
+| `GET /tracks/{trackId}` | Returns the exact local target, latest run, result, stale state, review revision, verdict, events and references. Use `?runId=…` for a run belonging to that track. Before a result exists, `resultRun` is null and events and references are empty. |
+| `POST /tracks/{trackId}/reviews` | `201 {reviewId,reviewRevision}`. Include `runId`, `scope`, `label` and `expectedReviewRevision`; `eventId` is required for `EVENT` and forbidden for `TRACK`. Optional `note` is at most 500 characters. A conflicting review revision returns `STALE_REVIEW`. |
+| `POST /tracks/{trackId}/compare` | `202 {runId}`. Send the current `baseRunId` and either `{kind:"library",trackId}` or `{kind:"draft",versionId}`. The draft must be the current MP3 draft UUID for that exact library track. Paths and URLs are not accepted. |
+| `POST /runs/{runId}/events/{eventId}/preview` | Body `{side:"target" \| "reference"}`. `202 {state:"queued",retryAfterSeconds}` or `200 {state:"ready"}`. |
+| `GET /runs/{runId}/events/{eventId}/preview` | `?side=target` or `?side=reference`; returns `200 audio/mpeg` for a ready clip (up to 30 seconds), `404 PREVIEW_NOT_READY` if absent, or `409 STALE_INPUT` for stale media. Reference playback requires a stored interval on the reference timeline. No `Play` is created. |
+
+Scan creation, review and comparison require a UUID `Idempotency-Key`. Reusing
+that key for different input in the operation's namespace returns `409
+IDEMPOTENCY_CONFLICT`. Event times are integer milliseconds on the source's own
+timeline (`[startMs, endMs)`). `priority` is an ordering score from 0 to 100;
+`pCensored` and `calibrationId` are null without a validated calibration.
+`INSUFFICIENT` describes limited evidence, not a clean recording.
+
+This API does not replace the listener reports, saved-play gate or batch results
+in `/api/track-audio`, and cannot publish a draft. See the [editor boundary](../../../docs/INTEGRATIONS.md#censorship-review-editor).
 
 ## Conventions
 

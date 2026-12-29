@@ -1,6 +1,7 @@
 import Bull from "bull";
 import { logger } from "../utils/logger";
 import { config } from "../config";
+import type { CensorshipDelivery } from "../services/censorshipRuns/types";
 
 const log = logger.child("BullQueues");
 
@@ -204,6 +205,19 @@ export const remoteAnalysisQueue = new Bull("remote-analysis-hot-set", {
     },
 });
 
+/** Bull only wakes the detector; SQL owns processing, retries, and recovery. */
+export const censorshipQueue = config.censorship?.enabled
+    ? new Bull<CensorshipDelivery>("censorship", {
+          redis: redisConfig,
+          settings: { ...defaultQueueSettings, lockDuration: 120_000 },
+          defaultJobOptions: {
+              attempts: 1,
+              removeOnComplete: 100,
+              removeOnFail: 100,
+          },
+      })
+    : undefined;
+
 // Export all queues for monitoring
 export const queues = [
     scanQueue,
@@ -219,6 +233,7 @@ export const queues = [
     artistExpansionQueue,
     scrobbleQueue,
     remoteAnalysisQueue,
+    ...(censorshipQueue ? [censorshipQueue] : []),
 ];
 
 // Add error handlers to all queues to prevent unhandled exceptions
