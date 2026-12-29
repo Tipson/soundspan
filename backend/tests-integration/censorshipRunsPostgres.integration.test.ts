@@ -623,14 +623,26 @@ describeWithPostgres(
                 where: { id: runId },
             });
             expect(saved.sourceSnapshot).toMatchObject({
-                comparePins: {
-                    subject: admitted.subject.stamp,
-                    reference: admitted.reference.stamp,
+                reference: {
+                    kind: "library",
+                    trackId: referenceTrack,
+                    subject: { pathFingerprint: digest(changedPath) },
                 },
-                reference: { kind: "library", trackId: referenceTrack },
             });
             expect(JSON.stringify(saved.sourceSnapshot)).not.toContain(
-                digest(changedPath),
+                changedPath,
+            );
+            expect(JSON.stringify(saved.sourceSnapshot)).not.toContain(
+                digest(initialPath),
+            );
+            // Exact equality excludes either path digest from the physical pins.
+            expect(saved.sourceSnapshot).toEqual(
+                expect.objectContaining({
+                    comparePins: {
+                        subject: admitted.subject.stamp,
+                        reference: admitted.reference.stamp,
+                    },
+                }),
             );
         });
 
@@ -766,7 +778,6 @@ describeWithPostgres(
                 data: {
                     updatedAt: changed,
                     analysisStatus: "completed",
-                    filePath: "same-audio.mp3",
                 },
             });
             await expect(
@@ -776,11 +787,12 @@ describeWithPostgres(
             ).resolves.toMatchObject({ associated: 0 });
             await expect(prisma.censorshipRun.count()).resolves.toBe(1);
 
+            const changedPath = "same-audio.mp3";
             await prisma.track.update({
                 where: { id: track },
                 data: {
                     updatedAt: new Date(now.getTime() + 7 * 60_000),
-                    title: "new title",
+                    filePath: changedPath,
                 },
             });
             await expect(
@@ -788,11 +800,67 @@ describeWithPostgres(
                     new Date(now.getTime() + 10 * 60_000),
                 ),
             ).resolves.toMatchObject({ associated: 1 });
+            const changedRun = await prisma.censorshipRun.findFirstOrThrow({
+                where: { trackId: track, generation: 2 },
+            });
+            expect(changedRun).toMatchObject({
+                requestedById: null,
+                sourceSnapshot: {
+                    subject: {
+                        audioRevision,
+                        pathFingerprint: digest(changedPath),
+                    },
+                },
+            });
+            await expect(prisma.censorshipRun.count()).resolves.toBe(2);
+            const changedLease = await claimOne(
+                new Date(now.getTime() + 10 * 60_000),
+            );
+            expect(changedLease.runId).toBe(changedRun.id);
+            await expect(
+                finishCensorshipRun(
+                    changedLease,
+                    completion,
+                    new Date(now.getTime() + 10 * 60_000),
+                ),
+            ).resolves.toBe("COMPLETED");
+            await expect(
+                planCensorshipAutoscanTick(
+                    new Date(now.getTime() + 15 * 60_000),
+                ),
+            ).resolves.toMatchObject({ associated: 0 });
+            await expect(prisma.censorshipRun.count()).resolves.toBe(2);
+
+            // Confirm an unchanged row is examined during overlap, not just skipped by the cursor.
+            await prisma.track.update({
+                where: { id: track },
+                data: { updatedAt: new Date(now.getTime() + 19 * 60_000) },
+            });
+            await expect(
+                planCensorshipAutoscanTick(
+                    new Date(now.getTime() + 20 * 60_000),
+                ),
+            ).resolves.toMatchObject({ incrementalExamined: 1, associated: 0 });
+            await expect(prisma.censorshipRun.count()).resolves.toBe(2);
+
+            await prisma.track.update({
+                where: { id: track },
+                data: {
+                    updatedAt: new Date(now.getTime() + 22 * 60_000),
+                    title: "new title",
+                },
+            });
+            await expect(
+                planCensorshipAutoscanTick(
+                    new Date(now.getTime() + 25 * 60_000),
+                ),
+            ).resolves.toMatchObject({ associated: 1 });
             expect(
                 await prisma.censorshipRun.findFirstOrThrow({
-                    where: { trackId: track, generation: 2 },
+                    where: { trackId: track, generation: 3 },
                 }),
             ).toMatchObject({ requestedById: null });
+            await expect(prisma.censorshipRun.count()).resolves.toBe(3);
         });
 
         it("resumes same-timestamp discovery in bounded pages across parallel ticks and catches late commits", async () => {
