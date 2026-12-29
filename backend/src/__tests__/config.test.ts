@@ -123,6 +123,117 @@ describe("config module", () => {
         }
     }
 
+    describe("censorship detection", () => {
+        const unset = {
+            CENSORSHIP_DETECTION_ENABLED: undefined,
+            CENSORSHIP_AUTOSCAN_ENABLED: undefined,
+            CENSORSHIP_ANALYZER_URL: undefined,
+            CENSORSHIP_WORKER_CONCURRENCY: undefined,
+            CENSORSHIP_ASR_PROFILE: undefined,
+            CENSORSHIP_MAX_DURATION_SECONDS: undefined,
+            CENSORSHIP_SCRATCH_MAX_MIB: undefined,
+            CENSORSHIP_CACHE_MAX_MIB: undefined,
+        };
+
+        it("defaults to disabled, no analyzer, and bounded resource defaults", async () => {
+            const { config } = await loadConfigModule(unset);
+            expect(config).toHaveProperty("censorship", {
+                enabled: false,
+                autoscanEnabled: false,
+                analyzerUrl: undefined,
+                workerConcurrency: 1,
+                asrProfile: "cpu-small-int8",
+                maxDurationSeconds: 900,
+                scratchMaxMib: 2048,
+                cacheMaxMib: 10240,
+            });
+        });
+
+        it("binds explicitly configured limits and normalizes the internal URL", async () => {
+            const { config } = await loadConfigModule({
+                BACKEND_PROCESS_ROLE: "worker",
+                CENSORSHIP_DETECTION_ENABLED: "true",
+                CENSORSHIP_AUTOSCAN_ENABLED: "true",
+                CENSORSHIP_ANALYZER_URL: " https://censorship-analyzer:8000/ ",
+                CENSORSHIP_WORKER_CONCURRENCY: "2",
+                CENSORSHIP_ASR_PROFILE: "gpu-medium-fp16",
+                CENSORSHIP_MAX_DURATION_SECONDS: "1200",
+                CENSORSHIP_SCRATCH_MAX_MIB: "4096",
+                CENSORSHIP_CACHE_MAX_MIB: "20480",
+            });
+            expect(config).toHaveProperty("censorship", {
+                enabled: true,
+                autoscanEnabled: true,
+                analyzerUrl: "https://censorship-analyzer:8000",
+                workerConcurrency: 2,
+                asrProfile: "gpu-medium-fp16",
+                maxDurationSeconds: 1200,
+                scratchMaxMib: 4096,
+                cacheMaxMib: 20480,
+            });
+        });
+
+        it("permits an enabled API-only process without a sidecar address", async () => {
+            const { config } = await loadConfigModule({
+                ...unset,
+                BACKEND_PROCESS_ROLE: "API",
+                CENSORSHIP_DETECTION_ENABLED: "true",
+                CENSORSHIP_ANALYZER_URL: "",
+            });
+            expect(config).toHaveProperty("censorship.enabled", true);
+            expect(config).toHaveProperty("censorship.analyzerUrl", undefined);
+        });
+
+        it.each([undefined, "all", "worker"])(
+            "requires a sidecar address when enabled in role %s",
+            async (role) => {
+                await expectStartupValidationFailure(
+                    {
+                        ...unset,
+                        BACKEND_PROCESS_ROLE: role,
+                        CENSORSHIP_DETECTION_ENABLED: "true",
+                        CENSORSHIP_ANALYZER_URL: "  ",
+                    },
+                    "CENSORSHIP_ANALYZER_URL is required",
+                );
+            },
+        );
+
+        it.each([
+            "http://test-user:test-password@censorship-analyzer:8000",
+            "http://@censorship-analyzer:8000",
+            "ftp://censorship-analyzer",
+            "http:/censorship-analyzer:8000",
+            "http://censorship-analyzer:8000?",
+            "http://censorship-analyzer:8000#",
+            "http://censorship-analyzer:8000/v1/jobs",
+        ])("rejects unsafe analyzer URL %s without logging it", async (url) => {
+            await expectStartupValidationFailure(
+                { ...unset, CENSORSHIP_ANALYZER_URL: url },
+                "CENSORSHIP_ANALYZER_URL must be a valid HTTP(S) origin",
+            );
+            expect(JSON.stringify(mockLoggerError.mock.calls)).not.toContain(
+                url,
+            );
+        });
+
+        it.each([
+            ["CENSORSHIP_DETECTION_ENABLED", "yes"],
+            ["CENSORSHIP_AUTOSCAN_ENABLED", "1"],
+            ["CENSORSHIP_WORKER_CONCURRENCY", "3"],
+            ["CENSORSHIP_ASR_PROFILE", "unsupported"],
+            ["CENSORSHIP_MAX_DURATION_SECONDS", "1.5"],
+            ["CENSORSHIP_MAX_DURATION_SECONDS", "1801"],
+            ["CENSORSHIP_SCRATCH_MAX_MIB", "0"],
+            ["CENSORSHIP_CACHE_MAX_MIB", "9007199254740992"],
+        ])("rejects invalid %s", async (key, value) => {
+            await expectStartupValidationFailure(
+                { ...unset, [key]: value },
+                key,
+            );
+        });
+    });
+
     it.each([
         [undefined, false],
         ["false", false],

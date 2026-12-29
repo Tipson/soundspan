@@ -1,0 +1,6 @@
+# DSP/HTTP runtime. Resolve with Python 3.12 and hash all transitive packages.
+fastapi==0.169.0
+httpx==0.29.0
+numpy==2.5.5
+pydantic==2.14.4
+uvicorn==0.58.0

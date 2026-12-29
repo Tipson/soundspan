@@ -1,3 +1,5 @@
+import { Router } from "express";
+
 describe("api entrypoint runtime behavior", () => {
     const originalEnv = process.env;
     const originalExit = process.exit;
@@ -90,6 +92,7 @@ describe("api entrypoint runtime behavior", () => {
             redisUrl?: string;
             docsPublic?: boolean;
             adminResetPassword?: string;
+            censorship?: { enabled: boolean };
             discover?: {
                 mode: "legacy" | "recommendation";
             };
@@ -247,6 +250,7 @@ describe("api entrypoint runtime behavior", () => {
             streaming: { traceEnabled: false },
             adminResetPassword: undefined,
             discover: { mode: "recommendation" },
+            censorship: { enabled: false },
             ...(configOverrides || {}),
             features: {
                 audioAnalysis: true,
@@ -402,6 +406,13 @@ describe("api entrypoint runtime behavior", () => {
         jest.doMock("../services/coalescedLibraryScan", () => ({
             closeCoalescedLibraryScanRedis,
         }));
+        const censorshipRouter = Router();
+        const createConfiguredCensorshipRouter = jest.fn(
+            () => censorshipRouter,
+        );
+        jest.doMock("../services/censorshipAdminRuntime", () => ({
+            createConfiguredCensorshipRouter,
+        }));
 
         for (const routeModule of routeModules) {
             jest.doMock(routeModule, () => ({
@@ -451,6 +462,8 @@ describe("api entrypoint runtime behavior", () => {
             logPlayRequestStage,
             mobileDiagnosticsRouter,
             createMobileDiagnosticsRouter,
+            censorshipRouter,
+            createConfiguredCensorshipRouter,
             sendDiagnosticAlert,
             sessionMiddleware,
             redisStoreCtor,
@@ -774,6 +787,31 @@ describe("api entrypoint runtime behavior", () => {
         expect(mocks.ensureFederationIdentity).toHaveBeenCalledTimes(1);
     });
 
+    it("mounts a FEATURE_DISABLED 404 for admin censorship by default", async () => {
+        process.env = { ...originalEnv, BACKEND_PROCESS_ROLE: "api" };
+        jest.spyOn(process, "on").mockImplementation(() => process);
+        process.exit = jest.fn() as any;
+        const mocks = setupApiEntrypointMocks();
+
+        require("../index");
+        await flushPromises();
+
+        const mounts = mocks.app.use.mock.calls.filter(
+            ([prefix]) => prefix === "/api/admin/censorship",
+        );
+        expect(mounts).toEqual([
+            ["/api/admin/censorship", expect.any(Function)],
+        ]);
+        const res = createJsonRes();
+        mounts[0][1]({}, res);
+        expect(res.statusCode).toBe(404);
+        expect(res.body).toEqual({
+            error: "feature disabled",
+            code: "FEATURE_DISABLED",
+        });
+        expect(mocks.createConfiguredCensorshipRouter).not.toHaveBeenCalled();
+    });
+
     it("mounts every API prefix behind its expected limiter and router (mount contract)", async () => {
         process.env = {
             ...originalEnv,
@@ -786,7 +824,9 @@ describe("api entrypoint runtime behavior", () => {
         );
         process.exit = jest.fn() as any;
 
-        const mocks = setupApiEntrypointMocks();
+        const mocks = setupApiEntrypointMocks({
+            configOverrides: { censorship: { enabled: true } },
+        });
 
         // eslint-disable-next-line @typescript-eslint/no-var-requires
         require("../index");
@@ -871,6 +911,10 @@ describe("api entrypoint runtime behavior", () => {
             ],
             "/api/browse": ["api-limiter", route("../routes/browse")],
             "/api/analysis": ["api-limiter", route("../routes/analysis")],
+            "/api/admin/censorship": [
+                "admin-surface-limiter",
+                mocks.censorshipRouter,
+            ],
             "/api/admin": ["admin-surface-limiter", route("../routes/admin")],
             "/api/library-health": [
                 "admin-surface-limiter",
@@ -947,6 +991,10 @@ describe("api entrypoint runtime behavior", () => {
         });
         const registration = mocks.app.use.mock.calls.map(
             (args: unknown[]) => args[0],
+        );
+        expect(mocks.createConfiguredCensorshipRouter).toHaveBeenCalledTimes(1);
+        expect(registration.indexOf("/api/admin/censorship")).toBeLessThan(
+            registration.indexOf("/api/admin"),
         );
         expect(registration).toContain("json-middleware");
         expect(registration.indexOf("/api/client-diagnostics")).toBeLessThan(

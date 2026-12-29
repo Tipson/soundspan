@@ -1387,6 +1387,11 @@ export function startWorkers(): void {
     registerImportQueueEvents();
     registerSchedulerQueueEvents();
     startRemoteAnalysisWorker(recordQueueProcessorEvent);
+    if (config.censorship?.enabled) {
+        require("./censorshipWorker").startCensorshipWorker(
+            recordQueueProcessorEvent,
+        );
+    }
     startPlayScrobbleDispatchMaintenance();
     log.debug("Worker processors registered and event handlers attached");
     startWorkerSchedules();
@@ -1400,6 +1405,9 @@ export async function shutdownWorkers(): Promise<void> {
     log.debug("Shutting down workers...");
 
     await stopRemoteAnalysisWorker();
+    if (config.censorship?.enabled) {
+        await require("./censorshipWorker").stopCensorshipWorker();
+    }
     await stopPlayScrobbleDispatchMaintenance();
 
     // Stop unified enrichment worker

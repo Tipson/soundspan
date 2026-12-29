@@ -22,6 +22,7 @@ model MusicSourceConnection {
 }
 
 model User {
+  audioReports               TrackAudioReport[]
   id                        String                     @id @default(cuid())
   username                  String                     @unique
   displayName               String?
@@ -87,6 +88,9 @@ model User {
   savedMusicEntities        SavedMusicEntity[]
   recommendationGenerations RecommendationGeneration[]
   recommendationExposures   RecommendationExposure[]
+  censorshipRuns            CensorshipRun[]
+  censorshipReviews         CensorshipReview[]
+  censorshipScans           CensorshipScan[]
 }
 
 model UserSettings {
@@ -547,11 +551,14 @@ model Track {
   fingerprint                 TrackFingerprint?
   lyrics                      TrackLyrics?
   syncGroups                  SyncGroup[]          @relation("SyncGroupTrack")
+  censorshipTarget            CensorshipTarget?
+  censorshipScanItems         CensorshipScanItem[]
 
   @@unique([peerId, remoteId])
   @@index([albumId])
   @@index([albumId, discNo, trackNo])
   @@index([fileModified])
+  @@index([updatedAt, id])
   @@index([title])
   @@index([searchVector], type: Gin)
   @@index([analysisStatus])
@@ -576,6 +583,86 @@ model TrackAudioVersion {
   publishedId String? @unique
 
   @@id([source, trackId])
+}
+
+/// A retired publication whose original bytes are retained for administration.
+model TrackAudioArchivedVersion {
+  id         String   @id
+  source     String
+  trackId    String
+  archivedAt DateTime @default(now())
+
+  @@index([source, trackId, archivedAt])
+}
+
+enum TrackAudioReviewStatus {
+  PENDING
+  CENSORED
+  DISMISSED
+}
+
+/// Review applies to this exact published file or the standard catalog stream, never the draft.
+model TrackAudioRevision {
+  id        String                 @id @default(cuid())
+  source    String
+  trackId   String
+  version   String
+  status    TrackAudioReviewStatus @default(PENDING)
+  plays     Play[]
+  reports   TrackAudioReport[]
+
+  @@unique([source, trackId, version])
+  @@index([status, id])
+}
+
+/// Listener-supplied search hints, not authoritative catalog metadata.
+model TrackAudioReport {
+  revisionId String
+  userId     String
+  title      String
+  artist     String
+  duration   Float
+  createdAt  DateTime           @default(now())
+  revision   TrackAudioRevision @relation(fields: [revisionId], references: [id], onDelete: Cascade)
+  user       User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([revisionId, userId])
+  @@index([userId])
+}
+
+enum TrackAudioAnalysisMatch {
+  same_recording
+  uncertain
+  different_recording
+}
+
+enum TrackAudioAnalysisDecision {
+  confirmed
+  dismissed
+  uncertain
+}
+
+/// Immutable offline evidence with a separate administrator decision, never attributed to a Play.
+model TrackAudioAnalysis {
+  id                      String                      @id @default(cuid())
+  source                  String
+  trackId                 String
+  referenceTrackId        String
+  candidateLibraryTrackId String?
+  sourceVersion           String
+  analyzerVersion         String
+  currentSha256           String
+  referenceSha256         String
+  match                   TrackAudioAnalysisMatch
+  priority                Int?
+  probability             Float?
+  events                  Json
+  createdAt               DateTime                    @default(now())
+  decision                TrackAudioAnalysisDecision?
+  decisionAt              DateTime?
+
+  @@unique([source, trackId, referenceTrackId, sourceVersion, analyzerVersion, currentSha256, referenceSha256], name: "input", map: "TrackAudioAnalysis_input_key")
+  @@index([source, trackId, createdAt(sort: Desc), id(sort: Desc)], map: "TrackAudioAnalysis_target_latest_idx")
 }
 
 model TrackFingerprint {
@@ -788,6 +875,8 @@ model PlayScrobbleDispatch {
 }
 
 model Play {
+  audioRevisionId            String?
+  audioRevision              TrackAudioRevision?       @relation(fields: [audioRevisionId], references: [id], onDelete: SetNull)
   id                         String                    @id @default(cuid())
   userId                     String
   trackId                    String?
@@ -820,6 +909,7 @@ model Play {
 
   @@index([userId, playedAt])
   @@index([trackId])
+  @@index([audioRevisionId])
   @@index([attributedExposureId])
   @@index([trackTidalId])
   @@index([trackYtMusicId])
@@ -1967,4 +2057,267 @@ model AnalysisAssetLease {
 
   @@index([status, expiresAt])
   @@index([canonicalRecordingId, createdAt])
+}
+
+enum CensorshipRunState {
+  QUEUED
+  RUNNING
+  RETRY_WAIT
+  COMPLETED
+  FAILED
+  SUPERSEDED
+  CANCELLED
+}
+
+enum CensorshipStage {
+  PREPARE
+  QUICK
+  ASR
+  COMPARE
+  FINALIZE
+}
+
+enum CensorshipMachineDecision {
+  SUSPECTED
+  NO_FINDINGS
+  INSUFFICIENT
+}
+
+enum CensorshipReferenceKind {
+  AUDIO_LIBRARY
+  AUDIO_DRAFT
+  LYRICS_LRCLIB
+  LYRICS_EMBEDDED
+  LYRICS_PROVIDED
+  REPORT_HINT
+}
+
+enum CensorshipEventKind {
+  BLEEP
+  MUTE_MIX
+  MASK_OR_VOCAL_MUTE
+  CUT_OR_INSERT
+  REVOICED
+  TEXT_DIFFERENCE
+  VERSION_DIFFERENCE
+}
+
+enum CensorshipReviewScope {
+  TRACK
+  EVENT
+}
+
+enum CensorshipReviewLabel {
+  CENSORED
+  NO_CENSORSHIP
+  DIFFERENT_VERSION
+  UNDETERMINED
+  MUTED
+  BLEEPED
+  REVOICED
+  CUT
+  MASKED
+  WORD_PRESENT
+  ARTISTIC_EFFECT
+  UNCLEAR
+}
+
+enum CensorshipScanScope {
+  IDS
+  LIBRARY
+  COMPARE
+}
+
+enum CensorshipScanMode {
+  IF_CHANGED
+  FORCE
+}
+
+enum CensorshipScanState {
+  QUEUED
+  RUNNING
+  COMPLETED
+  CANCELLED
+}
+
+/// PostgreSQL-owned current generation and independently retained result.
+model CensorshipTarget {
+  trackId        String          @id
+  generation     Int             @default(0)
+  /// Pointers update atomically with the relevant run; never taken from caller input.
+  latestRunId    String?
+  resultRunId    String?
+  reviewRevision Int             @default(0)
+  updatedAt      DateTime        @updatedAt @db.Timestamptz(3)
+  track          Track           @relation(fields: [trackId], references: [id], onDelete: Cascade)
+  runs           CensorshipRun[]
+}
+
+/// Lease, outbox metadata and immutable inputs for one generation.
+model CensorshipRun {
+  id                 String                    @id @default(cuid())
+  trackId            String
+  generation         Int
+  connectorSource    String                    @default("library")
+  state              CensorshipRunState        @default(QUEUED)
+  stage              CensorshipStage           @default(PREPARE)
+  inputRevision      String
+  audioRevision      String?
+  referenceSetHash   String?
+  pipelineVersion    String
+  rulesVersion       String
+  dictionaryVersion  String
+  modelVersion       String?
+  calibrationId      String?
+  sourceSnapshot     Json
+  observedInputs     Json?
+  attempts           Int                       @default(0)
+  deliverySeq        Int                       @default(0)
+  availableAt        DateTime                  @default(now()) @db.Timestamptz(3)
+  dispatchedAt       DateTime?                 @db.Timestamptz(3)
+  leaseUntil         DateTime?                 @db.Timestamptz(3)
+  leaseToken         String?
+  priority           Int?
+  pCensored          Float?
+  machineDecision    CensorshipMachineDecision?
+  coverage           Json?
+  reasonCodes        String[]                  @default([])
+  lastErrorCode      String?
+  requestedById      String?
+  createdAt          DateTime                  @default(now()) @db.Timestamptz(3)
+  startedAt          DateTime?                 @db.Timestamptz(3)
+  finishedAt         DateTime?                 @db.Timestamptz(3)
+  target             CensorshipTarget         @relation(fields: [trackId], references: [trackId], onDelete: Cascade)
+  requestedBy        User?                    @relation(fields: [requestedById], references: [id], onDelete: SetNull)
+  references         CensorshipReference[]
+  events             CensorshipEvent[]
+  reviews            CensorshipReview[]
+  scanItems          CensorshipScanItem[]
+
+  @@unique([trackId, generation])
+  @@unique([trackId, id])
+  @@index([state, availableAt, id])
+  @@index([state, leaseUntil])
+  @@index([machineDecision, priority, id])
+  @@index([pCensored, id])
+}
+
+/// Provenance metadata and exact ID locators, not source audio or full text.
+model CensorshipReference {
+  id          String                  @id @default(cuid())
+  runId       String
+  kind        CensorshipReferenceKind
+  sourceId    String?
+  locator     Json
+  contentHash String?
+  familyId    String?
+  quality     String?
+  fetchedAt   DateTime?               @db.Timestamptz(3)
+  provenance  Json
+  run         CensorshipRun           @relation(fields: [runId], references: [id], onDelete: Cascade)
+  events      CensorshipEvent[]
+
+  @@unique([runId, id])
+  @@index([runId])
+}
+
+/// Evidence for one interval in the target file's timeline.
+model CensorshipEvent {
+  id               String               @id @default(cuid())
+  runId            String
+  stableKey        String
+  clusterKey       String
+  kind             CensorshipEventKind
+  isControl        Boolean              @default(false)
+  startMs          Int
+  endMs            Int
+  uncertaintyMs    Int
+  referenceId      String?
+  referenceStartMs Int?
+  referenceEndMs   Int?
+  eventScore       Int
+  evidence         Json
+  counterEvidence  Json
+  run              CensorshipRun        @relation(fields: [runId], references: [id], onDelete: Cascade)
+  reference        CensorshipReference? @relation(fields: [runId, referenceId], references: [runId, id], onDelete: Cascade)
+  reviews          CensorshipReview[]
+
+  @@unique([runId, id])
+  @@unique([runId, stableKey])
+  @@index([runId, startMs])
+}
+
+/// Append-only human review; does not change automated evidence or score.
+model CensorshipReview {
+  id               String                @id @default(cuid())
+  trackId          String
+  runId            String
+  eventId          String?
+  actorUserId      String?
+  audioRevision    String
+  referenceSetHash String
+  scope            CensorshipReviewScope
+  label            CensorshipReviewLabel
+  note             String?               @db.VarChar(500)
+  requestKey       String
+  reviewRevision   Int
+  createdAt        DateTime              @default(now()) @db.Timestamptz(3)
+  run              CensorshipRun         @relation(fields: [trackId, runId], references: [trackId, id], onDelete: Cascade)
+  event            CensorshipEvent?      @relation(fields: [runId, eventId], references: [runId, id], onDelete: Cascade)
+  actor            User?                 @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@unique([trackId, reviewRevision])
+  @@unique([actorUserId, requestKey])
+  @@index([trackId, audioRevision, reviewRevision])
+}
+
+/// Durable request identity and forward-only discovery of a batch.
+model CensorshipScan {
+  id                String               @id @default(cuid())
+  actorUserId       String?
+  automatic         Boolean              @default(false)
+  requestKey        String
+  requestHash       String
+  scope             CensorshipScanScope
+  mode              CensorshipScanMode
+  state             CensorshipScanState  @default(QUEUED)
+  cursor            String?
+  upperTrackId      String?
+  discoveryComplete Boolean              @default(false)
+  createdAt         DateTime             @default(now()) @db.Timestamptz(3)
+  finishedAt        DateTime?            @db.Timestamptz(3)
+  actor             User?                @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+  items             CensorshipScanItem[]
+
+  // SQL applies the partial unique index for a sole active LIBRARY scan.
+  @@unique([actorUserId, requestKey])
+  @@index([scope, state, createdAt])
+}
+
+/// SQL-owned discovery checkpoints, independent of individual jobs and worker restarts.
+model CensorshipAutoscanState {
+  id                 String    @id
+  incrementalThrough DateTime? @db.Timestamptz(3)
+  incrementalUpper   DateTime? @db.Timestamptz(3)
+  incrementalAt      DateTime? @db.Timestamptz(3)
+  incrementalTrackId String?
+  nightlyStartedOn   DateTime? @db.Date
+  nightlyUpperId     String?
+  nightlyTrackId     String?
+}
+
+/// One discovered track; multiple scans may consume the same run.
+model CensorshipScanItem {
+  scanId        String
+  trackId       String
+  runId         String?
+  skippedReason String?
+  createdAt     DateTime       @default(now()) @db.Timestamptz(3)
+  scan          CensorshipScan @relation(fields: [scanId], references: [id], onDelete: Cascade)
+  track         Track          @relation(fields: [trackId], references: [id], onDelete: Cascade)
+  run           CensorshipRun? @relation(fields: [runId], references: [id], onDelete: SetNull)
+
+  @@id([scanId, trackId])
+  @@index([runId])
+  @@index([trackId])
 }

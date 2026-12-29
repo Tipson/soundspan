@@ -44,6 +44,13 @@
             "responsibility": "Анализ аудио и расчёт признаков для рекомендаций."
         },
         {
+            "id": "censor-detector",
+            "name": "Пакетное сравнение версий",
+            "kind": "application",
+            "path": "scripts/censor-detector",
+            "responsibility": "Сопоставляет локальные версии треков, анализирует различия на CPU и готовит результаты для админки."
+        },
+        {
             "id": "vibe-provider-dclap",
             "name": "Vibe provider DCLAP",
             "kind": "service",
@@ -99,6 +106,13 @@
             "name": "OIDC-провайдер",
             "kind": "external",
             "responsibility": "Внешняя аутентификация по OpenID Connect."
+        },
+        {
+            "id": "censorship-analyzer",
+            "name": "Censorship analyzer sidecar",
+            "kind": "service",
+            "path": "services/censorship-analyzer",
+            "responsibility": "Опциональные вычисления и диагностические клипы из разрешённого локального аудио; без доступа к PostgreSQL и Redis."
         }
     ],
     "dependencies": [
@@ -234,6 +248,34 @@
             "kind": "queue",
             "source": "architecture",
             "note": "Читает очередь задач анализа."
+        },
+        {
+            "from": "censor-detector",
+            "to": "api",
+            "kind": "optional-http",
+            "source": "code",
+            "note": "Административная загрузка JSON-результатов без аудио."
+        },
+        {
+            "from": "api",
+            "to": "censorship-analyzer",
+            "kind": "optional-http",
+            "source": "code",
+            "note": "Постановка и чтение диагностических клипов с проверкой ревизий; внутренний секрет."
+        },
+        {
+            "from": "worker",
+            "to": "censorship-analyzer",
+            "kind": "optional-http",
+            "source": "code",
+            "note": "Вычисление признаков для проверенных локальных файлов; задания и результаты принадлежат backend."
+        },
+        {
+            "from": "censorship-analyzer",
+            "to": "services-common",
+            "kind": "package",
+            "source": "code",
+            "note": "Проверка внутреннего секрета, безопасные ошибки и логирование."
         },
         {
             "from": "web",

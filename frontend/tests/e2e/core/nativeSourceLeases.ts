@@ -31,7 +31,8 @@ export async function installNativeSourceLeases(
     });
     expect(new Set(rows.map((row) => row.id)).size).toBe(rows.length);
     const path = (value: string) => (url: URL) =>
-        url.origin === CORE_ORIGIN && decodeURIComponent(url.pathname) === value;
+        url.origin === CORE_ORIGIN &&
+        decodeURIComponent(url.pathname) === value;
 
     await page.route(path("/api/music-sources/resolve"), (route) => {
         const request = route.request();

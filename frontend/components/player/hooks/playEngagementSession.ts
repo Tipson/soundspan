@@ -41,10 +41,14 @@ interface PlayEngagementDependencies {
         playId: string,
         input: PlayEngagementInput,
     ): Promise<PlayEngagementResponse>;
-    onError?(stage: "create" | "finalize", error: unknown): void;
+    onError?(
+        stage: "create" | "finalize" | "attribution",
+        error: unknown,
+    ): void;
 }
 
 interface StartPlayEngagementInput {
+    captureListen?(): ((playId: string) => Promise<void>) | null;
     key: string;
     play: PlayLogInput;
     durationSeconds: number;
@@ -272,6 +276,7 @@ export function createPlayEngagementTracker(
                     committed(session, input),
                 ) ?? null;
             active = session;
+            const attach = input.captureListen?.();
             void (delivery?.created ?? dependencies.logPlay(input.play))
                 .then((response) => {
                     const playId =
@@ -282,6 +287,9 @@ export function createPlayEngagementTracker(
                         throw new Error("Play response is missing id");
                     }
                     session.playId = playId;
+                    void attach?.(playId).catch((error) =>
+                        dependencies.onError?.("attribution", error),
+                    );
                     sendFinalIfReady(session);
                 })
                 .catch((error) => {

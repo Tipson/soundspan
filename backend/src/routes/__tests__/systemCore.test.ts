@@ -54,6 +54,7 @@ jest.mock("../../config", () => ({
     config: {
         recommendations: { waveSequenceEnabled: false },
         playCreation: { newCreationsEnabled: false, replaySupported: false },
+        censorship: { enabled: false, analyzerUrl: "http://analyzer:8000" },
         loudnessTargetLufs: -18,
         features: {
             audioAnalysis: true,
@@ -81,6 +82,22 @@ describe("system routes integration", () => {
     beforeEach(() => {
         jest.clearAllMocks();
         config.recommendations.waveSequenceEnabled = false;
+        Object.assign(config, {
+            censorship: { enabled: false, analyzerUrl: "http://analyzer:8000" },
+        });
+    });
+
+    it("advertises only the configured censorship flag, not analyzer configuration", async () => {
+        mockGetFeatures.mockResolvedValue({});
+        Object.assign(config, {
+            censorship: { enabled: true, analyzerUrl: "http://analyzer:8000" },
+        });
+        const res = await request(app)
+            .get("/api/system/features")
+            .set(AUTH_HEADER, AUTH_VALUE);
+        expect(res.status).toBe(200);
+        expect(res.body.censorshipDetection).toBe(true);
+        expect(res.text).not.toContain("http://analyzer:8000");
     });
 
     it("advertises ordered Wave version1 only when enabled and never caches capability", async () => {
@@ -145,6 +162,7 @@ describe("system routes integration", () => {
             federation: true,
             loudnessTargetLufs: -18,
             audius: true,
+            censorshipDetection: false,
             importDrafts: { version: 1 },
             playCreation: expect.objectContaining({
                 version: 1,

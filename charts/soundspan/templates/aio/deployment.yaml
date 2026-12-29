@@ -188,6 +188,7 @@ spec:
               value: "true"
             {{- end }}
             {{- include "soundspan.oidcEnv" (dict "ctx" . "envMap" $aioEnv) | nindent 12 }}
+            {{- include "soundspan.censorshipEnv" (dict "ctx" . "envMap" $aioEnv) | nindent 12 }}
             {{- if hasKey $aioEnv "POSTGRES_PASSWORD" }}
             - name: POSTGRES_PASSWORD
               value: {{ index $aioEnv "POSTGRES_PASSWORD" | quote }}

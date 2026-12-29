@@ -44,7 +44,7 @@ export function TrackAudioCandidateSearch({
     query: TrackAudioCandidateQuery;
     saveDisabled: boolean;
     hasDraft: boolean;
-    onSaveYouTube(videoId: string): void;
+    onSaveYouTube?(videoId: string): void;
 }) {
     const titleId = useId();
     const [title, setTitle] = useState(query.title);
@@ -198,24 +198,25 @@ export function TrackAudioCandidateSearch({
                                                 </p>
                                                 {href && (
                                                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                                                        {candidate.source ===
-                                                            "youtube" && (
-                                                            <Button
-                                                                type="button"
-                                                                disabled={
-                                                                    saveDisabled
-                                                                }
-                                                                onClick={() =>
-                                                                    onSaveYouTube(
-                                                                        candidate.trackId,
-                                                                    )
-                                                                }
-                                                            >
-                                                                {hasDraft
-                                                                    ? "Заменить черновик"
-                                                                    : "Сохранить как черновик"}
-                                                            </Button>
-                                                        )}
+                                                        {onSaveYouTube &&
+                                                            candidate.source ===
+                                                                "youtube" && (
+                                                                <Button
+                                                                    type="button"
+                                                                    disabled={
+                                                                        saveDisabled
+                                                                    }
+                                                                    onClick={() =>
+                                                                        onSaveYouTube(
+                                                                            candidate.trackId,
+                                                                        )
+                                                                    }
+                                                                >
+                                                                    {hasDraft
+                                                                        ? "Заменить черновик"
+                                                                        : "Сохранить как черновик"}
+                                                                </Button>
+                                                            )}
                                                         <a
                                                             href={href}
                                                             target="_blank"

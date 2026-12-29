@@ -382,6 +382,15 @@ if (config.features.audioAnalysis) {
     );
     app.use("/api/analysis", apiLimiter, createFeatureDisabledHandler());
 }
+if (config.censorship?.enabled) {
+    app.use(
+        "/api/admin/censorship",
+        adminSurfaceLimiter,
+        require("./services/censorshipAdminRuntime").createConfiguredCensorshipRouter(),
+    );
+} else {
+    app.use("/api/admin/censorship", createFeatureDisabledHandler());
+}
 app.use("/api/admin", adminSurfaceLimiter, adminRoutes);
 app.use(
     "/api/library-health",

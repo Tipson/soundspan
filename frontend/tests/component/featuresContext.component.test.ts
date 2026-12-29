@@ -14,9 +14,11 @@ const apiState = {
     pendingFeatures: null as Promise<void> | null,
     federation: true,
     importDrafts: undefined as unknown,
+    censorshipDetection: undefined as unknown,
     failFeatures: false,
 };
 let observedDraftCapability = false;
+let observedCensorshipCapability = false;
 const authState = {
     isAuthenticated: true,
     isLoading: false,
@@ -43,6 +45,7 @@ const apiExports = {
                 autoPlaylists: true,
                 federation,
                 importDrafts,
+                censorshipDetection: apiState.censorshipDetection,
                 vibe: {
                     provider: {
                         configured: true,
@@ -80,8 +83,10 @@ beforeEach(() => {
     apiState.pendingFeatures = null;
     apiState.federation = true;
     apiState.importDrafts = undefined;
+    apiState.censorshipDetection = undefined;
     apiState.failFeatures = false;
     observedDraftCapability = false;
+    observedCensorshipCapability = false;
     authState.isAuthenticated = true;
     authState.isLoading = false;
     authState.user = { id: "alice" };
@@ -118,8 +123,10 @@ async function mountProvider() {
     const root = createRoot(container);
 
     function Consumer() {
-        const { loading, federation, importDrafts } = useFeatures();
+        const { loading, federation, importDrafts, censorshipDetection } =
+            useFeatures();
         observedDraftCapability = importDrafts;
+        observedCensorshipCapability = censorshipDetection;
         return React.createElement(
             "span",
             null,
@@ -194,6 +201,24 @@ test("draft entry is hidden for legacy, malformed and unknown capabilities and s
             await h.unmount();
         }
     }
+});
+
+test("censorship is opt-in and hides again after a failed feature refresh", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+    apiState.censorshipDetection = "true";
+    const h = await mountProvider();
+    t.after(h.unmount);
+    assert.equal(observedCensorshipCapability, false);
+
+    apiState.censorshipDetection = true;
+    await changeVisibility("hidden");
+    await dispatchTabReturn();
+    assert.equal(observedCensorshipCapability, true);
+
+    apiState.failFeatures = true;
+    await changeVisibility("hidden");
+    await dispatchTabReturn();
+    assert.equal(observedCensorshipCapability, false);
 });
 
 test("a failed capability refresh retires the draft entry without carrying support across uncertainty", async () => {

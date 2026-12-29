@@ -155,6 +155,7 @@ spec:
             "OPENAI_API_KEY" true
           }}
           env:
+            {{- include "soundspan.censorshipEnv" (dict "ctx" . "envMap" $backendWorkerEnv) | nindent 12 }}
             {{- if hasKey $backendWorkerEnv "NODE_ENV" }}
             - name: NODE_ENV
               value: {{ index $backendWorkerEnv "NODE_ENV" | quote }}

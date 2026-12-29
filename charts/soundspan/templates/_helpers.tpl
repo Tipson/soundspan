@@ -334,3 +334,24 @@ Usage:
       optional: true
 {{- end }}
 {{- end }}
+
+{{/* Emit explicitly set censorship configuration; workload env entries win. */}}
+{{- define "soundspan.censorshipEnv" -}}
+{{- $config := .ctx.Values.config.censorship | default dict -}}
+{{- $values := dict
+  "CENSORSHIP_DETECTION_ENABLED" $config.enabled
+  "CENSORSHIP_AUTOSCAN_ENABLED" $config.autoscanEnabled
+  "CENSORSHIP_ANALYZER_URL" $config.analyzerUrl
+  "CENSORSHIP_WORKER_CONCURRENCY" $config.workerConcurrency
+  "CENSORSHIP_ASR_PROFILE" $config.asrProfile
+  "CENSORSHIP_MAX_DURATION_SECONDS" $config.maxDurationSeconds
+  "CENSORSHIP_SCRATCH_MAX_MIB" $config.scratchMaxMib
+  "CENSORSHIP_CACHE_MAX_MIB" $config.cacheMaxMib
+-}}
+{{- range $name, $value := $values }}
+{{- if and (not (kindIs "invalid" $value)) (not (hasKey $.envMap $name)) }}
+- name: {{ $name }}
+  value: {{ $value | quote }}
+{{- end }}
+{{- end }}
+{{- end }}

@@ -20,6 +20,9 @@ interface Props {
     trackArtist: string;
     trackDuration: number;
     onClose(): void;
+    /** In this administrative mode lookup is metadata-only; audio comes from an uploaded file. */
+    localDraftOnly?: boolean;
+    onCompareDraft?(versionId: string, signal: AbortSignal): Promise<void>;
 }
 
 function youtubeImportError(error: unknown) {
@@ -46,6 +49,136 @@ function sefonImportError(error: unknown) {
     return "Не удалось получить запись с Sefon. Повторите попытку или выберите другую запись.";
 }
 
+function TrackAudioVersionHistory({
+    source,
+    trackId,
+    disabled,
+    onRestore,
+}: TrackAudioTarget & {
+    disabled: boolean;
+    onRestore(versionId: string): void;
+}) {
+    const [opened, setOpened] = useState(false);
+    const [retry, setRetry] = useState(0);
+    const [state, setState] = useState<
+        | { kind: "loading" | "error" }
+        | { kind: "loaded"; versions: { id: string; archivedAt: string }[] }
+    >({ kind: "loading" });
+    const [confirmId, setConfirmId] = useState<string | null>(null);
+    useEffect(() => {
+        if (!opened) return;
+        const controller = new AbortController();
+        void api
+            .getTrackAudioHistory({ source, trackId }, controller.signal)
+            .then(
+                ({ versions }) => {
+                    if (!controller.signal.aborted)
+                        setState({ kind: "loaded", versions });
+                },
+                () => {
+                    if (!controller.signal.aborted) setState({ kind: "error" });
+                },
+            );
+        return () => controller.abort();
+    }, [opened, retry, source, trackId]);
+
+    return (
+        <section className="space-y-2" aria-label="История публикаций">
+            <Button
+                type="button"
+                variant="ghost"
+                aria-expanded={opened}
+                onClick={() => {
+                    setOpened(!opened);
+                    setConfirmId(null);
+                    setState({ kind: "loading" });
+                }}
+            >
+                {opened ? "Скрыть историю версий" : "Показать историю версий"}
+            </Button>
+            {opened && state.kind === "loading" && (
+                <p role="status">Проверяем историю публикаций…</p>
+            )}
+            {opened && state.kind === "error" && (
+                <>
+                    <p role="alert">Не удалось загрузить историю публикаций.</p>
+                    <Button
+                        type="button"
+                        onClick={() => {
+                            setState({ kind: "loading" });
+                            setRetry((value) => value + 1);
+                        }}
+                    >
+                        Повторить загрузку истории
+                    </Button>
+                </>
+            )}
+            {opened &&
+                state.kind === "loaded" &&
+                (state.versions.length === 0 ? (
+                    <p>Сохранённых предыдущих публикаций нет.</p>
+                ) : (
+                    <ul className="space-y-3">
+                        {state.versions.map(({ id, archivedAt }) => (
+                            <li key={id} className="space-y-2">
+                                <p>
+                                    Архивировано:{" "}
+                                    <time dateTime={archivedAt}>
+                                        {new Date(archivedAt).toLocaleString(
+                                            "ru-RU",
+                                        )}
+                                    </time>
+                                </p>
+                                <audio
+                                    className="w-full"
+                                    controls
+                                    preload="none"
+                                    src={trackAudioStreamUrl(id) ?? undefined}
+                                    aria-label="Прослушать архивную версию"
+                                />
+                                {confirmId === id ? (
+                                    <>
+                                        <p>
+                                            Архивная версия станет доступна
+                                            всем. Текущая публикация, если она
+                                            есть, останется в истории.
+                                        </p>
+                                        <Button
+                                            type="button"
+                                            disabled={disabled}
+                                            onClick={() => {
+                                                setConfirmId(null);
+                                                onRestore(id);
+                                            }}
+                                        >
+                                            Подтвердить публикацию
+                                        </Button>
+                                        <Button
+                                            type="button"
+                                            variant="ghost"
+                                            onClick={() => setConfirmId(null)}
+                                        >
+                                            Отмена
+                                        </Button>
+                                    </>
+                                ) : (
+                                    <Button
+                                        type="button"
+                                        variant="ghost"
+                                        disabled={disabled}
+                                        onClick={() => setConfirmId(id)}
+                                    >
+                                        Восстановить версию
+                                    </Button>
+                                )}
+                            </li>
+                        ))}
+                    </ul>
+                ))}
+        </section>
+    );
+}
+
 /** Manage one alternate recording without changing the selected catalog row. */
 export function TrackAudioVersionModal({
     target,
@@ -53,6 +186,8 @@ export function TrackAudioVersionModal({
     trackArtist,
     trackDuration,
     onClose,
+    localDraftOnly = false,
+    onCompareDraft,
 }: Props) {
     const signal = useRef<AbortController | null>(null);
     const saving = useRef<AbortSignal | null>(null);
@@ -83,6 +218,7 @@ export function TrackAudioVersionModal({
     const [error, setError] = useState("");
     const [sefonError, setSefonError] = useState("");
     const [loadRevision, setLoadRevision] = useState(0);
+    const [showSefon, setShowSefon] = useState(false);
 
     useEffect(() => {
         const controller = new AbortController();
@@ -152,39 +288,62 @@ export function TrackAudioVersionModal({
         <Modal isOpen onClose={onClose} title="Полная версия трека">
             <div className="space-y-4">
                 <p className="break-words font-semibold">{trackName}</p>
-                {versions && canSearchSefon && (
-                    <TrackAudioSefonSearch
-                        key={candidateKey}
-                        target={target}
-                        query={candidateQuery}
-                        saveDisabled={busy || file !== null}
-                        hasDraft={versions.draftId !== null}
-                        importing={operation === "sefon"}
-                        importError={sefonError}
-                        onSelect={(url) => {
-                            if (file !== null) return;
-                            void update(
-                                (signal) =>
-                                    api.importSefonTrackAudio(
-                                        target,
-                                        {
-                                            url,
-                                            duration: trackDuration,
-                                            expectedDraftId: versions.draftId,
-                                        },
-                                        signal,
-                                    ),
-                                sefonImportError,
-                                {
-                                    kind: "sefon",
-                                    onSuccess: () => {
-                                        focusNewDraft.current = true;
-                                    },
-                                },
-                            );
-                        }}
-                    />
+                {localDraftOnly && (
+                    <p className="text-sm text-content-muted">
+                        Поиск показывает только сведения о записях. Загрузите
+                        MP3, который у вас есть право предоставить.
+                    </p>
                 )}
+                {versions && localDraftOnly && canSearchSefon && !showSefon && (
+                    <Button
+                        type="button"
+                        variant="secondary"
+                        onClick={() => setShowSefon(true)}
+                    >
+                        Найти сведения на Sefon
+                    </Button>
+                )}
+                {versions &&
+                    canSearchSefon &&
+                    (!localDraftOnly || showSefon) && (
+                        <TrackAudioSefonSearch
+                            key={candidateKey}
+                            target={target}
+                            query={candidateQuery}
+                            saveDisabled={busy || file !== null}
+                            hasDraft={versions.draftId !== null}
+                            importing={operation === "sefon"}
+                            importError={sefonError}
+                            onSelect={
+                                localDraftOnly
+                                    ? undefined
+                                    : (url) => {
+                                          if (file !== null) return;
+                                          void update(
+                                              (signal) =>
+                                                  api.importSefonTrackAudio(
+                                                      target,
+                                                      {
+                                                          url,
+                                                          duration:
+                                                              trackDuration,
+                                                          expectedDraftId:
+                                                              versions.draftId,
+                                                      },
+                                                      signal,
+                                                  ),
+                                              sefonImportError,
+                                              {
+                                                  kind: "sefon",
+                                                  onSuccess: () => {
+                                                      focusNewDraft.current = true;
+                                                  },
+                                              },
+                                          );
+                                      }
+                            }
+                        />
+                    )}
                 {versions && (
                     <form
                         className="space-y-2"
@@ -254,28 +413,33 @@ export function TrackAudioVersionModal({
                         }}
                         saveDisabled={busy || file !== null}
                         hasDraft={versions.draftId !== null}
-                        onSaveYouTube={(videoId) => {
-                            if (file !== null) return;
-                            void update(
-                                (signal) =>
-                                    api.importYouTubeTrackAudio(
-                                        target,
-                                        {
-                                            videoId,
-                                            duration: trackDuration,
-                                            expectedDraftId: versions.draftId,
-                                        },
-                                        signal,
-                                    ),
-                                youtubeImportError,
-                                {
-                                    kind: "youtube",
-                                    onSuccess: () => {
-                                        focusNewDraft.current = true;
-                                    },
-                                },
-                            );
-                        }}
+                        onSaveYouTube={
+                            localDraftOnly
+                                ? undefined
+                                : (videoId) => {
+                                      if (file !== null) return;
+                                      void update(
+                                          (signal) =>
+                                              api.importYouTubeTrackAudio(
+                                                  target,
+                                                  {
+                                                      videoId,
+                                                      duration: trackDuration,
+                                                      expectedDraftId:
+                                                          versions.draftId,
+                                                  },
+                                                  signal,
+                                              ),
+                                          youtubeImportError,
+                                          {
+                                              kind: "youtube",
+                                              onSuccess: () => {
+                                                  focusNewDraft.current = true;
+                                              },
+                                          },
+                                      );
+                                  }
+                        }
                     />
                 )}
                 {draft && versions?.draftId && (
@@ -290,6 +454,32 @@ export function TrackAudioVersionModal({
                             tabIndex={0}
                             aria-label="Прослушать черновик"
                         />
+                        {onCompareDraft && (
+                            <Button
+                                type="button"
+                                variant="secondary"
+                                disabled={busy || file !== null}
+                                onClick={() => {
+                                    const draftId = versions.draftId;
+                                    if (!draftId) return;
+                                    void update(
+                                        async (signal) => {
+                                            await onCompareDraft(
+                                                draftId,
+                                                signal,
+                                            );
+                                            return versions;
+                                        },
+                                        (error) =>
+                                            hasApiErrorStatus(error, 409)
+                                                ? "Исходник или черновик изменился. Откройте карточку заново."
+                                                : "Не удалось сравнить с черновиком. Проверьте, что он доступен, и повторите попытку.",
+                                    );
+                                }}
+                            >
+                                Сравнить с черновиком
+                            </Button>
+                        )}
                         <Button
                             type="button"
                             disabled={busy || file !== null}
@@ -342,6 +532,33 @@ export function TrackAudioVersionModal({
                             Снять с публикации
                         </Button>
                     </section>
+                )}
+                {versions && (
+                    <TrackAudioVersionHistory
+                        key={JSON.stringify([
+                            source,
+                            trackId,
+                            versions.publishedId,
+                        ])}
+                        source={source}
+                        trackId={trackId}
+                        disabled={busy || file !== null}
+                        onRestore={(id) =>
+                            void update(
+                                (signal) =>
+                                    api.restoreTrackAudioHistory(
+                                        target,
+                                        id,
+                                        versions.publishedId,
+                                        signal,
+                                    ),
+                                (error) =>
+                                    hasApiErrorStatus(error, 409)
+                                        ? "Публикация уже изменилась. Откройте редактор заново."
+                                        : "Не удалось восстановить архивную версию. Файл может быть недоступен.",
+                            )
+                        }
+                    />
                 )}
                 {busy && operation !== "sefon" && (
                     <p role="status">

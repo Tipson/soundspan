@@ -1,0 +1,10 @@
+# Load last with docker-compose.single-host.yml and docker-compose.censorship.yml.
+# Use the existing API draft volume, not the underlying library subdirectory.
+services:
+    backend-worker:
+        volumes:
+            - track_audio:/music/.track-audio:ro
+
+    censorship-analyzer:
+        volumes:
+            - track_audio:/music/.track-audio:ro
