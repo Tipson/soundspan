@@ -92,9 +92,8 @@ EXTRACT_TIMEOUT = env_float("YTMUSIC_EXTRACT_TIMEOUT", "60")
 _extract_pacer = PriorityRatePacer(
     EXTRACT_DELAY_MIN,
     EXTRACT_DELAY_MAX,
-    priority=lambda: getattr(
-        getattr(_spool_worker_context, "session", None), "current_priority", lambda: 0
-    ),
+    priority=lambda: _provider_priority(),
+    background_gap=5.0,
     max_wait=EXTRACT_TIMEOUT,
     cancelled=lambda: _pacing_cancelled(),
 )
@@ -205,8 +204,32 @@ def _pacing_cancelled() -> bool:
 
 
 _provider_challenge_lock = threading.Lock()
-_provider_challenge_cooldown_until = 0.0
-_provider_challenge_failures = 0
+
+
+@dataclass
+class _ChallengeBackoff:
+    until: float = 0.0
+    failures: int = 0
+
+
+_playback_backoff = _ChallengeBackoff()
+_background_backoff = _ChallengeBackoff()
+
+
+def _provider_priority() -> Callable[[], int]:
+    """Use the current spool owner, including a preload promoted to playback."""
+    session = getattr(_spool_worker_context, "session", None)
+    return (
+        getattr(session, "current_priority", None)
+        or getattr(_spool_worker_context, "priority", None)
+        or (lambda: 0)
+    )
+
+
+def _provider_backoff() -> _ChallengeBackoff:
+    return _playback_backoff if _provider_priority()() >= 2 else _background_backoff
+
+
 _po_fallback = PoFallback()
 _metadata_worker_context = threading.local()
 
@@ -652,33 +675,35 @@ def _provider_challenge_http_error(video_id: str, retry_after: int) -> HTTPExcep
 
 
 def _arm_provider_challenge_cooldown() -> int:
-    """Back off repeated refusal up to 15 minutes; peers share the existing pause."""
-    global _provider_challenge_cooldown_until, _provider_challenge_failures
+    """Share a 90-second listener pause; only background refusals escalate."""
+    state = _provider_backoff()
     now = time.monotonic()
     with _provider_challenge_lock:
-        if now >= _provider_challenge_cooldown_until:
-            _provider_challenge_failures = min(5, _provider_challenge_failures + 1)
-            delay = min(
-                900, _PROVIDER_CHALLENGE_COOLDOWN_SECONDS * 2 ** (_provider_challenge_failures - 1)
-            )
-            _provider_challenge_cooldown_until = now + delay
-        return max(1, int(_provider_challenge_cooldown_until - now + 0.999))
+        if now >= state.until:
+            state.failures = min(5, state.failures + 1)
+            delay = _PROVIDER_CHALLENGE_COOLDOWN_SECONDS
+            if state is _background_backoff:
+                delay = min(900, delay * 2 ** (state.failures - 1))
+            state.until = now + delay
+        return max(1, int(state.until - now + 0.999))
 
 
 def _mark_provider_available(started_at: float) -> None:
     """Reset backoff after fresh success without clearing a newer peer's refusal."""
-    global _provider_challenge_cooldown_until, _provider_challenge_failures
+    state = _provider_backoff()
     with _provider_challenge_lock:
-        if _provider_challenge_cooldown_until <= started_at:
-            _provider_challenge_cooldown_until = 0.0
-            _provider_challenge_failures = 0
+        if state.until <= started_at:
+            state.until = 0.0
+            state.failures = 0
 
 
 def _raise_if_provider_challenge_cooldown(video_id: str) -> None:
     """Avoid hammering YouTube while its verification challenge is active."""
     now = time.monotonic()
     with _provider_challenge_lock:
-        remaining = _provider_challenge_cooldown_until - now
+        state = _provider_backoff()
+        # Never let speculative requests retry an active listener refusal.
+        remaining = max(state.until, _playback_backoff.until) - now
     if remaining > 0:
         raise _provider_challenge_http_error(video_id, max(1, int(remaining + 0.999)))
 

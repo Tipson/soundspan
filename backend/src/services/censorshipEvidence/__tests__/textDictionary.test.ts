@@ -26,7 +26,10 @@ it("keeps the longest overlapping phrase and applies exclusions to token matches
         rule("single", { forms: ["кварц", "медь", "шунт"] }),
         rule("short", { phrases: ["кварц медь"] }),
         rule("long", { phrases: ["кварц медь шунт"] }),
-        rule("local-context", { forms: ["маяк"], exclusions: ["красный маяк"] }),
+        rule("local-context", {
+            forms: ["маяк"],
+            exclusions: ["красный маяк"],
+        }),
         rule("wrong-script", { lang: "en", forms: ["маяк"] }),
     ];
     expect(matchCensorshipDictionary(tokens, rules, {})).toEqual([
@@ -36,7 +39,9 @@ it("keeps the longest overlapping phrase and applies exclusions to token matches
 });
 
 it("ranks full forms above controlled lemma/phonetic matches and recognizes only a compatible mask", () => {
-    const tokens = tokenizeCensorshipText("шпунта фарз фaрз фа*** ф*** фа********");
+    const tokens = tokenizeCensorshipText(
+        "шпунта фарз фaрз фа*** ф*** фа********",
+    );
     const rules = [
         rule("lemma", { lemmas: ["шпунт", "фарз"] }),
         rule("incompatible-script", { lang: "en", lemmas: ["шпунт"] }),

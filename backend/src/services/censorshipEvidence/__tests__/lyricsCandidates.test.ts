@@ -267,7 +267,9 @@ describe("detector-only LRCLIB adapter", () => {
                 ? JSON.stringify({ status: "found", candidates: entries })
                 : null,
         );
-        const result = await getCensorshipLyricsCandidates(context, { external });
+        const result = await getCensorshipLyricsCandidates(context, {
+            external,
+        });
         expect(result).toMatchObject({
             status: "found",
             externalStatus: "found",
@@ -287,13 +289,17 @@ describe("detector-only LRCLIB adapter", () => {
         mockCacheGet.mockImplementation(async (key: string) =>
             isCandidateCache(key) ? cached : null,
         );
-        mockCacheSet.mockImplementation(async (key: string, _ttl: number, entry: string) => {
-            if (isCandidateCache(key)) cached = entry;
-            return "OK";
-        });
+        mockCacheSet.mockImplementation(
+            async (key: string, _ttl: number, entry: string) => {
+                if (isCandidateCache(key)) cached = entry;
+                return "OK";
+            },
+        );
         get.mockResolvedValue({ data: [provider(1, { duration: 113 })] });
         for (let attempt = 0; attempt < 2; attempt++) {
-            expect(await getCensorshipLyricsCandidates(context, { external })).toEqual({
+            expect(
+                await getCensorshipLyricsCandidates(context, { external }),
+            ).toEqual({
                 status: "no_match",
                 externalStatus: "no_match",
                 candidates: [],
@@ -314,7 +320,11 @@ describe("detector-only LRCLIB adapter", () => {
             mode: "compare_editions",
             authorizedReferences: [
                 { id: "empty", kind: "embedded", syncedLyrics: "[00:04.00]" },
-                { id: "local-tag", kind: "embedded", plainLyrics: "флюмар кварц" },
+                {
+                    id: "local-tag",
+                    kind: "embedded",
+                    plainLyrics: "флюмар кварц",
+                },
             ],
         });
         expect(result).toMatchObject({
@@ -329,12 +339,17 @@ describe("detector-only LRCLIB adapter", () => {
 
     it("continues with live mock results when the detector cache cannot be read or written", async () => {
         mockCacheGet.mockImplementation(async (key: string) => {
-            if (isCandidateCache(key)) throw new Error("fixture cache read failure");
+            if (isCandidateCache(key))
+                throw new Error("fixture cache read failure");
             return null;
         });
-        mockCacheSet.mockRejectedValue(new Error("fixture cache write failure"));
+        mockCacheSet.mockRejectedValue(
+            new Error("fixture cache write failure"),
+        );
         get.mockResolvedValue({ data: [provider(1)] });
-        expect(await getCensorshipLyricsCandidates(context, { external })).toMatchObject({
+        expect(
+            await getCensorshipLyricsCandidates(context, { external }),
+        ).toMatchObject({
             status: "found",
             externalStatus: "found",
             candidates: [{ id: "lrclib:1" }],

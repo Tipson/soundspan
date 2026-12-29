@@ -15,6 +15,9 @@
 
 ## Mobile source recovery
 
+- Limit YouTube verification pauses for listeners to 90 seconds while repeated background failures back off for up to 15 minutes.
+- Returning to the web player after a terminal YouTube Music error leaves the failed track selected without replaying it. Use Retry or Next to continue.
+- Request a player PO token during the single anonymous YouTube challenge retry, keeping ordinary playback free of token requests.
 - Enable Deno/EJS for bounded PO-token recovery and recognize the explicitly supported bgutil 2.0.2 plugin while preserving primary-client options and recovery limits.
 - Accept Android playback attempt identifiers for automatic VK/Yandex recovery when YouTube fails before audio starts. Keep the selected representation pinned across retries and seeking.
 - Classify YouTube TLS and webpage failures as temporary transport errors instead of age restrictions, allowing automatic source recovery while preserving genuine age-verification failures.

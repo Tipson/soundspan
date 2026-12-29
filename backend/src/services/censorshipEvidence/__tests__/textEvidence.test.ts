@@ -349,7 +349,9 @@ describe("censorship text evidence", () => {
             expect(analyze(lrc(second, third))).toMatchObject({
                 coverage: { reliable: true },
                 referenceAssessments: [{ lrc: null }],
-                events: [{ operation: "SUBSTITUTE", localization: "WORD_WINDOW" }],
+                events: [
+                    { operation: "SUBSTITUTE", localization: "WORD_WINDOW" },
+                ],
             });
         }
     });
@@ -359,9 +361,13 @@ describe("censorship text evidence", () => {
         const result = analyzeCensorshipText({
             durationMs: 15000,
             words: [
-                ...transcript.map((word) =>
-                    word.text === "маяк" ? { ...word, probability: 1.1 } : word,
-                ).reverse(),
+                ...transcript
+                    .map((word) =>
+                        word.text === "маяк"
+                            ? { ...word, probability: 1.1 }
+                            : word,
+                    )
+                    .reverse(),
                 { ...transcript[4], startMs: -1 },
                 { ...transcript[4], endMs: 15001 },
             ],
@@ -418,7 +424,10 @@ describe("censorship text evidence", () => {
         });
         const unanchored = "флюмар ".repeat(201);
         expect(
-            analyzeCensorshipText({ ...input, references: [reference(unanchored)] }),
+            analyzeCensorshipText({
+                ...input,
+                references: [reference(unanchored)],
+            }),
         ).toMatchObject({
             coverage: { reliable: false, expectedTokenCount: 201 },
             reasons: ["WEAK_ANCHORS", "TEXT_ALIGNMENT_LIMIT"],
@@ -441,11 +450,17 @@ describe("censorship text evidence", () => {
             ],
         });
         expect(result.referenceAssessments.map(({ id }) => id)).toEqual([
-            "a", "c", "b",
+            "a",
+            "c",
+            "b",
         ]);
         expect(result.versionConflict).toBe(false);
         expect(result.events).toMatchObject([
-            { referenceId: "a", operation: "SUBSTITUTE", T: { value: 0.5, reason: "MASKED_REFERENCE" } },
+            {
+                referenceId: "a",
+                operation: "SUBSTITUTE",
+                T: { value: 0.5, reason: "MASKED_REFERENCE" },
+            },
             { referenceId: "b", operation: "SUBSTITUTE", T: { value: 1 } },
             { referenceId: "c", operation: "INSERT", T: { value: 0.5 } },
         ]);

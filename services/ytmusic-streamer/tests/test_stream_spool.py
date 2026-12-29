@@ -202,7 +202,8 @@ def stream_module(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[A
     ytmusic_stream._spool_background_pending_jobs = 0
     ytmusic_stream._spool_reserved_bytes = 0
     ytmusic_stream._spool_admitting = True
-    ytmusic_stream._provider_challenge_cooldown_until = 0.0
+    monkeypatch.setattr(ytmusic_stream, "_background_backoff", ytmusic_stream._ChallengeBackoff())
+    monkeypatch.setattr(ytmusic_stream, "_playback_backoff", ytmusic_stream._ChallengeBackoff())
     monkeypatch.setattr(ytmusic_stream, "YTMUSIC_SPOOL_DIR", tmp_path)
     executor = CapturingExecutor()
     transfer_executor = CapturingExecutor()
@@ -228,7 +229,6 @@ def stream_module(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[A
         ytmusic_stream._spool_background_pending_jobs = 0
         ytmusic_stream._spool_reserved_bytes = 0
         ytmusic_stream._spool_admitting = True
-        ytmusic_stream._provider_challenge_cooldown_until = 0.0
         executor.shutdown()
         transfer_executor.shutdown()
 
@@ -1967,6 +1967,25 @@ async def test_cancelled_request_cleans_up_its_waiter_task(
     pending.cancel()
 
 
+@pytest.mark.parametrize("priority", [0, 1])
+def test_background_challenge_does_not_pause_listeners(
+    stream_module: Any, monkeypatch: pytest.MonkeyPatch, priority: int
+) -> None:
+    from types import SimpleNamespace
+
+    session = SimpleNamespace(current_priority=lambda: priority)
+    monkeypatch.setattr(stream_module._spool_worker_context, "session", session, raising=False)
+    assert stream_module._arm_provider_challenge_cooldown() == 90
+    with pytest.raises(HTTPException):
+        stream_module._raise_if_provider_challenge_cooldown(VIDEO_ID)
+    session.current_priority = lambda: 2
+    stream_module._raise_if_provider_challenge_cooldown(VIDEO_ID)
+    stream_module._mark_provider_available(time.monotonic())
+    session.current_priority = lambda: priority
+    with pytest.raises(HTTPException):
+        stream_module._raise_if_provider_challenge_cooldown(VIDEO_ID)
+
+
 def test_provider_challenge_maps_to_retryable_503_and_arms_cooldown(
     stream_module: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1993,7 +2012,7 @@ def test_cached_spool_remains_available_during_provider_challenge_cooldown(
 ) -> None:
     cached = tmp_path / f"{VIDEO_ID}-{QUALITY}.webm"
     cached.write_bytes(b"cached-audio")
-    stream_module._provider_challenge_cooldown_until = time.monotonic() + 90
+    stream_module._playback_backoff.until = time.monotonic() + 90
 
     class UnexpectedYoutubeDL:
         def __init__(self, _options: dict[str, Any]) -> None:
@@ -2048,17 +2067,36 @@ def test_challenge_while_pacing_stops_queued_extraction(
     assert calls == ([True] if spool_retry else [])
 
 
+@pytest.mark.parametrize("priority", [0, 1, 2])
 def test_repeated_challenges_back_off_without_peer_failures_extending_pause(
-    stream_module: Any, monkeypatch: pytest.MonkeyPatch
+    stream_module: Any, monkeypatch: pytest.MonkeyPatch, priority: int
 ) -> None:
-    """Persistent refusal reduces request frequency; concurrent failures share a pause."""
+    """Only background refusals escalate; concurrent failures share a pause."""
     clock = [100.0]
     monkeypatch.setattr(stream_module.time, "monotonic", lambda: clock[0])
-    for delay in [90, 180, 360, 720, 900, 900]:
+    monkeypatch.setattr(
+        stream_module._spool_worker_context, "priority", lambda: priority, raising=False
+    )
+    delays = [90] * 6 if priority == 2 else [90, 180, 360, 720, 900, 900]
+    for delay in delays:
         assert stream_module._arm_provider_challenge_cooldown() == delay
         clock[0] += 10
         assert stream_module._arm_provider_challenge_cooldown() == delay - 10
         clock[0] += delay - 10
+
+
+def test_listener_challenge_also_pauses_background_work(
+    stream_module: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    priority = 2
+    monkeypatch.setattr(
+        stream_module._spool_worker_context, "priority", lambda: priority, raising=False
+    )
+    assert stream_module._arm_provider_challenge_cooldown() == 90
+    priority = 1
+    with pytest.raises(HTTPException) as raised:
+        stream_module._raise_if_provider_challenge_cooldown(VIDEO_ID)
+    assert raised.value.status_code == 503
 
 
 @pytest.mark.parametrize("peer_failed", [False, True])

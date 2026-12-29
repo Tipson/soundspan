@@ -283,7 +283,9 @@ it("keeps text without a suitable reference insufficient despite full measured A
         },
     });
     expect(result.events?.map(({ isControl }) => isControl)).toEqual([
-        true, true, true,
+        true,
+        true,
+        true,
     ]);
 });
 
@@ -295,9 +297,9 @@ it("clips all three controls to a short recording without giving them any eviden
         coverage: { candidateWindows: null, checkedWindows: null },
     });
     const controls = result.events ?? [];
-    expect(controls.map(({ evidence }) => evidence.positionPercent).sort()).toEqual([
-        25, 50, 75,
-    ]);
+    expect(
+        controls.map(({ evidence }) => evidence.positionPercent).sort(),
+    ).toEqual([25, 50, 75]);
     expect(controls).toMatchObject(
         Array.from({ length: 3 }, () => ({
             isControl: true,
@@ -333,7 +335,10 @@ it("credits a second known context but not an unclassified repeat attached to th
         },
     };
     const result = foldCensorshipRunResult(input);
-    expect(result).toMatchObject({ priority: 63, machineDecision: "SUSPECTED" });
+    expect(result).toMatchObject({
+        priority: 63,
+        machineDecision: "SUSPECTED",
+    });
     const events = result.events?.filter(({ isControl }) => !isControl) ?? [];
     expect(events).toMatchObject([
         { startMs: 2050, endMs: 2200, eventScore: 60 },
@@ -346,10 +351,19 @@ it("credits a second known context but not an unclassified repeat attached to th
     const touching = foldCensorshipRunResult({
         ...base,
         quick: runQuick,
-        text: { events: [{ ...textEvent, startMs: 2200, independenceKey: "fixture-one" }] },
+        text: {
+            events: [
+                { ...textEvent, startMs: 2200, independenceKey: "fixture-one" },
+            ],
+        },
     });
-    expect(touching).toMatchObject({ priority: 35, machineDecision: "INSUFFICIENT" });
-    expect(touching.events?.filter(({ isControl }) => !isControl)).toMatchObject([
+    expect(touching).toMatchObject({
+        priority: 35,
+        machineDecision: "INSUFFICIENT",
+    });
+    expect(
+        touching.events?.filter(({ isControl }) => !isControl),
+    ).toMatchObject([
         { startMs: 2000, endMs: 2200, evidence: { T: null, A: 1 } },
         { startMs: 2200, endMs: 2250, evidence: { T: 1, A: null } },
     ]);
@@ -367,10 +381,16 @@ it("persists only the strongest local agreement when one paired window spans dis
         ...base,
         references: [reference, reference],
         quick: runQuick,
-        compare: { ...compare, comparisons: [{ ...comparison, events: [pairedEvent] }] },
+        compare: {
+            ...compare,
+            comparisons: [{ ...comparison, events: [pairedEvent] }],
+        },
         text: { events: [{ ...textEvent, startMs: 2400, endMs: 2600 }] },
     });
-    expect(result).toMatchObject({ priority: 46, machineDecision: "INSUFFICIENT" });
+    expect(result).toMatchObject({
+        priority: 46,
+        machineDecision: "INSUFFICIENT",
+    });
     expect(result.events?.filter(({ isControl }) => !isControl)).toMatchObject([
         {
             kind: "VERSION_DIFFERENCE",
@@ -403,14 +423,21 @@ it("invalidates evidence and coverage from stale-duration analyzer results", () 
         priority: 0,
         machineDecision: "INSUFFICIENT",
         reasonCodes: ["INCOMPLETE_COVERAGE", "ANALYZER_DURATION_MISMATCH"],
-        coverage: { dspAnalyzedMs: null, pairedAlignedMs: null, checkedWindows: 0 },
+        coverage: {
+            dspAnalyzedMs: null,
+            pairedAlignedMs: null,
+            checkedWindows: 0,
+        },
         references: [reference, reference],
     });
     expect(result.events?.filter(({ isControl }) => !isControl)).toEqual([]);
 });
 
 it("does not bind audio differences to a non-audio reference or to windows without bracketing anchors", () => {
-    const textReference = { kind: "LYRICS_PROVIDED" as const, locator: { id: "fixture" } };
+    const textReference = {
+        kind: "LYRICS_PROVIDED" as const,
+        locator: { id: "fixture" },
+    };
     const verified = { ...reference, quality: "reviewer_verified" };
     const pair = comparison.events[0];
     const result = foldCensorshipRunResult({
@@ -423,8 +450,20 @@ it("does not bind audio differences to a non-audio reference or to windows witho
                 {
                     ...comparison,
                     events: [
-                        { ...pair, startMs: 0, endMs: 100, referenceStartMs: 250, referenceEndMs: 350 },
-                        { ...pair, startMs: 18600, endMs: 18800, referenceStartMs: 18850, referenceEndMs: 19050 },
+                        {
+                            ...pair,
+                            startMs: 0,
+                            endMs: 100,
+                            referenceStartMs: 250,
+                            referenceEndMs: 350,
+                        },
+                        {
+                            ...pair,
+                            startMs: 18600,
+                            endMs: 18800,
+                            referenceStartMs: 18850,
+                            referenceEndMs: 19050,
+                        },
                         { ...pair, referenceEndMs: durationMs + 1 },
                     ],
                 },
@@ -434,8 +473,16 @@ it("does not bind audio differences to a non-audio reference or to windows witho
     expect(result).toMatchObject({
         priority: 0,
         machineDecision: "INSUFFICIENT",
-        reasonCodes: ["INCOMPLETE_COVERAGE", "UNBOUND_COMPARISON", "UNCONFIRMED_COMPARISON_WINDOW"],
-        coverage: { pairedAlignedMs: comparison.alignedMs, checkedWindows: 0, candidateWindows: 0 },
+        reasonCodes: [
+            "INCOMPLETE_COVERAGE",
+            "UNBOUND_COMPARISON",
+            "UNCONFIRMED_COMPARISON_WINDOW",
+        ],
+        coverage: {
+            pairedAlignedMs: comparison.alignedMs,
+            checkedWindows: 0,
+            candidateWindows: 0,
+        },
         references: [textReference, verified],
     });
     expect(result.events?.filter(({ isControl }) => !isControl)).toEqual([]);
