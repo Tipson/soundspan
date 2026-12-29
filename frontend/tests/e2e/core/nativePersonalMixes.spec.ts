@@ -320,10 +320,7 @@ test("native daily mix and Discover Weekly retain complete finite queues and sel
         .getByRole("button", { name: "Следующий трек", exact: true })
         .last()
         .click();
-    await expectPlaying(
-        page,
-        foregroundSource(rows[21]),
-    );
+    await expectPlaying(page, foregroundSource(rows[21]));
     expect(
         await page.evaluate(
             () =>
