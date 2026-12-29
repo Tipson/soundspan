@@ -113,7 +113,8 @@ def token_options(options: dict[str, Any]) -> dict[str, Any]:
         **options,
         "js_runtimes": {"deno": {}},
         "extractor_args": {
-            "youtube": {"player_client": ["mweb"]},
+            # Auto skips mweb's optional PLAYER token until it is too late for a challenge.
+            "youtube": {"player_client": ["mweb"], "fetch_pot": ["always"]},
             "youtubepot-bgutilhttp": {"base_url": ["http://127.0.0.1:4416"]},
         },
         "retries": 0,
