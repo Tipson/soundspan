@@ -7,6 +7,11 @@ import type {
     Response,
 } from "express";
 import rateLimit from "express-rate-limit";
+import {
+    logPreloadFailure,
+    preloadFailure,
+    type PreloadFailure,
+} from "../services/preloadFailure";
 
 type Kind = "flutter_error" | "platform_error" | "playback_failure";
 type Code = "FLUTTER_FRAMEWORK" | "PLATFORM_RUNTIME" | "PLAYBACK_TERMINAL";
@@ -51,6 +56,7 @@ const CODES: Record<Kind, Code> = {
     platform_error: "PLATFORM_RUNTIME",
     playback_failure: "PLAYBACK_TERMINAL",
 };
+const PRELOAD_KINDS = new Set(["preload_failure", "web_preload_failure"]);
 const ALLOWED = new Set([
     "v",
     "eventId",
@@ -59,12 +65,23 @@ const ALLOWED = new Set([
     "occurredAt",
     "stage",
     "appVersion",
+    "preload",
 ]);
 
 function parseEvent(
     value: unknown,
     now: number,
-): { event: MobileDiagnosticAlert; eventId: string } | null {
+):
+    | {
+          event: MobileDiagnosticAlert;
+          eventId: string;
+      }
+    | {
+          preload: PreloadFailure;
+          preloadOrigin: "web" | "mobile";
+          occurredAt: string;
+      }
+    | null {
     if (!value || typeof value !== "object" || Array.isArray(value))
         return null;
     const body = value as Record<string, unknown>;
@@ -74,8 +91,11 @@ function parseEvent(
         typeof body.eventId !== "string" ||
         !UUID_V4.test(body.eventId) ||
         typeof body.kind !== "string" ||
-        !Object.hasOwn(CODES, body.kind) ||
-        body.code !== CODES[body.kind as Kind] ||
+        !(Object.hasOwn(CODES, body.kind) || PRELOAD_KINDS.has(body.kind)) ||
+        body.code !==
+            (PRELOAD_KINDS.has(body.kind)
+                ? "PRELOAD_FAILED"
+                : CODES[body.kind as Kind]) ||
         typeof body.occurredAt !== "string" ||
         !UTC_TIMESTAMP.test(body.occurredAt)
     )
@@ -108,6 +128,22 @@ function parseEvent(
             !VERSION.test(body.appVersion))
     )
         return null;
+    const isPreload = PRELOAD_KINDS.has(body.kind as string);
+    const details = preloadFailure.safeParse(body.preload);
+    if (
+        isPreload
+            ? !details.success || body.stage !== "playback"
+            : body.preload !== undefined
+    )
+        return null;
+    if (isPreload && details.success) {
+        return {
+            preload: details.data,
+            preloadOrigin:
+                body.kind === "web_preload_failure" ? "web" : "mobile",
+            occurredAt: canonical,
+        };
+    }
     const event: MobileDiagnosticAlert = {
         v: 1,
         kind: body.kind as Kind,
@@ -129,7 +165,7 @@ function parseEvent(
  *     tags: [Client Diagnostics]
  *     security:
  *       - bearerAuth: []
- *     description: Requires authentication. JSON body is limited to 8192 bytes. Unknown fields, exception text and personal data are rejected. Event IDs are deduplicated per authenticated principal. Timestamps must be UTC and within 30 days past or 10 minutes future. The numeric version permits up to four components and a numeric build suffix.
+ *     description: Requires authentication. JSON body is limited to 8192 bytes. Unknown fields, exception text and personal data are rejected. Event IDs for alerts are deduplicated per authenticated principal. Legacy preload events are recorded locally on a best-effort basis only, including when alerts are disabled. Timestamps must be UTC and within 30 days past or 10 minutes future. The numeric version permits up to four components and a numeric build suffix.
  *     requestBody:
  *       required: true
  *       content:
@@ -141,13 +177,25 @@ function parseEvent(
  *             properties:
  *               v: { type: integer, enum: [1] }
  *               eventId: { type: string, format: uuid, description: UUID v4 }
- *               kind: { type: string, enum: [flutter_error, platform_error, playback_failure] }
- *               code: { type: string, enum: [FLUTTER_FRAMEWORK, PLATFORM_RUNTIME, PLAYBACK_TERMINAL], description: Must match kind }
+ *               kind: { type: string, enum: [flutter_error, platform_error, playback_failure, preload_failure, web_preload_failure] }
+ *               code: { type: string, enum: [FLUTTER_FRAMEWORK, PLATFORM_RUNTIME, PLAYBACK_TERMINAL, PRELOAD_FAILED], description: Must match kind }
+ *               preload:
+ *                 type: object
+ *                 description: Required only for PRELOAD_FAILED at playback stage; local only.
+ *                 additionalProperties: false
+ *                 required: [phase, source, reason, elapsedMs, correlation]
+ *                 properties:
+ *                   phase: { type: string, enum: [probe, resolve, prefix, engine] }
+ *                   source: { type: string, enum: [vk, yandex, library, ytmusic] }
+ *                   reason: { type: string, enum: [timeout, unavailable, http, invalid, network] }
+ *                   httpStatus: { type: integer, minimum: 100, maximum: 599 }
+ *                   elapsedMs: { type: integer, minimum: 0, maximum: 600000 }
+ *                   correlation: { type: string, format: uuid, description: UUID v4 }
  *               occurredAt: { type: string, format: date-time, description: UTC timestamp }
  *               stage: { type: string, enum: [render, runtime, playback] }
  *               appVersion: { type: string, maxLength: 32, description: Numeric version with optional numeric build suffix }
  *     responses:
- *       202: { description: Sent, duplicate, or intentionally disabled }
+ *       202: { description: Sent, duplicate, intentionally disabled, or best-effort local preload diagnostic }
  *       400: { description: Invalid event or JSON }
  *       401: { description: Authentication required }
  *       413: { description: Body exceeds 8192 bytes }
@@ -219,6 +267,14 @@ export function createMobileDiagnosticsRouter(
                 return res
                     .status(400)
                     .json({ error: "Invalid diagnostic event" });
+            if ("preload" in parsed) {
+                logPreloadFailure(
+                    parsed.preloadOrigin,
+                    parsed.preload,
+                    Date.parse(parsed.occurredAt),
+                );
+                return res.status(202).end();
+            }
             if (!deps.enabled) return res.status(202).end();
             try {
                 const result = await deps.sendDiagnosticAlert(parsed.event, {

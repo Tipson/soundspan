@@ -18,6 +18,9 @@ const PLAYBACK_STATE_AUDIOBOOK_FK = "PlaybackState_audiobookId_fkey";
 const CONTINUE_DEVICE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const NONDEVICE_IDS = ["legacy", "server", "unknown-device"];
 const CONTINUE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+// Match the audio analyzer bounds so queue restore preserves safe leveling inputs.
+const LOUDNESS_LUFS_BOUNDS = { min: -70, max: 0 } as const;
+const TRUE_PEAK_DB_BOUNDS = { min: -70, max: 10 } as const;
 
 // Public recording metadata required by the existing exact-source resolver.
 // Unknown fields (including credentials and stream URLs) are stripped by Zod.
@@ -83,6 +86,14 @@ function sanitizeOptionalString(
     return trimmed.substring(0, maxLen);
 }
 
+function sanitizeLoudnessMeasurement(
+    value: unknown,
+    { min, max }: { min: number; max: number },
+): number | undefined {
+    if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+    return value >= min && value <= max ? value : undefined;
+}
+
 /**
  * Sanitizes a podcast-episode queue item from a mixed-media queue payload.
  * Episode entries are flagged with `itemType: "episode"` and identified by a
@@ -123,6 +134,22 @@ function sanitizeEpisodeQueueItem(item: any): Record<string, unknown> | null {
  */
 function sanitizeTrackQueueItem(item: any): Record<string, unknown> {
     const radioOrigin = normalizePlaybackRadioOrigin(item.radioOrigin);
+    const loudnessLufs = sanitizeLoudnessMeasurement(
+        item.loudnessLufs,
+        LOUDNESS_LUFS_BOUNDS,
+    );
+    const truePeakDb = sanitizeLoudnessMeasurement(
+        item.truePeakDb,
+        TRUE_PEAK_DB_BOUNDS,
+    );
+    const albumLoudnessLufs = sanitizeLoudnessMeasurement(
+        item.album?.albumLoudnessLufs ?? item.albumLoudnessLufs,
+        LOUDNESS_LUFS_BOUNDS,
+    );
+    const albumTruePeakDb = sanitizeLoudnessMeasurement(
+        item.album?.albumTruePeakDb ?? item.albumTruePeakDb,
+        TRUE_PEAK_DB_BOUNDS,
+    );
     const recommendationGenerationId = sanitizeOptionalString(
         item.recommendationGenerationId,
         128,
@@ -200,6 +227,10 @@ function sanitizeTrackQueueItem(item: any): Record<string, unknown> {
         id: String(item.id || ""),
         title: String(item.title || "Unknown").substring(0, 500),
         duration: Number(item.duration) || 0,
+        ...(loudnessLufs !== undefined ? { loudnessLufs } : {}),
+        ...(truePeakDb !== undefined ? { truePeakDb } : {}),
+        ...(albumLoudnessLufs !== undefined ? { albumLoudnessLufs } : {}),
+        ...(albumTruePeakDb !== undefined ? { albumTruePeakDb } : {}),
         artist: item.artist
             ? {
                   id: String(item.artist.id || ""),
@@ -216,6 +247,10 @@ function sanitizeTrackQueueItem(item: any): Record<string, unknown> {
                   coverArt: item.album.coverArt
                       ? String(item.album.coverArt).substring(0, 1000)
                       : null,
+                  ...(albumLoudnessLufs !== undefined
+                      ? { albumLoudnessLufs }
+                      : {}),
+                  ...(albumTruePeakDb !== undefined ? { albumTruePeakDb } : {}),
               }
             : null,
     };
@@ -242,8 +277,17 @@ function portableContinueTrack(value: unknown): Record<string, unknown> | null {
         id: value.id,
         title: value.title,
         artist: value.artist,
-        album: album && { id: album.id, title: album.title },
+        album: album && {
+            id: album.id,
+            title: album.title,
+            albumLoudnessLufs: album.albumLoudnessLufs,
+            albumTruePeakDb: album.albumTruePeakDb,
+        },
         duration: value.duration,
+        loudnessLufs: value.loudnessLufs,
+        truePeakDb: value.truePeakDb,
+        albumLoudnessLufs: value.albumLoudnessLufs,
+        albumTruePeakDb: value.albumTruePeakDb,
         mediaSource: value.mediaSource,
         streamSource: value.streamSource,
         sourceType: value.sourceType,
@@ -544,6 +588,26 @@ router.get("/", playbackStateLimiter, requireAuth, async (req, res) => {
  *                     itemType:
  *                       type: string
  *                       enum: [track, episode]
+ *                     loudnessLufs:
+ *                       type: number
+ *                       minimum: -70
+ *                       maximum: 0
+ *                       description: Track integrated loudness preserved for playback leveling after restoring the queue.
+ *                     truePeakDb:
+ *                       type: number
+ *                       minimum: -70
+ *                       maximum: 10
+ *                       description: Track true peak used to bound playback gain.
+ *                     albumLoudnessLufs:
+ *                       type: number
+ *                       minimum: -70
+ *                       maximum: 0
+ *                       description: Album loudness rollup, also accepted on the nested album object.
+ *                     albumTruePeakDb:
+ *                       type: number
+ *                       minimum: -70
+ *                       maximum: 10
+ *                       description: Album true peak, also accepted on the nested album object.
  *                     recommendationGenerationId:
  *                       type: string
  *                       maxLength: 128

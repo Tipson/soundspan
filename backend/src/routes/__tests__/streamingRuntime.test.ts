@@ -1,4 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
+import express from "express";
+import request from "supertest";
 const mockRecordFeedback = jest.fn();
 jest.mock("../../services/playbackFeedback", () => ({
     recordPlaybackFeedback: mockRecordFeedback,
@@ -548,5 +550,337 @@ describe("playback client-signal route", () => {
         });
 
         expect(res.statusCode).toBe(404);
+    });
+});
+
+describe("legacy playback report persistence", () => {
+    type Report = {
+        userId: string;
+        eventId: string;
+        trackId: string;
+        reason: string;
+        createdAt: Date;
+        observedAt: Date;
+    };
+    const reports: Report[] = [];
+    const tx = {
+        playbackReport: {
+            findFirst: jest.fn(),
+            count: jest.fn(),
+            createMany: jest.fn(),
+        },
+        user: { findMany: jest.fn(), findUnique: jest.fn() },
+        notification: { createMany: jest.fn() },
+    };
+    const transaction = jest.fn();
+    let app: express.Express;
+
+    beforeEach(() => {
+        jest.resetModules();
+        reports.length = 0;
+        for (const mock of [
+            tx.playbackReport.findFirst,
+            tx.playbackReport.count,
+            tx.playbackReport.createMany,
+            tx.user.findMany,
+            tx.user.findUnique,
+            tx.notification.createMany,
+            transaction,
+        ])
+            mock.mockReset();
+        tx.playbackReport.findFirst.mockImplementation(
+            async ({ where }) =>
+                reports.find(
+                    (row) =>
+                        row.userId === where.userId &&
+                        where.OR.some(
+                            (part: any) =>
+                                (part.eventId &&
+                                    row.eventId === part.eventId) ||
+                                (part.trackId === row.trackId &&
+                                    part.reason === row.reason &&
+                                    row.createdAt >= part.createdAt.gte),
+                        ),
+                ) ?? null,
+        );
+        tx.playbackReport.count.mockImplementation(
+            async ({ where }) =>
+                reports.filter(
+                    (row) =>
+                        row.userId === where.userId &&
+                        row.createdAt >= where.createdAt.gte,
+                ).length,
+        );
+        tx.playbackReport.createMany.mockImplementation(async ({ data }) => {
+            const rows = Array.isArray(data) ? data : [data];
+            let count = 0;
+            for (const row of rows) {
+                if (
+                    !reports.some(
+                        (existing) =>
+                            existing.userId === row.userId &&
+                            existing.eventId === row.eventId,
+                    )
+                ) {
+                    reports.push({ ...row, createdAt: new Date() });
+                    count++;
+                }
+            }
+            return { count };
+        });
+        tx.user.findMany.mockResolvedValue([{ id: "admin" }]);
+        tx.user.findUnique.mockResolvedValue({ username: "listener" });
+        tx.notification.createMany.mockResolvedValue({ count: 1 });
+        transaction.mockImplementation(async (operation) => {
+            const count = reports.length;
+            try {
+                return await operation(tx);
+            } catch (error) {
+                reports.length = count;
+                throw error;
+            }
+        });
+
+        jest.doMock("../../services/playbackFeedback", () =>
+            jest.requireActual("../../services/playbackFeedback"),
+        );
+        jest.doMock("../../utils/db", () => ({
+            prisma: { $transaction: transaction },
+        }));
+        jest.doMock("../../services/playbackDiagnosticJournal", () => ({
+            playbackDiagnosticJournal: {
+                append: jest.fn().mockResolvedValue(undefined),
+            },
+        }));
+        jest.doMock("../../middleware/auth", () => ({
+            requireAuth: (req: Request, res: Response, next: NextFunction) => {
+                const user = req.header("x-user");
+                if (!user)
+                    return res.status(401).json({ error: "Unauthorized" });
+                req.user = { id: user, role: "user" } as Request["user"];
+                return next();
+            },
+        }));
+        const realRouter = require("../streaming").default;
+        app = express();
+        app.use(express.json());
+        app.use("/api/streaming", realRouter);
+    });
+
+    const payload = (reason: string, eventId = "event-1") => ({
+        event: "player.user_report",
+        fields: {
+            reason,
+            reportTrackId: "yt:example",
+            reportTitle: "Example title",
+            reportArtist: "Example artist",
+        },
+        diagnostic: {
+            id: eventId,
+            ownerId: "listener",
+            observedAtMs: Date.now(),
+        },
+    });
+
+    it.each([
+        "broken",
+        "censored",
+        "other",
+        "wrong_version",
+        "no_sound",
+        "interruption",
+    ])(
+        "accepts and persists a %s report exactly once across retries",
+        async (reason) => {
+            const body = payload(reason, `event-${reason}`);
+            await request(app)
+                .post("/api/streaming/v1/client-metrics")
+                .set("x-user", "listener")
+                .send(body)
+                .expect(202, { accepted: true });
+            await request(app)
+                .post("/api/streaming/v1/client-metrics")
+                .set("x-user", "listener")
+                .send(body)
+                .expect(202, { accepted: true });
+            expect(reports).toEqual([
+                expect.objectContaining({
+                    userId: "listener",
+                    eventId: `event-${reason}`,
+                    trackId: "yt:example",
+                    reason,
+                    observedAt: new Date(body.diagnostic.observedAtMs),
+                }),
+            ]);
+        },
+    );
+
+    it("deduplicates the same listener, track and reason across distinct events", async () => {
+        for (const eventId of ["event-first", "event-second"]) {
+            await request(app)
+                .post("/api/streaming/v1/client-metrics")
+                .set("x-user", "listener")
+                .send(payload("no_sound", eventId))
+                .expect(202, { accepted: true });
+        }
+        expect(reports).toHaveLength(1);
+        expect(reports[0]).toMatchObject({
+            eventId: "event-first",
+            reason: "no_sound",
+        });
+    });
+
+    it("rate limits distinct reports per listener without blocking acknowledged retries", async () => {
+        const submit = (body: ReturnType<typeof payload>) =>
+            request(app)
+                .post("/api/streaming/v1/client-metrics")
+                .set("x-user", body.diagnostic.ownerId)
+                .send(body);
+        const first = payload("no_sound", "event-0");
+        await submit(first).expect(202);
+        for (let index = 1; index < 10; index++) {
+            const body = payload("no_sound", `event-${index}`);
+            body.fields.reportTrackId = `yt:example-${index}`;
+            await submit(body).expect(202);
+        }
+        await submit(first).expect(202);
+        const extra = payload("no_sound", "event-extra");
+        extra.fields.reportTrackId = "yt:example-extra";
+        const failure = await submit(extra).expect(429, {
+            error: "Playback reports rate limited",
+            retryAfterSeconds: 60,
+        });
+        expect(failure.headers["retry-after"]).toBe("60");
+        expect(reports).toHaveLength(10);
+        expect(tx.notification.createMany).toHaveBeenCalledTimes(10);
+        extra.diagnostic.ownerId = "other-listener";
+        await submit(extra).expect(202);
+        expect(reports).toHaveLength(11);
+    });
+
+    it("keeps only allowlisted legacy report metadata in storage and notifications", async () => {
+        const body = payload("censored");
+        const fields = {
+            ...body.fields,
+            reportArtist: "line\nbreak",
+            reportSource: "youtube",
+            reportSourceId: "sameid00001",
+            reportDuration: 180,
+            durationSec: 179,
+            currentTimeSec: 15,
+            sourceType: "direct",
+            sessionId: "synthetic-session",
+            url: "https://example.invalid/synthetic-token",
+        };
+        await request(app)
+            .post("/api/streaming/v1/client-metrics")
+            .set("x-user", "listener")
+            .send({ ...body, fields })
+            .expect(202);
+        expect(transaction).toHaveBeenCalledWith(expect.any(Function), {
+            isolationLevel: "Serializable",
+        });
+        expect(reports).toEqual([
+            {
+                userId: "listener",
+                eventId: body.diagnostic.id,
+                trackId: "yt:example",
+                reason: "censored",
+                createdAt: expect.any(Date),
+                observedAt: new Date(body.diagnostic.observedAtMs),
+                title: "Example title",
+                artist: null,
+                source: "youtube",
+                sourceId: "sameid00001",
+                sourceKind: "direct",
+                position: 15,
+                duration: 180,
+            },
+        ]);
+        expect(tx.notification.createMany).toHaveBeenCalledWith({
+            skipDuplicates: true,
+            data: [
+                expect.objectContaining({
+                    userId: "admin",
+                    type: "playback_report",
+                    metadata: {
+                        reporterId: "listener",
+                        eventId: body.diagnostic.id,
+                        observedAtMs: body.diagnostic.observedAtMs,
+                        fields: {
+                            reason: "censored",
+                            reportTrackId: "yt:example",
+                            reportTitle: "Example title",
+                            reportSource: "youtube",
+                            reportSourceId: "sameid00001",
+                            reportDuration: 180,
+                            durationSec: 179,
+                            currentTimeSec: 15,
+                            sourceType: "direct",
+                        },
+                    },
+                }),
+            ],
+        });
+    });
+
+    it("returns a retryable failure if report storage fails, then persists on retry", async () => {
+        const body = payload("no_sound", "event-storage-retry");
+        tx.playbackReport.createMany.mockRejectedValueOnce(
+            new Error("synthetic storage failure"),
+        );
+        const failed = await request(app)
+            .post("/api/streaming/v1/client-metrics")
+            .set("x-user", "listener")
+            .send(body)
+            .expect(503, { error: "Playback feedback storage unavailable" });
+        expect(failed.headers["retry-after"]).toBe("10");
+        expect(reports).toEqual([]);
+        await request(app)
+            .post("/api/streaming/v1/client-metrics")
+            .set("x-user", "listener")
+            .send(body)
+            .expect(202, { accepted: true });
+        expect(reports).toEqual([
+            expect.objectContaining({ eventId: "event-storage-retry" }),
+        ]);
+    });
+
+    it("does not leave an acknowledged or deduplicating report after notification storage fails", async () => {
+        const body = payload("broken", "event-notification-retry");
+        const submit = () =>
+            request(app)
+                .post("/api/streaming/v1/client-metrics")
+                .set("x-user", "listener")
+                .send(body);
+        tx.notification.createMany.mockRejectedValueOnce(
+            new Error("synthetic notification failure"),
+        );
+        await submit().expect(503).expect("Retry-After", "10");
+        expect(reports).toEqual([]);
+        await submit().expect(202);
+        expect(reports).toEqual([
+            expect.objectContaining({ eventId: "event-notification-retry" }),
+        ]);
+        expect(tx.notification.createMany).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not persist unauthenticated, foreign-owner, or invalid-reason reports", async () => {
+        await request(app)
+            .post("/api/streaming/v1/client-metrics")
+            .send(payload("broken"))
+            .expect(401);
+        await request(app)
+            .post("/api/streaming/v1/client-metrics")
+            .set("x-user", "another-user")
+            .send(payload("broken"))
+            .expect(400);
+        await request(app)
+            .post("/api/streaming/v1/client-metrics")
+            .set("x-user", "listener")
+            .send(payload("invalid"))
+            .expect(400);
+        expect(reports).toEqual([]);
+        expect(tx.notification.createMany).not.toHaveBeenCalled();
     });
 });
