@@ -1,10 +1,23 @@
 # Changelog
 
+## Audio review
+
+- Report censored or shortened web streams from the track menu. Administrators review versions, see confirmed play counts and open the Sefon/manual upload editor without automatic publication.
+- Compare already available audio editions in offline batches and import review evidence with paired timecodes. Search the admin queue and filter by play count, review priority and whether a replacement is published, without presenting the priority as a probability.
+- Run local comparisons for recordings with saved plays, review the result independently of playback reports, and compare exact local snapshots without an external fallback. Keep retired published audio versions so an administrator can preview and explicitly restore them.
+- Optionally scan the local library with a recoverable queue and isolated audio analysis. Administrators can track progress, compare bounded A/B clips with an exact local recording or current draft, and label individual findings without publishing an audio replacement. Detection and automatic scanning are off by default; the review priority is not a calibrated probability.
+- Preserve the previous result when an explicitly selected reference is missing, unusable, or identical to the recording. Recheck a recording when its indexed file revision changes, even if its audio packets did not change.
+- Run the opt-in Compose analyzer on its own internal network with the split backend and worker, leaving the base deployments unchanged.
+- Prevent a censorship report from targeting an earlier audio version when playback recovers on a different stream or the report menu is stale. Do not record a second Play for that recovery.
+- Preserve the applied migration names for audio review and keep existing playback reports and import-refresh state when upgrading to the detector schema.
+- Keep the general playback report queue and admin moderation distinct from audio-edition reviews, including reports submitted by existing clients.
+
 ## External-service recovery and proxy trust
 
 - Pin the patched proxy-addr dependency and require an explicit trusted proxy depth for forwarded client identity. Missing or invalid configuration trusts only the socket, preserving rate-limit identity against forged forwarded headers.
 - Share MusicBrainz transport-reset cooldown across API and worker callers. Honor both forms of Retry-After within a bounded cooldown without extending caller admission waits.
 - Document the configured-proxy media route independently of direct HTTP/3 catalog access, keeping URL extraction and IP-bound audio on one verified egress.
+- Keep passive source status in the administrator connections panel without polling upstreams or returning request URLs.
 
 ## Mobile source recovery
 
@@ -14,15 +27,45 @@
 - Enable Deno/EJS for bounded PO-token recovery and recognize the explicitly supported bgutil 2.0.2 plugin while preserving primary-client options and recovery limits.
 - Accept Android playback attempt identifiers for automatic VK/Yandex recovery when YouTube fails before audio starts. Keep the selected representation pinned across retries and seeking.
 - Classify YouTube TLS and webpage failures as temporary transport errors instead of age restrictions, allowing automatic source recovery while preserving genuine age-verification failures.
+- Keep valid track and album loudness and true-peak measurements when saving or restoring a playback queue so volume leveling survives device changes.
+- During web recovery after a network interruption, race the approved YouTube binding against exact catalog alternatives and release losing leases. Without trusted recording metadata, only the binding for the exact YouTube ID can be used.
+
+## Speculative playback preload
+
+- Let native warmup mark an exact preload request with provider and track identity so the API coalesces duplicate speculative probes per owner, source and recording and answers with an immutable readiness lease descriptor; the probe stream is destroyed and never shared.
+- Run speculative probes on a concurrency budget separate from foreground resolution so cold playback is not queued behind warmup.
+- Accept only a bounded 64 KiB warmup range in Android and close the response without draining it when the server answers with a non-206 status.
+- Cancel the previous continuous preload lease when the web player reloads a network identity, reuse the current valid lease for the same blob recording, and drop a settled-failed lease so the next reconcile restarts cold.
+- Accept legacy preload attempt identifiers and keep bounded web and mobile preload diagnostics in the local journal without sending alerts.
+- Emit a best-effort, allowlist-only diagnostic event for terminal server fallback exhaustion only; cancellation and recovery never emit, and best-effort delivery stays off the playback path. Retries and duplicates are possible.
+- Keep diagnostic alerts disabled by default: the Telegram sender activates only on explicit operator opt-in with a token and chat id of validated shape, otherwise every attempt fails closed to "disabled".
 
 ## Radio queue identity
 
 - Keep personal Wave controls separate from song and artist stations. Retune the upcoming remote queue from account preferences after repeated negative feedback, preserving the current selection and pause state.
 - Apply explicit dislikes ahead of historical listening and collection boosts when choosing recommendation seeds. Share negative audio evidence with the baseline Wave ranker while retaining exact recording exclusions and existing experiment allocation.
+- Keep useful Wave candidates from other sources when a slow YouTube radio seed uses its share of the request budget.
 
 - Preserve the selected song or artist on each radio queue occurrence and in playback snapshots. Starting another collection clears the prior station intent; replacing only the upcoming radio tail preserves the current playback position and pause state.
 
+## Mobile client error diagnostics
+
+- Collect mobile error diagnostics only after an explicit per-owner opt-in; the Android settings screen carries a ready toggle that defaults to off and states that only error codes and time are sent.
+- Buffer events offline in an owner-scoped store bounded by 20 queued events, a 24-hour event window and a 16 KiB byte quota, dropping expired rows and rejecting excess events. Re-validate every stored payload before send.
+- Submit through authenticated POST /api/client-diagnostics/mobile-error under an 8 KiB JSON body limit with allowlisted fields only, UTC timestamps within 30 days past and 10 minutes future, and per-principal dedupe on a UUID event id.
+- Send asynchronously with bounded exponential backoff honoring Retry-After, keep retryable events durable across restarts, drop permanently rejected events, and never carry exception text, stack traces, URLs or tokens.
+- Keep the pipeline disabled by default: the server acknowledges submissions with 202 while disabled, and delivery is verified with simulated transport checks rather than real external delivery.
+
 ## Unreleased
+
+- Rank matching catalog recordings, try Sefon for exact playable audio and reuse the winning source response for the first matching playback request.
+
+- Race YouTube Music, Yandex and VK for new playback sessions and re-resolve the same YouTube recording when web playback loses its stream.
+
+- Allow audio-verified provider recordings as a preferred source and as a fresh stream when web playback recovers from a network interruption.
+
+- Recover unavailable YouTube Music streams by searching enabled music catalogs when verified recovery finds no playable source. Use published audio or verified catalog alternatives during YouTube Music 503 errors and log why alternate playback could not start.
+- Recognize additional catalog artist credits when YouTube Music supplies only the lead artist for fallback playback.
 
 - Preserve Sefon search titles and artist names when inline markup contains quoted angle brackets.
 - Load more tracks automatically near the end of an Android playlist and offer retry when a page fails.

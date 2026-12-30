@@ -116,6 +116,27 @@ const positiveIntegerEnvSchema = z
     })
     .optional();
 const booleanEnvSchema = z.enum(["true", "false"]).optional();
+const censorshipAsrProfileEnvSchema = z.enum([
+    "cpu-small-int8",
+    "gpu-medium-fp16",
+]);
+
+function parseCensorshipAnalyzerOrigin(value: string): string | undefined {
+    // Validate the literal authority before URL parsing can normalize stray
+    // slashes, empty userinfo, or path segments away.
+    if (!/^https?:\/\/[^\s\\/@?#]+\/?$/i.test(value)) return undefined;
+    return URL.parse(value)?.origin;
+}
+
+const censorshipAnalyzerUrlEnvSchema = z
+    .string()
+    .trim()
+    .refine(
+        (value) => !value || parseCensorshipAnalyzerOrigin(value) !== undefined,
+        "CENSORSHIP_ANALYZER_URL must be a valid HTTP(S) origin without credentials, path, query, or fragment",
+    )
+    .optional();
+
 const listenTogetherLockTtlEnvSchema = z
     .string()
     .regex(/^\d+$/, {
@@ -559,6 +580,18 @@ const envSchema = z
             .optional(),
         REMOTE_ANALYSIS_DAILY_BUDGET: remoteAnalysisDailyBudgetEnvSchema,
         REMOTE_ANALYSIS_CONCURRENCY: remoteAnalysisConcurrencyEnvSchema,
+        BACKEND_PROCESS_ROLE: z.string().optional(),
+        CENSORSHIP_DETECTION_ENABLED: booleanEnvSchema,
+        CENSORSHIP_AUTOSCAN_ENABLED: booleanEnvSchema,
+        CENSORSHIP_ANALYZER_URL: censorshipAnalyzerUrlEnvSchema,
+        CENSORSHIP_WORKER_CONCURRENCY: z.enum(["1", "2"]).optional(),
+        CENSORSHIP_ASR_PROFILE: censorshipAsrProfileEnvSchema.optional(),
+        CENSORSHIP_MAX_DURATION_SECONDS: positiveIntegerEnvSchema.refine(
+            (value) => value === undefined || Number(value) <= 1800,
+            "must be at most 1800 seconds, the analyzer duration limit",
+        ),
+        CENSORSHIP_SCRATCH_MAX_MIB: positiveIntegerEnvSchema,
+        CENSORSHIP_CACHE_MAX_MIB: positiveIntegerEnvSchema,
         LOUDNESS_BACKFILL_BATCH_SIZE: loudnessBackfillBatchSizeEnvSchema,
         VIBE_MAP_WORKER_MEMORY_MB: vibeMapWorkerMemoryMbEnvSchema,
         VIBE_SPACE_CUTOVER_THRESHOLD: vibeSpaceCutoverThresholdEnvSchema,
@@ -600,6 +633,13 @@ const envSchema = z
         LISTEN_TOGETHER_STATE_STORE_ENABLED: booleanEnvSchema,
         CATALOG_PERSISTENCE: z.string().optional(),
         CATALOG_RETENTION_DAYS: positiveIntegerEnvSchema,
+        // Diagnostic alerts stay disabled unless explicitly enabled with
+        // credentials; the sender additionally validates the token/chat-id
+        // shapes at runtime and fails closed to "disabled" when malformed.
+        TELEGRAM_ALERT_ENABLED: booleanEnvSchema,
+        TELEGRAM_ALERT_BOT_TOKEN: z.string().optional(),
+        TELEGRAM_ALERT_CHAT_ID: z.string().optional(),
+        MOBILE_DIAGNOSTICS_ENABLED: booleanEnvSchema,
     })
     .superRefine((env, context) => {
         const encryptionKey = resolveSettingsEncryptionKey(env);
@@ -617,6 +657,18 @@ const envSchema = z
         );
         addOidcConfigIssues(env, context);
         addListenTogetherConfigIssues(env, context);
+        if (
+            env.CENSORSHIP_DETECTION_ENABLED === "true" &&
+            env.BACKEND_PROCESS_ROLE?.trim().toLowerCase() !== "api" &&
+            !env.CENSORSHIP_ANALYZER_URL
+        ) {
+            context.addIssue({
+                code: "custom",
+                path: ["CENSORSHIP_ANALYZER_URL"],
+                message:
+                    "CENSORSHIP_ANALYZER_URL is required for worker or combined processes when CENSORSHIP_DETECTION_ENABLED=true",
+            });
+        }
     });
 
 try {
@@ -734,6 +786,37 @@ export const config = {
     // DATABASE_URL and REDIS_URL are validated by envSchema above, so they're guaranteed to exist
     databaseUrl: databaseUrl!,
     redisUrl: process.env.REDIS_URL!,
+    diagnosticAlerts: {
+        enabled: parseEnvBool(process.env.TELEGRAM_ALERT_ENABLED, false),
+        botToken: process.env.TELEGRAM_ALERT_BOT_TOKEN ?? "",
+        chatId: process.env.TELEGRAM_ALERT_CHAT_ID ?? "",
+    },
+    mobileDiagnosticsEnabled: parseEnvBool(
+        process.env.MOBILE_DIAGNOSTICS_ENABLED,
+        false,
+    ),
+
+    censorship: {
+        enabled: parseEnvBool(process.env.CENSORSHIP_DETECTION_ENABLED, false),
+        autoscanEnabled: parseEnvBool(
+            process.env.CENSORSHIP_AUTOSCAN_ENABLED,
+            false,
+        ),
+        analyzerUrl: parseCensorshipAnalyzerOrigin(
+            process.env.CENSORSHIP_ANALYZER_URL?.trim() ?? "",
+        ),
+        workerConcurrency: Number(
+            process.env.CENSORSHIP_WORKER_CONCURRENCY ?? "1",
+        ),
+        asrProfile: censorshipAsrProfileEnvSchema.parse(
+            process.env.CENSORSHIP_ASR_PROFILE ?? "cpu-small-int8",
+        ),
+        maxDurationSeconds: Number(
+            process.env.CENSORSHIP_MAX_DURATION_SECONDS ?? "900",
+        ),
+        scratchMaxMib: Number(process.env.CENSORSHIP_SCRATCH_MAX_MIB ?? "2048"),
+        cacheMaxMib: Number(process.env.CENSORSHIP_CACHE_MAX_MIB ?? "10240"),
+    },
 
     // Optional text/audio embedding provider base URL. An empty value disables
     // provider-backed text search and audio embedding consumption.

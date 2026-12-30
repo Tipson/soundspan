@@ -63,10 +63,54 @@ export function matchesRecording(
     )
         return false;
     if (sameIsrc) return true;
-    return (
-        normalize(wanted.title) === normalize(candidate.title) &&
-        wanted.artists.length > 0 &&
-        wanted.artists.map(normalize).sort().join("|") ===
-            candidate.artists.map(normalize).sort().join("|")
-    );
+    if (
+        normalize(wanted.title) !== normalize(candidate.title) ||
+        !wanted.artists.length
+    )
+        return false;
+    const wantedArtists = wanted.artists.map(normalize);
+    const candidateArtists = candidate.artists.map(normalize);
+    if (
+        [...wantedArtists].sort().join("|") ===
+        [...candidateArtists].sort().join("|")
+    )
+        return true;
+    if (wanted.artistCredit !== "primary" || wantedArtists.length !== 1)
+        return false;
+    const credit = candidate.artists[0];
+    const lead =
+        candidate.provider === "vk"
+            ? credit?.split(/,\s+|\s+&\s+/u, 1)[0]
+            : credit;
+    return Boolean(lead && wantedArtists[0] === normalize(lead));
+}
+
+/** Rank eligible candidates by recording identifier, full artist credit and duration. */
+export function chooseClosestRecording(
+    wanted: RecordingRequest | null,
+    candidates: readonly MusicSourceTrack[],
+): MusicSourceTrack | undefined {
+    if (candidates.length <= 1) return candidates[0];
+    if (!wanted) return undefined;
+    const artistKey = (artists: string[]) =>
+        artists.map(normalize).sort().join("|");
+    const wantedArtists = artistKey(wanted.artists);
+    const rank = (candidate: MusicSourceTrack) => [
+        Number(
+            Boolean(
+                wanted.isrc &&
+                wanted.isrc.toUpperCase() === candidate.isrc?.toUpperCase(),
+            ),
+        ),
+        Number(wantedArtists === artistKey(candidate.artists)),
+        -Math.abs(Math.round(candidate.duration) - Math.round(wanted.duration)),
+    ];
+    const compare = (a: number[], b: number[]) =>
+        b[0] - a[0] || b[1] - a[1] || b[2] - a[2];
+    const ranked = candidates
+        .map((candidate) => ({ candidate, rank: rank(candidate) }))
+        .sort((a, b) => compare(a.rank, b.rank));
+    return compare(ranked[0].rank, ranked[1].rank) < 0
+        ? ranked[0].candidate
+        : undefined;
 }

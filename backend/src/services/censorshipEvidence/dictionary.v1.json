@@ -1,0 +1,38 @@
+[
+    {
+        "id": "ru-obscene-common",
+        "lang": "ru",
+        "category": "OBSCENITY",
+        "forms": ["блядь", "блять", "сука", "хуй", "хуя", "хуем"],
+        "lemmas": ["блядь", "хуй"],
+        "phrases": [],
+        "exclusions": []
+    },
+    {
+        "id": "en-obscene-common",
+        "lang": "en",
+        "category": "OBSCENITY",
+        "forms": ["fuck", "fucked", "fucking", "shit"],
+        "lemmas": ["fuck", "shit"],
+        "phrases": ["what the fuck"],
+        "exclusions": []
+    },
+    {
+        "id": "ru-insult-common",
+        "lang": "ru",
+        "category": "INSULT",
+        "forms": ["идиот", "идиоты", "мудак"],
+        "lemmas": ["идиот", "мудак"],
+        "phrases": [],
+        "exclusions": []
+    },
+    {
+        "id": "ru-substance-common",
+        "lang": "ru",
+        "category": "SUBSTANCE",
+        "forms": ["кокаин", "героин", "марихуана", "косяк"],
+        "lemmas": ["кокаин", "героин", "марихуана"],
+        "phrases": ["курить косяк"],
+        "exclusions": ["мой косяк", "дверной косяк", "косяк рыб"]
+    }
+]

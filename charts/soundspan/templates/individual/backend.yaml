@@ -150,6 +150,10 @@ spec:
             "DOCS_PUBLIC" true
             "PLAY_CREATION_MODE" true
             "MOBILE_RELEASE_ROOT" true
+            "TELEGRAM_ALERT_ENABLED" true
+            "TELEGRAM_ALERT_CHAT_ID" true
+            "TELEGRAM_ALERT_BOT_TOKEN" true
+            "MOBILE_DIAGNOSTICS_ENABLED" true
             "PLAY_CREATION_COHORT_USER_IDS" true
             "RECOMMENDATION_ENGINE_MODE" true
             "RECOMMENDATION_WAVE_SEQUENCE_ENABLED" true
@@ -185,6 +189,7 @@ spec:
             "OPENAI_API_KEY" true
           }}
           env:
+            {{- include "soundspan.censorshipEnv" (dict "ctx" . "envMap" $backendEnv) | nindent 12 }}
             {{- if hasKey $backendEnv "NODE_ENV" }}
             - name: NODE_ENV
               value: {{ index $backendEnv "NODE_ENV" | quote }}
@@ -545,6 +550,22 @@ spec:
             {{- else if not (kindIs "invalid" .Values.config.mobileReleaseRoot) }}
             - name: MOBILE_RELEASE_ROOT
               value: {{ .Values.config.mobileReleaseRoot | quote }}
+            {{- end }}
+            {{- range $name, $value := dict "TELEGRAM_ALERT_ENABLED" .Values.config.telegramAlertEnabled "TELEGRAM_ALERT_CHAT_ID" .Values.config.telegramAlertChatId "MOBILE_DIAGNOSTICS_ENABLED" .Values.config.mobileDiagnosticsEnabled }}
+            {{- $v := $value }}
+            {{- if hasKey $backendEnv $name }}{{- $v = index $backendEnv $name }}{{- end }}
+            {{- if not (kindIs "invalid" $v) }}
+            - name: {{ $name }}
+              value: {{ $v | quote }}
+            {{- end }}
+            {{- end }}
+            {{- if or .Values.secrets.existingSecret .Values.config.telegramAlertBotToken }}
+            - name: TELEGRAM_ALERT_BOT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "soundspan.secretName" . }}
+                  key: TELEGRAM_ALERT_BOT_TOKEN
+                  optional: true
             {{- end }}
             {{- if hasKey $backendEnv "PLAY_CREATION_MODE" }}
             - name: PLAY_CREATION_MODE

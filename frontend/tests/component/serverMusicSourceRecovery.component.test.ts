@@ -7,6 +7,13 @@ import type { AudioEngineErrorPayload } from "../../lib/audio-engine/types";
 import type { ServerSourceRecoveryOutcome } from "../../lib/audio/serverMusicSourceRecovery";
 import { audioSeekEmitter } from "../../lib/audio-seek-emitter";
 import { advanceAuthRuntimeGeneration } from "../../lib/auth-runtime-generation";
+import {
+    captureAudioListen,
+    clearAudioListen,
+    currentAudioListen,
+} from "../../lib/audio/audioReview";
+import { createPlayEngagementTracker } from "../../components/player/hooks/playEngagementSession";
+import { toPlayTrackRef } from "../../lib/playTrackRef";
 
 GlobalRegistrator.register();
 (
@@ -171,6 +178,7 @@ async function mount() {
     };
 }
 beforeEach(() => {
+    clearAudioListen();
     selected = track;
     playing = true;
     progress = true;
@@ -185,6 +193,96 @@ beforeEach(() => {
 });
 after(() => GlobalRegistrator.unregister());
 const path = `/api/music-sources/leases/${"a".repeat(48)}/stream`;
+const target = { source: "youtube" as const, trackId: "original001" };
+const publishedId = "00000000-0000-4000-8000-000000000001";
+const publishedPath = `/api/track-audio/versions/${publishedId}/stream`;
+
+for (const timing of [
+    "settled",
+    "Play pending",
+    "attribution pending",
+    "standard",
+] as const) {
+    test(`recovery in the same occurrence respects audio attribution (${timing})`, async (t) => {
+        const standard = timing === "standard";
+        if (!standard) playbackSourceUrl = publishedPath;
+        const view = await mount();
+        t.after(view.unmount);
+
+        const created = Promise.withResolvers<{ id: string }>();
+        const attributed = Promise.withResolvers<void>();
+        const logPlay = mock.fn(() => created.promise);
+        logPlay.mock.mockImplementationOnce(
+            async () => ({ id: "next-play" }),
+            1,
+        );
+        const save = mock.fn(
+            (_play: string, _version: string | null) => attributed.promise,
+        );
+        const tracker = createPlayEngagementTracker({
+            logPlay,
+            updatePlayEngagement: async () => ({ success: true }),
+        });
+        const captureListen = mock.fn(() =>
+            captureAudioListen(target, playbackSourceUrl, save),
+        );
+        const occurrence = {
+            key: "same-occurrence",
+            play: toPlayTrackRef(track),
+            durationSeconds: track.duration,
+            captureListen,
+        };
+        tracker.start(occurrence);
+        if (timing !== "Play pending") created.resolve({ id: "first-play" });
+        if (timing !== "attribution pending") attributed.resolve();
+        await React.act(async () => {});
+        if (timing === "settled" || standard)
+            assert.equal(currentAudioListen(target), "first-play");
+        if (timing === "attribution pending")
+            assert.deepEqual(save.mock.calls[0]?.arguments, [
+                "first-play",
+                publishedId,
+            ]);
+
+        const pending = attempt(failed);
+        await React.act(async () => {});
+        resolveRequest(path);
+        await React.act(async () => {});
+        assert.ok(actions.some(([action]) => action === "load"));
+        if (timing === "settled")
+            assert.equal(currentAudioListen(target), null);
+        for (const cb of listeners.get("load") ?? []) cb({ durationSec: 240 });
+        assert.equal(await pending, "recovered");
+        playbackSourceUrl = path;
+
+        tracker.start(occurrence);
+        created.resolve({ id: "first-play" });
+        attributed.resolve();
+        await React.act(async () => {});
+        assert.equal(logPlay.mock.callCount(), 1);
+        assert.equal(captureListen.mock.callCount(), 1);
+        assert.deepEqual(
+            save.mock.calls.map(({ arguments: args }) => args),
+            timing === "Play pending"
+                ? []
+                : [["first-play", standard ? null : publishedId]],
+        );
+        assert.equal(
+            currentAudioListen(target),
+            standard ? "first-play" : null,
+        );
+
+        tracker.start({ ...occurrence, key: "next-occurrence" });
+        await React.act(async () => {});
+        assert.equal(logPlay.mock.callCount(), 2);
+        assert.deepEqual(save.mock.calls.at(-1)?.arguments, [
+            "next-play",
+            null,
+        ]);
+        assert.equal(currentAudioListen(target), "next-play");
+    });
+}
+
 test("a failed early replacement reports its trusted position after stop resets the native clock", async () => {
     trustedPosition = nativePosition = 4.96;
     const view = await mount();
@@ -260,12 +358,16 @@ test("pause aborts a pending resolution and its late result cannot restart playb
     await view.unmount();
 });
 test("selection of another queue entry cancels the old recovery", async () => {
+    playbackSourceUrl = publishedPath;
     const view = await mount();
     const pending = attempt(failed);
     selected = { ...track, playlistItemId: "entry-2" };
     await view.render();
+    const save = mock.fn(async () => {});
+    await captureAudioListen(target, publishedPath, save)?.("next-play");
     resolveRequest(path);
     assert.equal(await pending, "stale");
+    assert.equal(currentAudioListen(target), "next-play");
     assert.equal(
         actions.some((a) => a[0] === "load"),
         false,

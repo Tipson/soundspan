@@ -57,6 +57,7 @@ import {
     trackAudioTarget,
     type TrackAudioTarget,
 } from "@/lib/audio/trackAudioVersions";
+import { currentAudioListen } from "@/lib/audio/audioReview";
 import { TrackAudioVersionModal } from "./TrackAudioVersionModal";
 
 interface TrackOverflowMenuProps {
@@ -141,7 +142,10 @@ export function TrackOverflowMenu({
     const adminId =
         allowTrackAudioManagement && user?.role === "admin" ? user.id : null;
     const audioTarget =
-        adminId && isActionable ? trackAudioTarget(actionTrack) : null;
+        isOpen && user && allowTrackAudioManagement && isActionable
+            ? trackAudioTarget(actionTrack)
+            : null;
+    const heardPlay = audioTarget ? currentAudioListen(audioTarget) : null;
     const canAddToPlaylist = isActionable && canAddTrackToPlaylist(actionTrack);
     const canDownload =
         canPersist ||
@@ -698,6 +702,43 @@ export function TrackOverflowMenu({
                                     />
                                 )}
 
+                            {audioTarget && heardPlay && (
+                                <MenuButton
+                                    icon={<AudioWaveform className="h-4 w-4" />}
+                                    label="Сообщить: цензурная или обрезанная версия"
+                                    onClick={() => {
+                                        setIsOpen(false);
+                                        if (
+                                            currentAudioListen(audioTarget) !==
+                                            heardPlay
+                                        )
+                                            return;
+                                        void api
+                                            .reportCensoredAudio(
+                                                audioTarget,
+                                                heardPlay,
+                                                {
+                                                    title: actionTrack.title,
+                                                    artist:
+                                                        actionTrack.artist
+                                                            ?.name ?? "",
+                                                    duration:
+                                                        actionTrack.duration,
+                                                },
+                                            )
+                                            .then(
+                                                () =>
+                                                    toast.success(
+                                                        "Версия отправлена на проверку",
+                                                    ),
+                                                () =>
+                                                    toast.error(
+                                                        "Не удалось отправить жалобу",
+                                                    ),
+                                            );
+                                    }}
+                                />
+                            )}
                             {audioTarget && adminId && (
                                 <MenuButton
                                     onClick={() => {

@@ -262,6 +262,33 @@ never wait for remote analysis; missing features redistribute ranker weights.
 The complete engine modes, spool ownership contract, and activation gate are
 documented in [`HYBRID_RECOMMENDATIONS.md`](HYBRID_RECOMMENDATIONS.md).
 
+### Local censorship review pipeline
+
+The optional censorship detector is separate from recommendation analysis and
+the batch AudioReviews workflow. `CENSORSHIP_DETECTION_ENABLED` gates its admin
+API and worker; `CENSORSHIP_AUTOSCAN_ENABLED` additionally enables planning for
+new or changed local tracks. Both default to `false`.
+
+The backend records scan intents and run generations in PostgreSQL before
+delivery. The `censorship` Bull queue carries run IDs, generation, stage and
+delivery sequence, not media or database authority. A worker dispatcher plans
+scan pages and reissues pending deliveries from SQL; a renewable lease fences
+stage changes and commits. The worker drives preparation, quick acoustic
+analysis, optional ASR, comparison and finalization. Missing sources or weak
+evidence must be reflected in coverage rather than taken as a negative result.
+The worker supplies local LRC and available embedded lyrics as text evidence.
+The detector's LRCLIB helper requires an explicit allowlist of source IDs;
+the worker does not infer that authorization from catalog metadata. The
+player's lyrics lookup is separate.
+
+The internal [censorship analyzer](../services/censorship-analyzer/README.md)
+reads validated files from read-only library or draft mounts. It does not own
+PostgreSQL or Redis state. Diagnostic previews are a separate sidecar job on an
+authorized event and side, not a public stream or a Bull analysis run. Preview
+media is transient; the API rechecks current inputs before serving a clip.
+See the [admin API contract](../backend/src/routes/README.md#local-censorship-review)
+and [data model](DATA_MODEL.md#local-censorship-runs-and-reviews).
+
 ### Enrichment Pipeline
 
 ```

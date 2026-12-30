@@ -326,6 +326,31 @@ fields, and restores the existing track and its relations. The scheduled purge
 permanently deletes rows after `TRACK_REMOVAL_RETENTION_DAYS` (default `90`;
 `0` makes them eligible on the next purge cycle).
 
+## Local censorship runs and reviews
+
+The detector uses additive tables. It does not replace `TrackLyrics`,
+`TrackAudioVersion`, listener reports or the existing AudioReviews results.
+
+| Entity | Purpose |
+| --- | --- |
+| `CensorshipTarget` | One row per local `Track.id`: current generation, latest run, separately retained result, and review revision. |
+| `CensorshipRun` | One run per track and generation. Stores input snapshot and revisions, pipeline versions, delivery and lease state, coverage, reason codes and machine output. |
+| `CensorshipReference` | Run-scoped provenance and fingerprints. Audio references identify a local track or an exact draft UUID and audio revision. Locators are internal and do not contain absolute paths. |
+| `CensorshipEvent` | Run-scoped interval with stable and cluster keys, uncertainty, evidence and counter-evidence. Reference times are separate; control intervals are not scored as findings. |
+| `CensorshipReview` | Append-only track verdict or event label tied to the analyzed audio revision and reference-set hash. It does not overwrite machine output. |
+| `CensorshipScan`, `CensorshipScanItem` | Idempotent request, discovery cursor and run links for selected tracks, a library scan or an explicit comparison. Scan items can share a run. |
+| `CensorshipAutoscanState` | Durable discovery checkpoints for incremental and nightly library passes. |
+
+The run's `inputRevision` identifies its requested inputs. `audioRevision`
+identifies the primary encoded audio stream; `referenceSetHash` identifies the
+references actually used. A stale input does not make an older result or review
+current for the replacement file. Soft-removed tracks are excluded; hard delete
+cascades through detector records attached to the target. Deleting a reviewer
+account clears the author link, not the review. Event times use half-open
+millisecond intervals on each file's own timeline. The integer `priority` is
+not a probability; `pCensored` and `calibrationId` are null until calibration
+has been validated.
+
 ## Federated Provenance and Local-Wins Deduplication
 
 `Track.origin` separates file-backed `LOCAL` rows from peer-mirrored

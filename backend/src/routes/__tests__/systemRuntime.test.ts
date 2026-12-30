@@ -35,6 +35,7 @@ jest.mock("../../config", () => ({
     config: {
         recommendations: { waveSequenceEnabled: false },
         playCreation: { newCreationsEnabled: false, replaySupported: false },
+        censorship: { enabled: false },
         loudnessTargetLufs: -18,
         features: {
             audioAnalysis: true,
@@ -127,6 +128,7 @@ describe("system routes runtime", () => {
             autoPlaylists: true,
             loudnessTargetLufs: -18,
             audius: false,
+            censorshipDetection: false,
             importDrafts: { version: 1 },
             playCreation: expect.objectContaining({
                 version: 1,

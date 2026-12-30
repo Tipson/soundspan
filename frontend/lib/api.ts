@@ -6,6 +6,7 @@ import {
 import { WithAuth } from "./api/auth";
 import { WithAudiobooks } from "./api/audiobooks";
 import { WithAudius } from "./api/audius";
+import { WithCensorship } from "./api/censorship";
 import { WithConnectors } from "./api/connectors";
 import { WithEnrichment } from "./api/enrichment";
 import { WithFederation } from "./api/federation";
@@ -560,7 +561,7 @@ export interface PlaybackClientMetricInput {
     diagnostic?: { id: string; ownerId: string; observedAtMs: number };
 }
 
-class ApiClient extends WithMusicSources(
+const ApiClientBase = WithMusicSources(
     WithRequests(
         WithPeerPlaylists(
             WithLibraryHealthDashboard(
@@ -616,7 +617,9 @@ class ApiClient extends WithMusicSources(
             ),
         ),
     ),
-) {
+);
+
+class ApiClient extends WithCensorship(ApiClientBase) {
     /** Read one private generation with a bounded, explicitly cancelable request. */
     async getAdminRecommendationTrace(
         userId: string,

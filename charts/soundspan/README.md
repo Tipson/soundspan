@@ -227,6 +227,15 @@ secrets:
 Expected keys: `SESSION_SECRET`, `SETTINGS_ENCRYPTION_KEY`, `INTERNAL_API_SECRET`.
 Add `OIDC_CLIENT_SECRET` when OIDC is enabled.
 
+#### Diagnostic alerts
+
+`config.telegramAlertEnabled` and `config.mobileDiagnosticsEnabled` default to
+`null` (omitted; backend defaults to disabled). Set `config.telegramAlertChatId`
+for the destination. Supply `TELEGRAM_ALERT_BOT_TOKEN` in `secrets.existingSecret`
+or use `config.telegramAlertBotToken` with the chart-managed Secret; do not
+commit credentials in values files. These settings are shared by AIO, backend,
+and backend-worker workloads.
+
 #### OIDC / SSO
 
 Set the public callback URL exactly as it is registered at the identity provider:
@@ -469,6 +478,31 @@ mount that volume read-write so the analyzer can remove completed assets.
 > controlled by `audioAnalyzer.enabled` or `vibeProviderDclap.enabled`.
 > Setting `config.features.audioAnalysis=false` prevents the provider-backed
 > vibe consumer from starting, so it does not drain queued vibe work.
+
+### Censorship Detection
+
+These settings apply to AIO, backend, and backend-worker pods. All chart values
+default to `null` and render only when set, including an explicit `false`.
+Workload-specific `env` overrides take precedence. The chart does not provision
+the external analyzer or enforce its network policy. Provide read-only library
+access and the same `INTERNAL_API_SECRET` on the analyzer and its callers. Use
+an enforced deny-by-default ingress and egress policy at the analyzer: allow
+only the API and worker pods (or their combined workload) to reach the analyzer
+port and allow responses to those connections. Do not give the analyzer access
+to PostgreSQL, Redis, or outbound internet. Set its internal HTTP(S) origin
+(no credentials, path, query, or fragment) on the API for diagnostic previews
+and on the worker for analysis, or on their combined process.
+
+| `config.censorship` key | Environment variable | Application default |
+| ----------------------- | -------------------- | ------------------- |
+| `enabled` | `CENSORSHIP_DETECTION_ENABLED` | `false` |
+| `autoscanEnabled` | `CENSORSHIP_AUTOSCAN_ENABLED` | `false` |
+| `analyzerUrl` | `CENSORSHIP_ANALYZER_URL` | unset |
+| `workerConcurrency` | `CENSORSHIP_WORKER_CONCURRENCY` | `1` (maximum `2`) |
+| `asrProfile` | `CENSORSHIP_ASR_PROFILE` | `cpu-small-int8` (alternative: `gpu-medium-fp16`) |
+| `maxDurationSeconds` | `CENSORSHIP_MAX_DURATION_SECONDS` | `900` |
+| `scratchMaxMib` | `CENSORSHIP_SCRATCH_MAX_MIB` | `2048` |
+| `cacheMaxMib` | `CENSORSHIP_CACHE_MAX_MIB` | `10240` |
 
 ### External Database / Redis (Individual Mode)
 

@@ -81,7 +81,44 @@ export type ApiRequestOptions = RequestInit & {
     _onResponseReceipt?: (receipt: ApiResponseReceipt) => void;
     /** Recheck logical ownership before every wire hop without passing the guard to fetch. */
     _assertSession?: () => void;
+    /** Internal decoder for a bounded, typed binary success body. Errors stay JSON. */
+    _blob?: { mediaType: string; maxBytes: number };
 };
+
+async function readBoundedBlob(
+    response: Response,
+    { mediaType, maxBytes }: NonNullable<ApiRequestOptions["_blob"]>,
+): Promise<Blob> {
+    const type = response.headers
+        .get("Content-Type")
+        ?.split(";")[0]
+        .trim()
+        .toLowerCase();
+    if (response.status !== 200 || type !== mediaType || !response.body)
+        throw new Error("Unexpected binary response media type or status");
+    if (Number(response.headers.get("Content-Length")) > maxBytes)
+        throw new Error("Binary response exceeds size limit");
+
+    const reader = response.body.getReader();
+    const chunks: BlobPart[] = [];
+    let size = 0;
+    try {
+        for (;;) {
+            const chunk = await reader.read();
+            if (chunk.done) break;
+            size += chunk.value.byteLength;
+            if (size > maxBytes) {
+                void reader.cancel().catch(() => undefined);
+                throw new Error("Binary response exceeds size limit");
+            }
+            chunks.push(Uint8Array.from(chunk.value));
+        }
+    } finally {
+        reader.releaseLock();
+    }
+    if (size === 0) throw new Error("Empty binary response");
+    return new Blob(chunks, { type });
+}
 
 /** A response from credentials that were replaced while it was in flight. */
 export class SupersededAuthSessionError extends Error {
@@ -796,6 +833,7 @@ export abstract class ApiClientCore {
             retryOnTimeout = true,
             _onResponseReceipt,
             _assertSession,
+            _blob,
             ...fetchOptions
         } = options;
         this.assertCurrentSession(_authSessionGeneration, _assertSession);
@@ -819,7 +857,8 @@ export abstract class ApiClientCore {
             method === "GET" &&
             !isRetryAttempt &&
             !_onResponseReceipt &&
-            !_assertSession
+            !_assertSession &&
+            !_blob
                 ? this.buildInFlightGetKey(
                       endpoint,
                       timeoutMs,
@@ -883,6 +922,10 @@ export abstract class ApiClientCore {
                             _onResponseReceipt?.(captured.receipt);
                         }
                         captured.bodyReadStarted = true;
+                        if (_blob && response.ok) {
+                            const blob = await readBoundedBlob(response, _blob);
+                            return { response, rawBody: "", blob };
+                        }
                         return {
                             response,
                             rawBody:
@@ -893,6 +936,14 @@ export abstract class ApiClientCore {
                         };
                     },
                 );
+                if (received.blob) {
+                    this.assertCurrentSession(
+                        _authSessionGeneration,
+                        _assertSession,
+                    );
+                    fetchOptions.signal?.throwIfAborted();
+                    return received.blob as T;
+                }
                 response = received.response;
                 rawBody = received.rawBody;
             } catch (error) {
@@ -1101,6 +1152,24 @@ export abstract class ApiClientCore {
             }
             throw error;
         }
+    }
+
+    /** Read a private binary success body with the standard auth and error flow. */
+    protected requestBlob(
+        endpoint: string,
+        mediaType: string,
+        maxBytes: number,
+        signal?: AbortSignal,
+    ): Promise<Blob> {
+        return this.request<Blob>(endpoint, {
+            method: "GET",
+            headers: { Accept: mediaType },
+            cache: "no-store",
+            silent404: true,
+            retryOnTimeout: false,
+            signal,
+            _blob: { mediaType, maxBytes },
+        });
     }
 
     // Generic POST method for convenience

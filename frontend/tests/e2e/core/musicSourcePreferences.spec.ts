@@ -1,10 +1,7 @@
 import { expect } from "@playwright/test";
 import { CORE_ORIGIN } from "../../../playwright.core.config";
 import { test, login, expectPlaying, readAudio } from "./fixture";
-import {
-    createSyntheticWav,
-    fulfillAudioRange,
-} from "../fixtures/syntheticAudio";
+import { installNativeSourceLeases } from "./nativeSourceLeases";
 
 test("direct liked recordings play, retain feedback in both players, and advance only after a confirmed dislike", async ({
     page,
@@ -116,49 +113,15 @@ test("direct liked recordings play, retain feedback in both players, and advance
             route.fulfill({ json: { tracks: [] } }),
         );
     }
-    const leases = ["a".repeat(48), "b".repeat(48)];
-    const preloadedSecondSource =
-        "/api/music-sources/recordings/yandex/0007/stream";
-    const audio = createSyntheticWav(45);
-    await page.route(path("/api/music-sources/resolve"), (route) => {
-        const input = route.request().postDataJSON();
-        const index = rows.findIndex(
-            (row) =>
-                row.source === input.provider &&
-                row.provider.providerTrackId === input.providerTrackId,
-        );
-        expect(index).toBeGreaterThanOrEqual(0);
-        expect(input.artists).toEqual(["Тестовый артист", "Гость"]);
-        expect(input.contentVersion).toBe("clean");
-        return route.fulfill({
-            json: {
-                playback: {
-                    provider: rows[index].source,
-                    leaseId: leases[index],
-                    streamPath: `/api/music-sources/leases/${leases[index]}/stream`,
-                },
-            },
-        });
-    });
-    for (const [index, row] of rows.entries()) {
-        await page.route(
-            path(`/api/music-sources/leases/${leases[index]}/stream`),
-            (route) => fulfillAudioRange(route, audio),
-        );
-        await page.route(
-            path(
-                `/api/music-sources/recordings/${row.source}/${row.provider.providerTrackId}/stream`,
-            ),
-            (route) => fulfillAudioRange(route, audio),
-        );
-    }
+    const foregroundSource = await installNativeSourceLeases(page, rows);
+    const secondSource = foregroundSource(rows[1]);
     await login(page);
     await page.goto("/playlist/my-liked");
     await expect(page.getByText(rows[0].title, { exact: true })).toBeVisible();
     await page
         .getByRole("button", { name: "Воспроизвести всё", exact: true })
         .click();
-    await expectPlaying(page, leases[0]);
+    await expectPlaying(page, foregroundSource(rows[0]));
     const dock = page.locator('[data-mobile-player="dock"]');
     await expect(
         dock.getByRole("button", {
@@ -189,8 +152,8 @@ test("direct liked recordings play, retain feedback in both players, and advance
     await expect(
         dock.getByRole("button", { name: "Не нравится", exact: true }),
     ).toHaveAttribute("aria-pressed", "false");
-    await expectPlaying(page, leases[0]);
-    expect(await readAudio(page, leases[1])).toBeNull();
+    await expectPlaying(page, foregroundSource(rows[0]));
+    expect(await readAudio(page, secondSource)).toBeNull();
     await page
         .getByRole("button", { name: "Открыть плеер", exact: true })
         .click();
@@ -217,7 +180,7 @@ test("direct liked recordings play, retain feedback in both players, and advance
             ),
         )
         .toBe(true);
-    await expectPlaying(page, preloadedSecondSource);
+    await expectPlaying(page, secondSource);
     await page
         .getByRole("button", { name: "Свернуть плеер", exact: true })
         .click();
@@ -241,5 +204,5 @@ test("direct liked recordings play, retain feedback in both players, and advance
     await expect(
         dock.getByRole("button", { name: "Нравится", exact: true }),
     ).toBeVisible();
-    await expectPlaying(page, preloadedSecondSource);
+    await expectPlaying(page, secondSource);
 });

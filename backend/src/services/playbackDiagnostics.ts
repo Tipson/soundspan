@@ -56,6 +56,7 @@ export function sanitizePlaybackDiagnosticFields(
             result[key] = value;
     }
     for (const key of [
+        "reportDuration",
         "lastEngineCommandAgeMs",
         "currentTimeSec",
         "durationSec",
@@ -97,6 +98,8 @@ export function sanitizePlaybackDiagnosticFields(
         if (typeof input[key] === "boolean") result[key] = input[key];
     if (input.nativePaused === null) result.nativePaused = null;
     for (const key of [
+        "reportSource",
+        "reportSourceId",
         "playbackRunId",
         "frontendBuildId",
         "sourceKind",

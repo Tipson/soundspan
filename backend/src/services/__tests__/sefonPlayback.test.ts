@@ -1,0 +1,83 @@
+import { parseBuffer } from "music-metadata";
+import {
+    loadSefonDraftMp3,
+    searchSefonTrackAudioCandidates,
+} from "../trackAudioSefon";
+import { createSefonPlayback } from "../musicSources/sefonPlayback";
+
+jest.mock("music-metadata", () => ({ parseBuffer: jest.fn() }), {
+    virtual: true,
+});
+jest.mock("../trackAudioSefon", () => ({
+    loadSefonDraftMp3: jest.fn(),
+    searchSefonTrackAudioCandidates: jest.fn(),
+}));
+
+const recording = {
+    title: "Зеркало",
+    artists: ["kizaru"],
+    duration: 152,
+    contentVersion: "unknown" as const,
+};
+const signal = new AbortController().signal;
+const result = {
+    title: "Зеркало",
+    artist: "Kizaru",
+    duration: 152,
+    url: "https://sefon.pro/track",
+};
+const search = jest.mocked(searchSefonTrackAudioCandidates);
+const load = jest.mocked(loadSefonDraftMp3);
+const parse = jest.mocked(parseBuffer);
+
+it("uses the nearest exact Sefon entry and serves a private stable byte range", async () => {
+    search.mockResolvedValue([
+        { ...result, title: "Зеркало (Remix)" },
+        result,
+        { ...result, url: "other", duration: 154 },
+    ]);
+    load.mockResolvedValue(Buffer.from("123456"));
+    parse.mockResolvedValue({
+        format: { container: "MPEG", codec: "MPEG 1 Layer 3", duration: 152 },
+    } as never);
+    const sefon = createSefonPlayback();
+    const lease = await sefon.resolve("a", recording, signal);
+    expect(load).toHaveBeenCalledWith(result.url, signal);
+    expect(sefon.open("b", lease!.leaseId, {})).toBeNull();
+    const stream = sefon.open("a", lease!.leaseId, { range: "bytes=1-3" });
+    expect(stream).toMatchObject({
+        status: 206,
+        headers: { "content-range": "bytes 1-3/6" },
+    });
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream!.data) chunks.push(chunk);
+    expect(Buffer.concat(chunks).toString()).toBe("234");
+    expect(
+        sefon.open("a", lease!.leaseId, { range: "bytes=6-9" }),
+    ).toMatchObject({
+        status: 416,
+        headers: { "content-range": "bytes */6" },
+    });
+    expect(
+        sefon.open("a", lease!.leaseId, {
+            range: "bytes=1-3",
+            ifRange: '"other-representation"',
+            head: true,
+        }),
+    ).toMatchObject({ status: 200, headers: { "content-length": "6" } });
+    sefon.discard("b", lease!.leaseId);
+    expect(sefon.open("a", lease!.leaseId, {})).not.toBeNull();
+    sefon.discard("a", lease!.leaseId);
+    expect(sefon.open("a", lease!.leaseId, {})).toBeNull();
+});
+
+it("rejects equally ranked Sefon versions and invalid audio", async () => {
+    const sefon = createSefonPlayback();
+    search.mockResolvedValueOnce([result, { ...result, url: "other" }]);
+    await expect(sefon.resolve("a", recording, signal)).resolves.toBeNull();
+    expect(load).not.toHaveBeenCalled();
+    search.mockResolvedValueOnce([result]);
+    load.mockResolvedValue(Buffer.from("invalid"));
+    parse.mockRejectedValue(new Error("not audio"));
+    await expect(sefon.resolve("a", recording, signal)).resolves.toBeNull();
+});

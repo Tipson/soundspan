@@ -62,7 +62,7 @@ type Track = {
     displayTitle?: string;
     mediaSource?: unknown;
     provider?: {
-        source?: "local" | "tidal" | "youtube" | "youtube-direct";
+        source?: "local" | "tidal" | "youtube" | "youtube-direct" | "vk";
         providerTrackId?: string;
         tidalTrackId?: number;
         youtubeVideoId?: string;
@@ -554,6 +554,11 @@ const controlCalls = {
 };
 
 const apiCalls = {
+    resolveMusicSourcePlayback: [] as string[],
+    preloadMusicSource: [] as Array<{
+        recording: { id: string };
+        signal: AbortSignal;
+    }>,
     resolveMusicSourceForRecovery: [] as unknown[],
     getStreamUrl: [] as string[],
     getPodcastEpisodeCacheStatus: [] as Array<{
@@ -1075,6 +1080,24 @@ mock.module("@/lib/api", {
         api: {
             getMusicSourceStreamUrl: (provider: string, id: string) =>
                 `/api/music-sources/recordings/${provider}/${id}/stream`,
+            preloadMusicSource: (
+                recording: { id: string },
+                signal: AbortSignal,
+            ) => {
+                apiCalls.preloadMusicSource.push({ recording, signal });
+                // Leave the speculative request pending until the hook gives up its interest.
+                return new Promise<void>((resolve) => {
+                    if (signal.aborted) resolve();
+                    else
+                        signal.addEventListener("abort", () => resolve(), {
+                            once: true,
+                        });
+                });
+            },
+            resolveMusicSourcePlayback: async (recording: { id: string }) => {
+                apiCalls.resolveMusicSourcePlayback.push(recording.id);
+                return `/api/music-sources/leases/${"c".repeat(48)}/stream`;
+            },
             resolveMusicSourceForRecovery: async (recording: unknown) => {
                 apiCalls.resolveMusicSourceForRecovery.push(recording);
                 if (musicRecoveryResponse) return musicRecoveryResponse;
@@ -1449,6 +1472,8 @@ before(async () => {
 
 beforeEach(() => {
     resetHarnessState();
+    apiCalls.preloadMusicSource.length = 0;
+    apiCalls.resolveMusicSourcePlayback.length = 0;
     excludedPreloadIds.clear();
     audioState.recommendationFeedback.revision = 0;
     audioState.recommendationFeedback.readyFor = undefined;
@@ -2421,9 +2446,26 @@ for (const preloadResult of [
     });
 }
 
-test("a speculative source waits for server admission before any native preload", async () => {
+function catalogWarmupTrack(id: string) {
+    const track = makeTrack(`vk:${id}`, { streamSource: "vk" });
+    return {
+        ...track,
+        provider: { source: "vk" as const, providerTrackId: id },
+        musicSourceRecording: {
+            id,
+            provider: "vk" as const,
+            title: track.title,
+            artists: ["Fixture artist"],
+            duration: track.duration ?? 210,
+            contentVersion: "unknown" as const,
+            preview: false,
+        },
+    };
+}
+
+test("a speculative source waits for admission before the bounded request", async () => {
     const current = makeTrack("policy-source-current");
-    const upcoming = makeTrack("vk:1_2", { streamSource: "vk" });
+    const upcoming = catalogWarmupTrack("1_2");
     let allowed = false;
     let release!: (value: boolean) => void;
     const gate = new Promise<boolean>((resolve) => {
@@ -2437,18 +2479,22 @@ test("a speculative source waits for server admission before any native preload"
     playbackState.isPlaying = true;
     renderOrchestrator();
     await flushAsync();
-    assert.equal(engine.preloadCalls.length, 0);
+    assert.equal(apiCalls.preloadMusicSource.length, 0);
     allowed = true;
     release(true);
     await flushAsync(20);
-    assert.equal(engine.preloadCalls.length, 1);
+    assert.deepEqual(
+        apiCalls.preloadMusicSource.map(({ recording }) => recording.id),
+        ["1_2"],
+    );
+    assert.equal(engine.preloadCalls.length, 0);
     assert.equal(audioState.currentTrack, current);
 });
 
 for (const retirement of ["pause", "no successor"] as const) {
     test(`late admission cannot start a preload after ${retirement}`, async () => {
         const current = makeTrack("retired-policy-current");
-        const upcoming = makeTrack("vk:1_2", { streamSource: "vk" });
+        const upcoming = catalogWarmupTrack("1_2");
         let allowed = false;
         let release!: (value: boolean) => void;
         const gate = new Promise<boolean>((resolve) => {
@@ -2462,7 +2508,7 @@ for (const retirement of ["pause", "no successor"] as const) {
         playbackState.isPlaying = true;
         renderOrchestrator();
         await flushAsync();
-        assert.equal(engine.preloadCalls.length, 0);
+        assert.equal(apiCalls.preloadMusicSource.length, 0);
         if (retirement === "pause") playbackState.isPlaying = false;
         else audioState.queue = [current];
         renderOrchestrator();
@@ -2470,14 +2516,14 @@ for (const retirement of ["pause", "no successor"] as const) {
         allowed = true;
         release(true);
         await flushAsync(20);
-        assert.equal(engine.preloadCalls.length, 0);
+        assert.equal(apiCalls.preloadMusicSource.length, 0);
         assert.equal(audioState.currentTrack, current);
     });
 }
 
 test("mutation revokes a prepared grant synchronously while exact eligibility remains unchanged", async () => {
     const current = makeTrack("policy-cancel-current");
-    const upcoming = makeTrack("vk:1_2", { streamSource: "vk" });
+    const upcoming = catalogWarmupTrack("1_2");
     let allowed = true;
     audioState.recommendationFeedback.readyFor = (track) =>
         track.id === current.id || allowed;
@@ -2487,12 +2533,14 @@ test("mutation revokes a prepared grant synchronously while exact eligibility re
     playbackState.isPlaying = true;
     renderOrchestrator();
     await flushAsync();
-    assert.equal(engine.preloadCalls.length, 1);
+    assert.deepEqual(
+        apiCalls.preloadMusicSource.map(({ recording }) => recording.id),
+        ["1_2"],
+    );
+    assert.equal(engine.preloadCalls.length, 0);
     allowed = false;
     feedbackBridge.notifyRecommendationFeedbackChange();
-    assert.deepEqual(engine.preloadCancelCalls, [
-        "/api/music-sources/recordings/vk/1_2/stream",
-    ]);
+    assert.equal(apiCalls.preloadMusicSource[0]?.signal.aborted, true);
     assert.equal(audioState.currentTrack, current);
 });
 
@@ -2524,8 +2572,8 @@ test("native repeat waits for affirmative policy rather than an unknown exact ma
 });
 
 test("repeat-all warmup skips a disliked past recording", async () => {
-    const blocked = makeTrack("vk:1_2", { streamSource: "vk" });
-    const allowed = makeTrack("vk:3_4", { streamSource: "vk" });
+    const blocked = catalogWarmupTrack("1_2");
+    const allowed = catalogWarmupTrack("3_4");
     const current = makeTrack("warmup-current");
     audioState.currentTrack = current;
     audioState.currentIndex = 2;
@@ -2536,37 +2584,33 @@ test("repeat-all warmup skips a disliked past recording", async () => {
     playbackState.isPlaying = true;
     renderOrchestrator();
     await flushAsync();
-    assert.deepEqual(engine.preloadCalls, [
-        { url: "/api/music-sources/recordings/vk/3_4/stream", format: "mp3" },
-    ]);
+    assert.deepEqual(
+        apiCalls.preloadMusicSource.map(({ recording }) => recording.id),
+        ["3_4"],
+    );
+    assert.equal(engine.preloadCalls.length, 0);
 });
 
 test("feedback cancels an existing speculative lease before React rerenders", async () => {
     const current = makeTrack("playing-before-feedback");
-    const blocked = makeTrack("vk:1_2", { streamSource: "vk" });
-    const allowed = makeTrack("vk:3_4", { streamSource: "vk" });
+    const blocked = catalogWarmupTrack("1_2");
+    const allowed = catalogWarmupTrack("3_4");
     audioState.currentTrack = current;
     audioState.queue = [current, blocked, allowed];
     playbackState.isPlaying = true;
     renderOrchestrator();
     await flushAsync();
-    assert.equal(
-        engine.preloadCalls.at(-1)?.url,
-        "/api/music-sources/recordings/vk/1_2/stream",
-    );
+    assert.equal(apiCalls.preloadMusicSource.at(-1)?.recording.id, "1_2");
+    assert.equal(apiCalls.preloadMusicSource.at(-1)?.signal.aborted, false);
     excludedPreloadIds.add(blocked.id);
     audioState.recommendationFeedback.revision++;
     feedbackBridge.notifyRecommendationFeedbackChange();
-    assert.deepEqual(engine.preloadCancelCalls, [
-        "/api/music-sources/recordings/vk/1_2/stream",
-    ]);
+    assert.equal(apiCalls.preloadMusicSource[0]?.signal.aborted, true);
     assert.equal(audioState.currentTrack, current);
     rerenderOrchestrator();
     await flushAsync();
-    assert.equal(
-        engine.preloadCalls.at(-1)?.url,
-        "/api/music-sources/recordings/vk/3_4/stream",
-    );
+    assert.equal(apiCalls.preloadMusicSource.at(-1)?.recording.id, "3_4");
+    assert.equal(apiCalls.preloadMusicSource.at(-1)?.signal.aborted, false);
 });
 
 test("feedback disables native repeat-one before React rerenders", async () => {
@@ -2591,23 +2635,30 @@ test("feedback disables native repeat-one before React rerenders", async () => {
     }
 });
 
-test("service catalog next track preloads through a renewable exact source", async () => {
+test("service catalog Play uses its normal source without waiting on the bounded preload", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     const currentTrack = makeTrack("service-current");
-    const nextTrack = makeTrack("vk:1_2", { streamSource: "vk" });
+    const nextTrack = catalogWarmupTrack("1_2");
     audioState.currentTrack = currentTrack;
     audioState.queue = [currentTrack, nextTrack];
     playbackState.isPlaying = true;
     renderOrchestrator();
     await flushAsync();
-    assert.deepEqual(engine.preloadCalls, [
-        { url: "/api/music-sources/recordings/vk/1_2/stream", format: "mp3" },
-    ]);
+    assert.deepEqual(
+        apiCalls.preloadMusicSource.map(({ recording }) => recording.id),
+        ["1_2"],
+    );
+    assert.equal(apiCalls.preloadMusicSource[0]?.signal.aborted, false);
+    assert.equal(engine.preloadCalls.length, 0);
     assert.ok(!apiCalls.getStreamUrl.includes("vk:1_2"));
     selectTrack(audioState.queue, 1);
     await flushAsync();
+    t.mock.timers.tick(1_250);
+    await flushAsync(20);
+    assert.deepEqual(apiCalls.resolveMusicSourcePlayback, ["1_2"]);
     assert.equal(
         engine.loadCalls.at(-1)?.args[0],
-        "/api/music-sources/recordings/vk/1_2/stream",
+        `/api/music-sources/leases/${"c".repeat(48)}/stream`,
     );
 });
 
@@ -7372,6 +7423,14 @@ for (const trigger of ["terminal network error", "buffer timeout"] as const) {
         else engine.emit("playerror", error);
         await flushAsync(30);
         assert.equal(apiCalls.resolveMusicSourceForRecovery.length, 1);
+        assert.equal(
+            (
+                apiCalls.resolveMusicSourceForRecovery[0] as {
+                    youtubeVideoId?: string;
+                }
+            ).youtubeVideoId,
+            original.youtubeVideoId,
+        );
         assert.equal(engine.loadCalls.length, 2);
         const replacement = engine.loadCalls.at(-1)?.args;
         assert.equal(

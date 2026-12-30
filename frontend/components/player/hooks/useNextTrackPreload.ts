@@ -50,7 +50,8 @@ interface UseNextTrackPreloadOptions {
     refs: PlaybackOrchestratorRefs;
 }
 
-type PreloadableTrack = NonNullable<ReturnType<typeof getNextTrackInfo>>;
+type PreloadableTrack = NonNullable<ReturnType<typeof getNextTrackInfo>> &
+    Pick<Track, "musicSourceRecording">;
 type PreloadTrackOptions = {
     /** Stable playback or natural end may prepare one network provider item. */
     allowNetworkYouTube?: boolean;
@@ -434,6 +435,13 @@ export function useNextTrackPreload({
                     return;
                 }
             }
+            if (
+                !hasDeviceCopy &&
+                (nextTrack.streamSource === "vk" ||
+                    nextTrack.streamSource === "yandex") &&
+                preloadIdentity === lastPreloadedTrackIdRef.current
+            )
+                return;
             enginePreloadLeaseRef.current?.cancel();
             enginePreloadLeaseRef.current = null;
             readyPreloadedTrackIdRef.current = null;
@@ -481,6 +489,36 @@ export function useNextTrackPreload({
                 ) {
                     leaseController.release();
                     lastPreloadedTrackIdRef.current = null;
+                    return;
+                }
+                if (!hasDeviceCopy) {
+                    const recording = nextTrack.musicSourceRecording;
+                    if (
+                        !recording ||
+                        recording.provider !== source ||
+                        recording.id !== id
+                    ) {
+                        leaseController.release();
+                        lastPreloadedTrackIdRef.current = null;
+                        return;
+                    }
+                    lastPreloadedTrackIdRef.current = preloadIdentity;
+                    void leaseController
+                        .acquire(async (signal) => {
+                            await api.preloadMusicSource(recording, signal);
+                            return { url: "", release() {} };
+                        }, isCurrentRequest)
+                        .then(
+                            () => {
+                                if (isCurrentRequest())
+                                    leaseController.release();
+                            },
+                            () => {
+                                if (isCurrentRequest())
+                                    leaseController.release();
+                            },
+                        );
+                    reconcileAdaptiveWarmup(nextTrack, null);
                     return;
                 }
                 streamUrl = api.getMusicSourceStreamUrl(source, id);

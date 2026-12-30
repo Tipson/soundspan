@@ -1,0 +1,5 @@
+# Optional inference profile; lock resolves both CPU and CUDA implementations.
+-r requirements.in
+faster-whisper==1.2.1
+ctranslate2==4.6.2
+onnxruntime==1.22.1

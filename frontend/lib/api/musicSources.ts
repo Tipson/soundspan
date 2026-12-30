@@ -49,13 +49,16 @@ export interface MusicSourceCandidate {
 export type MusicSourceRecording = Pick<
     MusicSourceCandidate,
     "title" | "artists" | "duration" | "contentVersion" | "isrc"
->;
+> & {
+    /** Server recording identity used when restoring a failed YouTube stream. */
+    youtubeVideoId?: string;
+};
 
 const recoveryResponse = z.object({
     playback: z
         .object({
             leaseId: z.string().regex(/^[a-f0-9]{48}$/),
-            provider: z.enum(["yandex", "vk"]),
+            provider: z.enum(["yandex", "vk", "sefon"]),
             streamPath: z.string(),
         })
         .nullable(),
@@ -118,6 +121,94 @@ export function WithMusicSources<TBase extends ApiClientConstructor>(
             )
                 throw new Error("Invalid selected recording stream");
             return path;
+        }
+        /** Resolve an exact speculative recording and consume only its bounded prefix. */
+        async preloadMusicSource(
+            candidate: MusicSourceCandidate,
+            signal: AbortSignal,
+        ): Promise<void> {
+            const selected = musicSourceCandidateSchema.parse(candidate);
+            signal.throwIfAborted();
+            const {
+                provider,
+                id,
+                title,
+                artists,
+                duration,
+                contentVersion,
+                isrc,
+            } = selected;
+            const response = await this.request("/music-sources/resolve", {
+                method: "POST",
+                signal,
+                timeoutMs: 20_000,
+                retryOnTimeout: false,
+                body: JSON.stringify({
+                    provider,
+                    providerTrackId: id,
+                    title,
+                    artists,
+                    duration,
+                    contentVersion,
+                    ...(isrc ? { isrc } : {}),
+                    purpose: "preload",
+                }),
+            });
+            signal.throwIfAborted();
+            const { playback } = recoveryResponse.parse(response);
+            if (
+                !playback ||
+                playback.provider !== provider ||
+                playback.streamPath !==
+                    `/api/music-sources/leases/${playback.leaseId}/stream`
+            )
+                throw new Error("Invalid speculative recording stream");
+            const stream = await fetch(playback.streamPath, {
+                headers: { Range: "bytes=0-65535" },
+                signal,
+                redirect: "error",
+                credentials: "same-origin",
+            });
+            if (signal.aborted || stream.status !== 206 || !stream.body) {
+                await stream.body?.cancel();
+                signal.throwIfAborted();
+                throw new Error("Invalid speculative stream response");
+            }
+            const range = stream.headers.get("Content-Range");
+            const match = range?.match(/^bytes 0-(\d+)\/(\d+|\*)$/);
+            if (
+                !match ||
+                Number(match[1]) >= 65536 ||
+                (match[2] !== "*" && Number(match[2]) <= Number(match[1]))
+            ) {
+                await stream.body.cancel();
+                throw new Error("Invalid speculative stream range");
+            }
+            const reader = stream.body.getReader();
+            const abort = () => {
+                void reader.cancel().catch(() => {});
+            };
+            signal.addEventListener("abort", abort, { once: true });
+            try {
+                signal.throwIfAborted();
+                let size = 0;
+                while (true) {
+                    const chunk = await reader.read();
+                    signal.throwIfAborted();
+                    if (chunk.done) break;
+                    size += chunk.value.byteLength;
+                    if (size > 65536 || size > Number(match[1]) + 1)
+                        throw new Error("Speculative stream exceeds range");
+                }
+                if (size !== Number(match[1]) + 1)
+                    throw new Error("Incomplete speculative stream");
+            } catch (error) {
+                await reader.cancel().catch(() => {});
+                throw error;
+            } finally {
+                signal.removeEventListener("abort", abort);
+                reader.releaseLock();
+            }
         }
         /** Request one exact replacement without retrying or changing catalog identity. */
         async resolveMusicSourceForRecovery(

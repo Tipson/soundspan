@@ -25,6 +25,7 @@ interface FeaturesState {
     autoPlaylists: boolean;
     federation: boolean;
     audius: boolean;
+    censorshipDetection: boolean;
     vibe: VibeSystemStatus;
     /** Server-configured loudness normalization reference (LUFS). */
     loudnessTargetLufs: number;
@@ -44,6 +45,7 @@ const defaultState: FeaturesState = {
     autoPlaylists: true,
     federation: false,
     audius: false,
+    censorshipDetection: false,
     vibe: {
         provider: {
             configured: false,
@@ -94,6 +96,7 @@ export function FeaturesProvider({ children }: { children: ReactNode }) {
                 autoPlaylists: features.autoPlaylists ?? true,
                 federation: features.federation ?? false,
                 audius: features.audius === true,
+                censorshipDetection: features.censorshipDetection === true,
                 vibe: features.vibe,
                 loudnessTargetLufs:
                     typeof features.loudnessTargetLufs === "number"
@@ -117,12 +120,17 @@ export function FeaturesProvider({ children }: { children: ReactNode }) {
                           autoPlaylists: true,
                           federation: false,
                           audius: false,
+                          censorshipDetection: false,
                           vibe: defaultState.vibe,
                           loudnessTargetLufs: -18,
                           showVersion: false,
                           loading: false,
                       }
-                    : { ...prev, importDrafts: false },
+                    : {
+                          ...prev,
+                          importDrafts: false,
+                          censorshipDetection: false,
+                      },
             );
         }
     }, [userId]);

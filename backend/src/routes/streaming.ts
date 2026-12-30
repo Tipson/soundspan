@@ -116,12 +116,21 @@ async function acceptClientMetric(
         }
         if (event === "player.user_report") {
             try {
-                await recordPlaybackFeedback(
+                const feedback = await recordPlaybackFeedback(
                     userId,
                     data.diagnostic.id,
                     data.diagnostic.observedAtMs,
                     fields,
                 );
+                if (feedback === "throttled") {
+                    res.setHeader("Retry-After", "60");
+                    return sendRouteError(
+                        res,
+                        429,
+                        "Playback reports rate limited",
+                        { retryAfterSeconds: 60 },
+                    );
+                }
             } catch {
                 res.setHeader("Retry-After", "10");
                 return sendRouteError(
@@ -239,9 +248,10 @@ async function handleClientMetric(
  *                 maxLength: 128
  *               fields:
  *                 type: object
+ *                 description: For player.user_report, reportTrackId and reason are required. Accepted reasons are wrong_version, broken, censored, other, no_sound and interruption.
  *               diagnostic:
  *                 type: object
- *                 description: Optional queued-event identity; ownerId must match the authenticated listener. Queued requests contain one allowlisted incident and are limited to 8192 UTF-8 bytes. observedAtMs must be within the last 24 hours or at most 60 seconds ahead.
+ *                 description: Queued-event identity, required for player.user_report. ownerId must match the authenticated listener. Queued requests contain one allowlisted incident and are limited to 8192 UTF-8 bytes. observedAtMs must be within the last 24 hours or at most 60 seconds ahead.
  *                 required: [id, ownerId, observedAtMs]
  *                 properties:
  *                   id:
@@ -255,7 +265,7 @@ async function handleClientMetric(
  *                     minimum: 0
  *     responses:
  *       202:
- *         description: Playback signal accepted. Queued incidents are acknowledged after their persistent journal append and sync succeeds; retries of a recorded event are also accepted.
+ *         description: Playback signal accepted. Queued incidents require a durable journal receipt; manual reports also require durable storage or deduplication.
  *       400:
  *         description: Invalid request body
  *       401:
@@ -263,9 +273,13 @@ async function handleClientMetric(
  *       413:
  *         description: Queued diagnostic request exceeds the size limit
  *       429:
- *         description: Queued diagnostic rate limit; retain the event and retry after the Retry-After interval
+ *         description: Queued diagnostic or manual report rate limit; retain the event and retry after the Retry-After interval
+ *         headers:
+ *           Retry-After: { schema: { type: integer, minimum: 1 } }
  *       503:
- *         description: Persistent diagnostic storage is unavailable; retain the event for retry
+ *         description: Persistent diagnostic or manual report storage is unavailable; retain the event for retry
+ *         headers:
+ *           Retry-After: { description: Delay in seconds when manual report storage is unavailable, schema: { type: integer, minimum: 1 } }
  */
 router.post("/v1/client-metrics", requireAuth, handleClientMetric);
 

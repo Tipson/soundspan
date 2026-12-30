@@ -698,6 +698,11 @@ config:
   # -- Optional absolute read-only operator release root. Null omits the env var.
   #    Requires an operator-managed read-only mount; no release PVC is created.
   mobileReleaseRoot: null
+  # Optional diagnostic settings; null leaves backend defaults in effect.
+  telegramAlertEnabled: null
+  telegramAlertChatId: null
+  telegramAlertBotToken: null # Prefer secrets.existingSecret; never commit credentials.
+  mobileDiagnosticsEnabled: null
   # Can be overridden by setting LOG_LEVEL in a workload-specific env map
   # (for example aio.env, backend.env, or backendWorker.env).
   logLevel: warn
@@ -796,6 +801,17 @@ config:
   sefon:
     # -- Trusted HTTP(S) CONNECT proxy for Sefon imports. Use envFrom for credentials.
     httpsProxy: null
+  # -- Detection uses a separately provisioned internal analyzer. Null leaves
+  #    each variable absent so the application default or envFrom applies.
+  censorship:
+    enabled: null # application default: false
+    autoscanEnabled: null # application default: false
+    analyzerUrl: null # HTTP(S) origin; required for enabled worker/combined roles
+    workerConcurrency: null # 1 (default) or 2
+    asrProfile: null # cpu-small-int8 (default) or gpu-medium-fp16
+    maxDurationSeconds: null # application default: 900
+    scratchMaxMib: null # application default: 2048
+    cacheMaxMib: null # application default: 10240
   # -- Owner-scoped keyed Play admission and accepted receipt recovery.
   playCreation:
     # -- off | replay | cohort; null leaves env absent (application default off).

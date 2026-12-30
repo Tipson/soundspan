@@ -20,7 +20,13 @@ const groups = [
     {
         label: "Медиатека",
         description: "Полные версии, обложки, кеш и защита",
-        sections: ["library-safety", "track-audio", "ai-services", "cache"],
+        sections: [
+            "library-safety",
+            "track-audio",
+            "censorship",
+            "ai-services",
+            "cache",
+        ],
     },
     {
         label: "Доступ",
@@ -36,7 +42,9 @@ const groups = [
 
 interface AdminLayoutProps {
     readonly items: readonly { readonly id: string; readonly label: string }[];
-    readonly sections: Readonly<Record<string, ReactNode>>;
+    readonly sections: Readonly<
+        Record<string, ReactNode | ((active: boolean) => ReactNode)>
+    >;
     readonly saveDock: ReactNode;
 }
 
@@ -215,17 +223,20 @@ export function AdminLayout({ items, sections, saveDock }: AdminLayoutProps) {
                                 })}
                             </ul>
                         </nav>
-                        {items.map(({ id }) =>
-                            visited.has(id) ? (
+                        {items.map(({ id }) => {
+                            const section = sections[id];
+                            return visited.has(id) ? (
                                 <div
                                     key={id}
                                     hidden={id !== activeId}
                                     className="min-w-0 [&_button]:touch-manipulation"
                                 >
-                                    {sections[id]}
+                                    {typeof section === "function"
+                                        ? section(id === activeId)
+                                        : section}
                                 </div>
-                            ) : null,
-                        )}
+                            ) : null;
+                        })}
                         {saveDock}
                     </div>
                 </div>

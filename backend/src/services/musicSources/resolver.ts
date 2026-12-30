@@ -1,6 +1,9 @@
+import { waitForInitialStreamAudio } from "../../utils/waitForInitialStreamAudio";
 import { randomBytes } from "node:crypto";
-import { matchesRecording } from "./matcher";
+import { Transform } from "node:stream";
+import { chooseClosestRecording, matchesRecording } from "./matcher";
 import { createMusicSourceUsage } from "./usage";
+import { createResolutionSingleFlight } from "./resolutionSingleFlight";
 import {
     MusicSourceError,
     type MusicSourceAdapter,
@@ -21,6 +24,11 @@ interface Options {
         signal: AbortSignal,
         budgetMs: number,
     ): Promise<void>;
+    /**
+     * Separate speculative probe budget. Preload coalescing never consumes
+     * foreground resolution slots, so cold playback cannot wait behind warmup.
+     */
+    preloadSlots?: number;
 }
 interface Lease {
     userId: string;
@@ -30,6 +38,29 @@ interface Lease {
     expiresAt: number;
     validator: string;
     total: string;
+    speculative: boolean;
+}
+/** Immutable readiness descriptor for one selected recording; never a stream. */
+interface PlaybackLease {
+    leaseId: string;
+    provider: MusicSource;
+    expiresAt: number;
+    streamPath: string;
+}
+/** Per-attempt inputs shared by foreground resolve and speculative preload. */
+interface AttemptContext {
+    userId: string;
+    wanted: RecordingRequest | null;
+    selectedTrackId?: string;
+    initialRequest?: MusicStreamRequest;
+    startedAt: number;
+    deadline: AbortSignal;
+    /** Caller cancellation, distinct from the shared deadline. */
+    parent: AbortSignal;
+    winner: AbortController;
+    speculative?: boolean;
+    userRevision?: { valid: boolean };
+    generation: number;
 }
 function representation(response: MusicSourceStream) {
     const etag = response.headers.etag;
@@ -95,8 +126,34 @@ export function createMusicSourceResolver(options: Options) {
     const now = options.now ?? Date.now;
     const usage = createMusicSourceUsage(now());
     const leases = new Map<string, Lease>();
+    const readinessLeases = new Map<string, Lease>();
+    // Keep an owner's token while waiters or uncooperative work remain.
+    // Revocation invalidates it until the final reference settles.
+    const ownerRevisions = new Map<string, { valid: boolean; refs: number }>();
+    function releaseOwner(id: string, owner: { valid: boolean; refs: number }) {
+        owner.refs--;
+        if (!owner.refs && ownerRevisions.get(id) === owner)
+            ownerRevisions.delete(id);
+    }
+    const getLease = (id: string) => leases.get(id) ?? readinessLeases.get(id);
+    const deleteLease = (id: string) => {
+        leases.delete(id);
+        readinessLeases.delete(id);
+    };
+    const prepared = new Map<
+        string,
+        {
+            request: MusicStreamRequest;
+            response: MusicSourceStream;
+            release(consume: boolean): void;
+        }
+    >();
+    function releasePrepared(id: string) {
+        prepared.get(id)?.release(false);
+    }
     const circuits = new Map<string, { until: number; code: string }>();
     const active = new Map<string, number>();
+    const activePreloads = new Map<string, number>();
     const controllers = new Map<MusicSource, Set<AbortController>>();
     let revision = 0;
     type ConnectionOutcome =
@@ -169,6 +226,10 @@ export function createMusicSourceResolver(options: Options) {
         `${source.provider}:${source.version}`;
     const maxStreams = options.maxStreams ?? 8;
     let resolving = 0;
+    /** Speculative exact probes coalesce apart from the foreground budget. */
+    const speculative = createResolutionSingleFlight<PlaybackLease | null>(
+        options.preloadSlots ?? 16,
+    );
     function failed(key: string, error: unknown) {
         if (!(error instanceof MusicSourceError)) return;
         if (
@@ -191,7 +252,12 @@ export function createMusicSourceResolver(options: Options) {
         source.enabled && (circuits.get(keyOf(source))?.until ?? 0) <= now();
     function prune() {
         for (const [key, value] of leases)
-            if (value.expiresAt <= now()) leases.delete(key);
+            if (value.expiresAt <= now()) {
+                releasePrepared(key);
+                leases.delete(key);
+            }
+        for (const [key, value] of readinessLeases)
+            if (value.expiresAt <= now()) readinessLeases.delete(key);
         for (const [key, value] of circuits)
             if (value.until <= now()) circuits.delete(key);
     }
@@ -228,13 +294,301 @@ export function createMusicSourceResolver(options: Options) {
         }
         parent.throwIfAborted();
     }
+    async function attempt(
+        context: AttemptContext,
+        source: MusicSourceAdapter,
+    ): Promise<PlaybackLease | null> {
+        const operation = lifetime(
+            source.provider,
+            AbortSignal.any([context.deadline, context.winner.signal]),
+        );
+        if (!context.speculative) usage.resolutionStarted(source.provider);
+        let probe: MusicSourceStream | undefined;
+        const transport = new AbortController();
+        const abortOpen = () => transport.abort(operation.signal.reason);
+        try {
+            const observedAt = new Date(now());
+            const selected = context.selectedTrackId
+                ? await source.lookup(context.selectedTrackId, operation.signal)
+                : null;
+            const candidates = context.selectedTrackId
+                ? selected?.id === context.selectedTrackId
+                    ? [selected]
+                    : []
+                : await source.search(
+                      `${context.wanted!.artists.join(" ")} ${context.wanted!.title}`,
+                      operation.signal,
+                  );
+            operation.signal.throwIfAborted();
+            const matches = [
+                ...new Map(
+                    candidates
+                        .filter(
+                            (c) =>
+                                c.provider === source.provider &&
+                                matchesRecording(context.wanted ?? c, c),
+                        )
+                        .map((c) => [c.id, c]),
+                ).values(),
+            ];
+            const candidate = chooseClosestRecording(context.wanted, matches);
+            if (!candidate) {
+                if (!context.speculative)
+                    usage.resolutionFinished(source.provider, "noMatch");
+                return null;
+            }
+            const prepare =
+                context.initialRequest && prepared.size < 16
+                    ? context.initialRequest
+                    : undefined;
+            operation.signal.throwIfAborted();
+            operation.signal.addEventListener("abort", abortOpen, {
+                once: true,
+            });
+            probe = await source.open(
+                candidate.id,
+                prepare ?? { range: "bytes=0-0" },
+                transport.signal,
+            );
+            if (probe.status !== (prepare && !prepare.range ? 200 : 206))
+                throw new MusicSourceError("unsupported_stream");
+            if (
+                context.speculative &&
+                !/^bytes 0-0\/\d+$/.test(probe.headers["content-range"] ?? "")
+            )
+                throw new MusicSourceError("unsupported_stream");
+            const identity = representation(probe);
+            if (prepare)
+                await waitForInitialStreamAudio(probe.data, operation.signal);
+            else await readProbe(probe, operation.signal);
+            operation.signal.throwIfAborted();
+            if (!context.speculative && context.selectedTrackId && selected) {
+                await recordVerified(
+                    {
+                        provider: source.provider,
+                        providerTrackId: context.selectedTrackId,
+                        connectionVersion: source.version,
+                        recording: candidate,
+                        observedAt,
+                    },
+                    operation.signal,
+                    16_000 - (performance.now() - context.startedAt),
+                );
+            }
+            // Awaiting even a skipped optional writer yields to owner cancellation.
+            operation.signal.throwIfAborted();
+            if (
+                context.generation !== revision ||
+                (context.speculative && !context.userRevision?.valid)
+            )
+                throw new MusicSourceError("lease_expired");
+            const target = context.speculative ? readinessLeases : leases;
+            if (target.size >= (context.speculative ? 128 : 1000))
+                throw new MusicSourceError("busy", 5);
+            const leaseId = randomBytes(24).toString("hex");
+            const expiresAt =
+                now() + (context.speculative ? 30_000 : 3_600_000);
+            target.set(leaseId, {
+                speculative: Boolean(context.speculative),
+                userId: context.userId,
+                provider: source.provider,
+                trackId: candidate.id,
+                version: source.version,
+                expiresAt,
+                ...identity,
+            });
+            if (prepare && prepared.size < 16) {
+                const response = probe;
+                const cleanup = (consume: boolean) => {
+                    clearTimeout(timer);
+                    prepared.delete(leaseId);
+                    response.data.off("close", closed).off("error", closed);
+                    if (!consume) response.data.destroy();
+                };
+                const closed = () => cleanup(false);
+                const timer = setTimeout(closed, 5_000).unref();
+                prepared.set(leaseId, {
+                    request: prepare,
+                    response,
+                    release: cleanup,
+                });
+                response.data.once("close", closed).once("error", closed);
+                probe = undefined;
+                operation.signal.removeEventListener("abort", abortOpen);
+            }
+            if (!context.speculative)
+                usage.resolutionFinished(source.provider, "selected");
+            context.winner.abort();
+            return {
+                leaseId,
+                provider: source.provider,
+                expiresAt,
+                streamPath: `/api/music-sources/leases/${leaseId}/stream`,
+            };
+        } catch (error) {
+            if (!context.speculative)
+                usage.resolutionFinished(
+                    source.provider,
+                    context.parent.aborted ||
+                        (operation.signal.aborted && !context.deadline.aborted)
+                        ? "resolutionCancelled"
+                        : "resolutionFailed",
+                    error,
+                );
+            if (!context.speculative && !operation.signal.aborted)
+                failed(keyOf(source), error);
+            return null;
+        } finally {
+            operation.signal.removeEventListener("abort", abortOpen);
+            probe?.data.destroy();
+            operation.dispose();
+        }
+    }
+    /** Race the eligible connections for one immutable lease descriptor. */
+    async function raceExact(
+        context: AttemptContext,
+        eligible: MusicSourceAdapter[],
+    ): Promise<PlaybackLease | null> {
+        if (context.speculative) {
+            const results = await Promise.all(
+                eligible.map((source) => attempt(context, source)),
+            );
+            return results.find((result) => result !== null) ?? null;
+        }
+        try {
+            return await Promise.any(
+                eligible.map(async (source) => {
+                    const playback = await attempt(context, source);
+                    if (!playback) throw new MusicSourceError("unavailable");
+                    return playback;
+                }),
+            );
+        } catch {
+            context.deadline.throwIfAborted();
+            return null;
+        }
+    }
+    /** Speculative exact probe; the opened stream is always destroyed, never shared. */
+    async function probeExact(
+        userId: string,
+        provider: MusicSource,
+        selectedTrackId: string,
+        parent: AbortSignal,
+        ownerRevision: { valid: boolean },
+        generation: number,
+    ): Promise<PlaybackLease | null> {
+        const startedAt = performance.now();
+        const deadline = parent;
+        // Keep the single-flight slot until an uncooperative config read settles.
+        const connections = await options.connections();
+        deadline.throwIfAborted();
+        if (generation !== revision || !ownerRevision.valid)
+            throw new MusicSourceError("lease_expired");
+        const eligible = connections
+            .filter(
+                (source) => available(source) && source.provider === provider,
+            )
+            .slice(0, 1);
+        const playback = await raceExact(
+            {
+                userId,
+                wanted: null,
+                selectedTrackId,
+                startedAt,
+                deadline,
+                parent,
+                speculative: true,
+                generation,
+                userRevision: ownerRevision,
+                winner: new AbortController(),
+            },
+            eligible,
+        );
+        if (parent.aborted || generation !== revision || !ownerRevision.valid) {
+            if (playback) readinessLeases.delete(playback.leaseId);
+            parent.throwIfAborted();
+            throw new MusicSourceError("lease_expired");
+        }
+        return playback;
+    }
     return {
+        /**
+         * Speculative exact-recording readiness probe. Exact duplicate probes
+         * coalesce on owner/source/representation; the descriptor is immutable
+         * and the probe stream is never retained or handed to a subscriber.
+         */
+        preload(
+            userId: string,
+            provider: MusicSource,
+            selectedTrackId: string,
+            signal: AbortSignal,
+        ): Promise<PlaybackLease | null> {
+            signal.throwIfAborted();
+            if (!provider || !selectedTrackId)
+                throw new MusicSourceError("invalid_request");
+            prune();
+            let owner = ownerRevisions.get(userId);
+            if (!owner) {
+                owner = { valid: true, refs: 0 };
+                ownerRevisions.set(userId, owner);
+            }
+            if (!owner.valid) throw new MusicSourceError("lease_expired");
+            owner.refs++;
+            const currentOwner = owner;
+            const generation = revision;
+            const waiterSignal = AbortSignal.any([
+                signal,
+                AbortSignal.timeout(16_000),
+            ]);
+            return speculative
+                .run(
+                    {
+                        principal: userId,
+                        source: provider,
+                        representation: JSON.stringify([
+                            selectedTrackId,
+                            generation,
+                        ]),
+                    },
+                    waiterSignal,
+                    async (workSignal) => {
+                        currentOwner.refs++;
+                        try {
+                            return await probeExact(
+                                userId,
+                                provider,
+                                selectedTrackId,
+                                workSignal,
+                                currentOwner,
+                                generation,
+                            );
+                        } finally {
+                            releaseOwner(userId, currentOwner);
+                        }
+                    },
+                )
+                .then((value) => {
+                    waiterSignal.throwIfAborted();
+                    const lease = value && getLease(value.leaseId);
+                    if (
+                        !currentOwner.valid ||
+                        generation !== revision ||
+                        (value && (!lease || lease.expiresAt <= now()))
+                    )
+                        throw new MusicSourceError("lease_expired");
+                    return value && { ...value };
+                })
+                .finally(() => {
+                    releaseOwner(userId, currentOwner);
+                });
+        },
         async resolve(
             userId: string,
             wanted: RecordingRequest | null,
             signal: AbortSignal,
             provider?: MusicSource,
             selectedTrackId?: string,
+            initialRequest?: MusicStreamRequest,
         ) {
             signal.throwIfAborted();
             if (!wanted && (!provider || !selectedTrackId))
@@ -263,140 +617,20 @@ export function createMusicSourceResolver(options: Options) {
                         available(source) &&
                         (!provider || source.provider === provider),
                 );
-                for (const [index, source] of eligible.entries()) {
-                    deadline.throwIfAborted();
-                    if (!available(source)) continue;
-                    // Reserve a share of the remaining deadline for each backup.
-                    // One selected source still receives the entire remaining budget.
-                    const attempt = new AbortController();
-                    const attemptStartedAt = performance.now();
-                    const budget = Math.max(
-                        1,
-                        Math.floor(
-                            (16_000 - (performance.now() - startedAt)) /
-                                (eligible.length - index),
-                        ),
-                    );
-                    const timer = setTimeout(
-                        () =>
-                            attempt.abort(new MusicSourceError("unavailable")),
-                        budget,
-                    ).unref();
-                    const operation = lifetime(
-                        source.provider,
-                        AbortSignal.any([deadline, attempt.signal]),
-                    );
-                    usage.resolutionStarted(source.provider);
-                    try {
-                        const observedAt = new Date(now());
-                        const selected = selectedTrackId
-                            ? await source.lookup(
-                                  selectedTrackId,
-                                  operation.signal,
-                              )
-                            : null;
-                        const candidates = selectedTrackId
-                            ? selected?.id === selectedTrackId
-                                ? [selected]
-                                : []
-                            : await source.search(
-                                  `${wanted!.artists.join(" ")} ${wanted!.title}`,
-                                  operation.signal,
-                              );
-                        operation.signal.throwIfAborted();
-                        const matches = [
-                            ...new Map(
-                                candidates
-                                    .filter(
-                                        (c) =>
-                                            c.provider === source.provider &&
-                                            matchesRecording(wanted ?? c, c),
-                                    )
-                                    .map((c) => [c.id, c]),
-                            ).values(),
-                        ];
-                        if (matches.length !== 1) {
-                            usage.resolutionFinished(
-                                source.provider,
-                                "noMatch",
-                            );
-                            continue;
-                        }
-                        const candidate = matches[0];
-                        const probe = await source.open(
-                            candidate.id,
-                            { range: "bytes=0-0" },
-                            operation.signal,
-                        );
-                        let identity;
-                        try {
-                            if (probe.status !== 206)
-                                throw new MusicSourceError(
-                                    "unsupported_stream",
-                                );
-                            identity = representation(probe);
-                            await readProbe(probe, operation.signal);
-                        } finally {
-                            probe.data.destroy();
-                        }
-                        operation.signal.throwIfAborted();
-                        if (selectedTrackId && selected) {
-                            await recordVerified(
-                                {
-                                    provider: source.provider,
-                                    providerTrackId: selectedTrackId,
-                                    connectionVersion: source.version,
-                                    recording: candidate,
-                                    observedAt,
-                                },
-                                operation.signal,
-                                Math.min(
-                                    budget -
-                                        (performance.now() - attemptStartedAt),
-                                    16_000 - (performance.now() - startedAt),
-                                ),
-                            );
-                        }
-                        // Awaiting even a skipped optional writer yields to owner cancellation.
-                        operation.signal.throwIfAborted();
-                        if (leases.size >= 1000)
-                            throw new MusicSourceError("busy", 5);
-                        const leaseId = randomBytes(24).toString("hex");
-                        const expiresAt = now() + 3_600_000;
-                        leases.set(leaseId, {
-                            userId,
-                            provider: source.provider,
-                            trackId: candidate.id,
-                            version: source.version,
-                            expiresAt,
-                            ...identity,
-                        });
-                        usage.resolutionFinished(source.provider, "selected");
-                        return {
-                            leaseId,
-                            provider: source.provider,
-                            expiresAt,
-                            streamPath: `/api/music-sources/leases/${leaseId}/stream`,
-                        };
-                    } catch (error) {
-                        usage.resolutionFinished(
-                            source.provider,
-                            signal.aborted ||
-                                (operation.signal.aborted &&
-                                    !deadline.aborted &&
-                                    !attempt.signal.aborted)
-                                ? "resolutionCancelled"
-                                : "resolutionFailed",
-                            error,
-                        );
-                        deadline.throwIfAborted();
-                        failed(keyOf(source), error);
-                    } finally {
-                        clearTimeout(timer);
-                        operation.dispose();
-                    }
-                }
-                return null;
+                return await raceExact(
+                    {
+                        userId,
+                        wanted,
+                        selectedTrackId,
+                        initialRequest,
+                        startedAt,
+                        deadline,
+                        parent: signal,
+                        generation,
+                        winner: new AbortController(),
+                    },
+                    eligible,
+                );
             } finally {
                 resolving--;
             }
@@ -408,13 +642,26 @@ export function createMusicSourceResolver(options: Options) {
             signal: AbortSignal,
         ) {
             signal.throwIfAborted();
-            const lease = leases.get(leaseId);
+            const lease = getLease(leaseId);
             if (!lease || lease.userId !== userId)
                 throw new MusicSourceError("not_found");
             if (lease.expiresAt <= now()) {
-                leases.delete(leaseId);
+                releasePrepared(leaseId);
+                deleteLease(leaseId);
                 throw new MusicSourceError("lease_expired");
             }
+            const range = lease.speculative
+                ? /^bytes=(\d+)-(\d+)$/.exec(request.range ?? "")
+                : null;
+            if (
+                lease.speculative &&
+                (!range ||
+                    request.head ||
+                    Number(range[1]) > Number(range[2]) ||
+                    Number(range[2]) > 65535 ||
+                    Number(range[1]) >= Number(lease.total))
+            )
+                throw new MusicSourceError("invalid_request");
             const generation = revision;
             const source = (
                 await readConnections(
@@ -426,48 +673,93 @@ export function createMusicSourceResolver(options: Options) {
                     s.enabled &&
                     s.version === lease.version,
             );
-            if (generation !== revision)
+            if (
+                generation !== revision ||
+                getLease(leaseId) !== lease ||
+                lease.expiresAt <= now()
+            )
                 throw new MusicSourceError("lease_expired");
             if (!source) throw new MusicSourceError("lease_expired");
             const key = keyOf(source);
-            if (!available(source) || (active.get(key) ?? 0) >= maxStreams)
+            const budget = lease.speculative ? activePreloads : active;
+            if (
+                !available(source) ||
+                (budget.get(key) ?? 0) >=
+                    (lease.speculative
+                        ? (options.preloadSlots ?? 16)
+                        : maxStreams)
+            )
                 throw new MusicSourceError("busy", 5);
             signal.throwIfAborted();
-            active.set(key, (active.get(key) ?? 0) + 1);
+            budget.set(key, (budget.get(key) ?? 0) + 1);
             const operation = lifetime(source.provider, signal);
             signal = operation.signal;
             let released = false;
             let outcomeRecorded = false;
-            usage.streamStarted(source.provider);
+            if (!lease.speculative) usage.streamStarted(source.provider);
             const recordOutcome = (
                 outcome: "streamCompleted" | "streamFailed" | "streamCancelled",
                 error?: unknown,
             ) => {
                 if (outcomeRecorded) return;
                 outcomeRecorded = true;
-                usage.streamFinished(source.provider, outcome, error);
+                if (!lease.speculative)
+                    usage.streamFinished(source.provider, outcome, error);
             };
             const release = () => {
                 if (!released) {
                     released = true;
-                    const remaining = (active.get(key) ?? 1) - 1;
-                    if (remaining > 0) active.set(key, remaining);
-                    else active.delete(key);
+                    const remaining = (budget.get(key) ?? 1) - 1;
+                    if (remaining > 0) budget.set(key, remaining);
+                    else budget.delete(key);
                     operation.dispose();
                 }
             };
             try {
-                const response = await source.open(
-                    lease.trackId,
-                    {
-                        ...request,
-                        ...(request.range ? { ifRange: lease.validator } : {}),
-                    },
-                    signal,
-                );
+                const waiting = prepared.get(leaseId);
+                const reuse =
+                    waiting &&
+                    !waiting.response.data.destroyed &&
+                    !request.head &&
+                    waiting.request.range === request.range &&
+                    (!request.ifRange || request.ifRange === lease.validator);
+                waiting?.release(Boolean(reuse));
+                const response = reuse
+                    ? waiting.response
+                    : await source.open(
+                          lease.trackId,
+                          {
+                              ...request,
+                              ...(request.range
+                                  ? { ifRange: lease.validator }
+                                  : {}),
+                          },
+                          signal,
+                      );
                 if (signal.aborted) {
                     response.data.destroy();
                     signal.throwIfAborted();
+                }
+                if (getLease(leaseId) !== lease || lease.expiresAt <= now()) {
+                    response.data.destroy();
+                    throw new MusicSourceError("lease_expired");
+                }
+                if (lease.speculative) {
+                    const contentRange = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(
+                        response.headers["content-range"] ?? "",
+                    );
+                    const start = Number(range![1]),
+                        end = Number(range![2]);
+                    if (
+                        response.status !== 206 ||
+                        !contentRange ||
+                        Number(contentRange[1]) !== start ||
+                        Number(contentRange[2]) !==
+                            Math.min(end, Number(lease.total) - 1)
+                    ) {
+                        response.data.destroy();
+                        throw new MusicSourceError("unsupported_stream");
+                    }
                 }
                 if (response.status !== 416) {
                     try {
@@ -482,7 +774,50 @@ export function createMusicSourceResolver(options: Options) {
                         throw error;
                     }
                 }
-                const abort = () => response.data.destroy();
+                let returnResponse = response;
+                if (lease.speculative) {
+                    const upstream = response.data;
+                    let remaining =
+                        Math.min(Number(range![2]), Number(lease.total) - 1) -
+                        Number(range![1]) +
+                        1;
+                    const bounded = new Transform({
+                        transform(chunk: Buffer, _encoding, callback) {
+                            const count = Math.min(remaining, chunk.length);
+                            remaining -= count;
+                            if (count) this.push(chunk.subarray(0, count));
+                            if (!remaining) {
+                                upstream.destroy();
+                                this.push(null);
+                            }
+                            callback();
+                        },
+                        destroy(error, callback) {
+                            upstream.destroy();
+                            callback(error);
+                        },
+                    });
+                    upstream.once("end", () => {
+                        if (remaining > 0)
+                            bounded.destroy(
+                                new MusicSourceError("unavailable"),
+                            );
+                    });
+                    upstream.once("error", (error) => bounded.destroy(error));
+                    upstream.once("close", () => {
+                        if (
+                            remaining > 0 &&
+                            !bounded.destroyed &&
+                            !upstream.readableEnded
+                        )
+                            bounded.destroy(
+                                new MusicSourceError("unavailable"),
+                            );
+                    });
+                    upstream.pipe(bounded);
+                    returnResponse = { ...response, data: bounded };
+                }
+                const abort = () => returnResponse.data.destroy();
                 signal.addEventListener("abort", abort, { once: true });
                 const done = (
                     outcome:
@@ -495,13 +830,13 @@ export function createMusicSourceResolver(options: Options) {
                     signal.removeEventListener("abort", abort);
                     release();
                 };
-                response.data
+                returnResponse.data
                     .once("end", () => done("streamCompleted"))
                     .once("close", () =>
                         done(
                             signal.aborted
                                 ? "streamCancelled"
-                                : response.data.readableEnded
+                                : returnResponse.data.readableEnded
                                   ? "streamCompleted"
                                   : "streamFailed",
                         ),
@@ -512,33 +847,51 @@ export function createMusicSourceResolver(options: Options) {
                             error,
                         ),
                     );
-                if (response.data.destroyed || response.data.readableEnded)
+                if (
+                    returnResponse.data.destroyed ||
+                    returnResponse.data.readableEnded
+                )
                     done(
                         signal.aborted
                             ? "streamCancelled"
-                            : response.data.readableEnded
+                            : returnResponse.data.readableEnded
                               ? "streamCompleted"
                               : "streamFailed",
                     );
-                return response;
+                return returnResponse;
             } catch (error) {
                 recordOutcome(
                     signal.aborted ? "streamCancelled" : "streamFailed",
                     error,
                 );
                 release();
-                failed(key, error);
+                if (!lease.speculative) failed(key, error);
                 throw error;
             }
         },
+        discardLease(userId: string, leaseId: string) {
+            if (getLease(leaseId)?.userId === userId) {
+                releasePrepared(leaseId);
+                deleteLease(leaseId);
+            }
+        },
         revokeUser(userId: string) {
-            for (const [id, lease] of leases)
-                if (lease.userId === userId) leases.delete(id);
+            // Invalidate only this owner's in-flight preload generation.
+            const owner = ownerRevisions.get(userId);
+            if (owner) owner.valid = false;
+            for (const [id, lease] of [...leases, ...readinessLeases])
+                if (lease.userId === userId) {
+                    releasePrepared(id);
+                    deleteLease(id);
+                }
         },
         revokeProvider(provider: MusicSource) {
             revision++;
-            for (const [id, lease] of leases)
-                if (lease.provider === provider) leases.delete(id);
+            for (const [id, lease] of [...leases, ...readinessLeases])
+                if (lease.provider === provider) {
+                    releasePrepared(id);
+                    deleteLease(id);
+                }
             for (const controller of controllers.get(provider) ?? [])
                 controller.abort(new MusicSourceError("lease_expired"));
         },

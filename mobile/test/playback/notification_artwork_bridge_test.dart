@@ -36,10 +36,9 @@ void main() {
       await request.response.close();
     });
     final authority = await mediaAuthority(server.origin);
-    final base = await Directory('D:/CodexData/temp/soundspan-notification')
-        .create(recursive: true);
     final root = Directory(
-      await (await base.createTemp()).resolveSymbolicLinks(),
+      await (await Directory.systemTemp.createTemp('soundspan-notification-'))
+          .resolveSymbolicLinks(),
     );
     final art = ArtworkRepository(
       authority: authority,
@@ -54,7 +53,7 @@ void main() {
       authority: authority,
       engine: engine,
       prepare: (_, _) async => PreparedAudio(
-        uri: Uri.file('D:/CodexData/temp/fixture.wav'),
+        uri: root.uri.resolve('fixture.wav'),
         revoke: () async {},
       ),
     );

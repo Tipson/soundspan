@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:soundspan/core/model/app_failure.dart';
 import 'package:soundspan/playback/playback_controller.dart';
@@ -38,55 +39,98 @@ void main() {
     test(
       '$stage bounds delayed broker admission and fences its late response',
       () async {
+        // Establish the in-memory authority before entering fake time.
         final authority = CachedAuthority(
           await mediaAuthority(Uri.parse('https://audio.example')),
         );
-        final engine = FakeEngine();
-        final queue = QueueCoordinator(
-          authority: authority,
-          engine: engine,
-          prepareTimeout: const Duration(milliseconds: 20),
-          prepare: (_, _) async {
-            if (stage == 'preparation') authority.gateAdmissions = true;
-            return PreparedAudio(
-              uri: Uri.parse('file:///admission.wav'),
-              revoke: () async {},
+        QueueCoordinator? queueForCleanup;
+        // Stream subscription cancellation can complete outside fake time.
+        addTearDown(() async => await queueForCleanup?.dispose());
+        fakeAsync((async) {
+          final engine = FakeEngine();
+          final queue = QueueCoordinator(
+            authority: authority,
+            engine: engine,
+            prepareTimeout: const Duration(milliseconds: 20),
+            createStartupClock: async.getClock(DateTime(2000)).stopwatch,
+            prepare: (_, _) async {
+              if (stage == 'preparation') authority.gateAdmissions = true;
+              return PreparedAudio(
+                uri: Uri.parse('file:///admission.wav'),
+                revoke: () async {},
+              );
+            },
+          );
+          queueForCleanup = queue;
+          var completed = false;
+          Object? dispatchError;
+          StackTrace? dispatchStack;
+          void track(Future<void> pending) {
+            pending.then(
+              (_) {
+                completed = true;
+              },
+              onError: (Object error, StackTrace stack) {
+                dispatchError = error;
+                dispatchStack = stack;
+                completed = true;
+              },
             );
-          },
-        );
-        final initial = queue.dispatch(
-          ReplaceQueue(
-            [entry('a')],
-            fence: authority.requireFence(),
-            play: false,
-          ),
-        );
-        Future<void> pending = initial;
-        if (stage == 'resume') {
-          await initial;
-          authority.gateAdmissions = true;
-          pending = queue.dispatch(const Resume());
-        }
-        addTearDown(() async {
-          authority.gateAdmissions = false;
-          for (final gate in authority.pendingAdmissions) {
-            if (!gate.isCompleted) gate.complete();
           }
-          await pending;
-          await queue.dispose();
+
+          try {
+            track(
+              queue.dispatch(
+                ReplaceQueue(
+                  [entry('a')],
+                  fence: authority.requireFence(),
+                  play: false,
+                ),
+              ),
+            );
+            async.flushMicrotasks();
+            if (dispatchError != null) {
+              Error.throwWithStackTrace(dispatchError!, dispatchStack!);
+            }
+            if (stage == 'resume') {
+              expect(queue.snapshot.processing, PlaybackProcessing.ready);
+              expect(completed, isTrue);
+              authority.gateAdmissions = true;
+              completed = false;
+              track(queue.dispatch(const Resume()));
+              async.flushMicrotasks();
+            }
+            expect(authority.pendingAdmissions, hasLength(1));
+            expect(completed, isFalse);
+            expect(queue.snapshot.processing, isNot(PlaybackProcessing.failed));
+            async.elapse(const Duration(milliseconds: 19));
+            expect(completed, isFalse);
+            expect(queue.snapshot.processing, isNot(PlaybackProcessing.failed));
+            async.elapse(const Duration(milliseconds: 1));
+            expect(queue.snapshot.processing, PlaybackProcessing.failed);
+            expect(
+              queue.snapshot.failure?.code,
+              stage == 'preparation'
+                  ? 'playback_prepare_timeout'
+                  : 'playback_start_timeout',
+            );
+            expect(completed, isTrue);
+            if (dispatchError != null) {
+              Error.throwWithStackTrace(dispatchError!, dispatchStack!);
+            }
+            authority.gateAdmissions = false;
+            authority.pendingAdmissions.single.complete();
+            async.flushMicrotasks();
+            expect(queue.snapshot.processing, PlaybackProcessing.failed);
+            expect(engine.plays, 0);
+          } finally {
+            authority.gateAdmissions = false;
+            for (final gate in authority.pendingAdmissions) {
+              if (!gate.isCompleted) gate.complete();
+            }
+            async.flushMicrotasks();
+          }
         });
-        await Future<void>.delayed(const Duration(milliseconds: 80));
-        expect(queue.snapshot.processing, PlaybackProcessing.failed);
-        expect(
-          queue.snapshot.failure?.code,
-          stage == 'preparation'
-              ? 'playback_prepare_timeout'
-              : 'playback_start_timeout',
-        );
-        authority.gateAdmissions = false;
-        authority.pendingAdmissions.single.complete();
-        await pending;
-        expect(engine.plays, 0);
       },
     );
   }

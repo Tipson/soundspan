@@ -17,6 +17,7 @@ import { useFeatures } from "@/lib/features-context";
 import { getPersonalStreamingAdminSidebarItems } from "@/features/settings/personalStreamingAdminSections";
 import { adminActivityRu } from "@/lib/i18n/adminActivityRu";
 import { AlertCircle } from "lucide-react";
+import { AudioReviews } from "./AudioReviews";
 import { AdminLayout } from "./AdminLayout";
 
 function renderSectionFallback() {
@@ -83,6 +84,14 @@ const QueueDashboardSection = dynamic(
     { loading: renderSectionFallback },
 );
 
+const CensorshipSection = dynamic(
+    () =>
+        import("@/features/censorship/CensorshipSection").then(
+            (mod) => mod.CensorshipSection,
+        ),
+    { loading: renderSectionFallback },
+);
+
 const TestApplicationsSection = dynamic(
     () =>
         import("@/features/settings/components/sections/TestApplicationsSection").then(
@@ -113,7 +122,7 @@ const logger = createFrontendLogger("Admin.Page");
  * Renders the AdminPage component.
  */
 export default function AdminPage() {
-    const { federation } = useFeatures();
+    const { federation, censorshipDetection } = useFeatures();
     const { isAuthenticated, isLoading: authLoading, user } = useAuth();
     const router = useRouter();
     const [isSaving, setIsSaving] = useState(false);
@@ -126,8 +135,11 @@ export default function AdminPage() {
         () => [
             ...getPersonalStreamingAdminSidebarItems(federation),
             { id: "track-audio", label: "Полные версии треков" },
+            ...(censorshipDetection
+                ? [{ id: "censorship", label: "Проверка цензуры" }]
+                : []),
         ],
-        [federation],
+        [federation, censorshipDetection],
     );
 
     const isAdmin = user?.role === "admin";
@@ -254,6 +266,9 @@ export default function AdminPage() {
                         />
                     ),
                     "queue-dashboard": <QueueDashboardSection />,
+                    censorship: (active) => (
+                        <CensorshipSection active={active} />
+                    ),
                     "library-safety": (
                         <LibrarySafetySection
                             settings={systemSettings}
@@ -274,6 +289,7 @@ export default function AdminPage() {
                             title="Полные версии треков"
                             description="Найдите запись в каталоге и выберите «Заменить аудио» в меню трека. Там можно загрузить черновик, прослушать его и опубликовать."
                         >
+                            <AudioReviews />
                             <Link
                                 href="/search"
                                 className="inline-flex min-h-11 items-center rounded-xl bg-brand px-4 py-2 text-sm font-semibold text-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-light"

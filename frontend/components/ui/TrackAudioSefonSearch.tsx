@@ -30,7 +30,7 @@ export function TrackAudioSefonSearch({
     hasDraft: boolean;
     importing: boolean;
     importError: string;
-    onSelect(url: string): void;
+    onSelect?(url: string): void;
 }) {
     const [state, setState] = useState<SearchState>({ status: "loading" });
     const [revision, setRevision] = useState(0);
@@ -113,14 +113,16 @@ export function TrackAudioSefonSearch({
                                             ` · ${formatTime(candidate.duration)}`}
                                     </p>
                                 </div>
-                                <Button
-                                    type="button"
-                                    disabled={saveDisabled}
-                                    aria-label={`${stageLabel}: ${candidate.title}, ${candidate.artist}`}
-                                    onClick={() => onSelect(candidate.url)}
-                                >
-                                    {stageLabel}
-                                </Button>
+                                {onSelect && (
+                                    <Button
+                                        type="button"
+                                        disabled={saveDisabled}
+                                        aria-label={`${stageLabel}: ${candidate.title}, ${candidate.artist}`}
+                                        onClick={() => onSelect(candidate.url)}
+                                    >
+                                        {stageLabel}
+                                    </Button>
+                                )}
                             </li>
                         ))}
                     </ul>

@@ -1,0 +1,288 @@
+{
+    "schemaVersion": 1,
+    "components": [
+        {
+            "id": "web",
+            "name": "Web-клиент",
+            "kind": "application",
+            "path": "frontend",
+            "responsibility": "Next.js-интерфейс; проксирует API и WebSocket на backend."
+        },
+        {
+            "id": "mobile-app",
+            "name": "Android-клиент",
+            "kind": "application",
+            "path": "mobile",
+            "responsibility": "Нативное приложение для Android; работает с тем же HTTP API."
+        },
+        {
+            "id": "api",
+            "name": "Backend API",
+            "kind": "service",
+            "path": "backend",
+            "responsibility": "REST/WebSocket API, источники, рекомендации, раздача медиа."
+        },
+        {
+            "id": "worker",
+            "name": "Backend worker",
+            "kind": "service",
+            "path": "backend/src/workers",
+            "responsibility": "Фоновые задания, очереди и периодические процессы."
+        },
+        {
+            "id": "ytmusic-streamer",
+            "name": "YouTube Music sidecar",
+            "kind": "service",
+            "path": "services/ytmusic-streamer",
+            "responsibility": "Поиск, метаданные и аудио YouTube Music через yt-dlp."
+        },
+        {
+            "id": "audio-analyzer",
+            "name": "Audio analyzer",
+            "kind": "service",
+            "path": "services/audio-analyzer",
+            "responsibility": "Анализ аудио и расчёт признаков для рекомендаций."
+        },
+        {
+            "id": "censor-detector",
+            "name": "Пакетное сравнение версий",
+            "kind": "application",
+            "path": "scripts/censor-detector",
+            "responsibility": "Сопоставляет локальные версии треков, анализирует различия на CPU и готовит результаты для админки."
+        },
+        {
+            "id": "vibe-provider-dclap",
+            "name": "Vibe provider DCLAP",
+            "kind": "service",
+            "path": "services/vibe-provider-dclap",
+            "responsibility": "Текстовые и аудио-эмбеддинги DCLAP."
+        },
+        {
+            "id": "postgres",
+            "name": "PostgreSQL + pgvector",
+            "kind": "datastore",
+            "responsibility": "Основное хранилище приложения, включая embeddings."
+        },
+        {
+            "id": "redis",
+            "name": "Redis",
+            "kind": "datastore",
+            "responsibility": "Кэш, очереди, Listen Together presence и OIDC state."
+        },
+        {
+            "id": "media-metadata-contract",
+            "name": "Media metadata contract",
+            "kind": "package",
+            "path": "packages/media-metadata-contract",
+            "responsibility": "Общий контракт метаданных для backend и frontend."
+        },
+        {
+            "id": "services-common",
+            "name": "Общие модули sidecar",
+            "kind": "package",
+            "path": "services/common",
+            "responsibility": "Логирование и общие помощники Python-сервисов."
+        },
+        {
+            "id": "youtube",
+            "name": "YouTube / YouTube Music",
+            "kind": "external",
+            "responsibility": "Внешний источник метаданных и аудио."
+        },
+        {
+            "id": "bgutil-pot-provider",
+            "name": "bgutil PO-token provider",
+            "kind": "external",
+            "responsibility": "Отдельный HTTP-провайдер PO Token; нужен только при bot challenge."
+        },
+        {
+            "id": "peer-soundspan",
+            "name": "Peer-экземпляр Soundspan",
+            "kind": "external",
+            "responsibility": "Другой экземпляр Soundspan для федеративного каталога и потоков."
+        },
+        {
+            "id": "oidc",
+            "name": "OIDC-провайдер",
+            "kind": "external",
+            "responsibility": "Внешняя аутентификация по OpenID Connect."
+        },
+        {
+            "id": "censorship-analyzer",
+            "name": "Censorship analyzer sidecar",
+            "kind": "service",
+            "path": "services/censorship-analyzer",
+            "responsibility": "Опциональные вычисления и диагностические клипы из разрешённого локального аудио; без доступа к PostgreSQL и Redis."
+        }
+    ],
+    "dependencies": [
+        {
+            "from": "web",
+            "to": "api",
+            "kind": "http+websocket",
+            "source": "architecture",
+            "note": "Проксирование /api/*, /rest/* и Listen Together WebSocket через frontend/server.js."
+        },
+        {
+            "from": "mobile-app",
+            "to": "api",
+            "kind": "http",
+            "source": "code",
+            "note": "Прямые запросы Android-клиента к REST API."
+        },
+        {
+            "from": "api",
+            "to": "postgres",
+            "kind": "database",
+            "source": "architecture",
+            "note": "Доступ через Prisma; основное состояние приложения."
+        },
+        {
+            "from": "api",
+            "to": "redis",
+            "kind": "cache-queue",
+            "source": "architecture",
+            "note": "Кэш, очереди, OIDC state и Listen Together presence."
+        },
+        {
+            "from": "api",
+            "to": "ytmusic-streamer",
+            "kind": "http",
+            "source": "architecture",
+            "note": "Поиск, browse и потоковое аудио; внутренний секрет."
+        },
+        {
+            "from": "api",
+            "to": "vibe-provider-dclap",
+            "kind": "http",
+            "source": "architecture",
+            "note": "Текстовые эмбеддинги; внутренний секрет."
+        },
+        {
+            "from": "api",
+            "to": "peer-soundspan",
+            "kind": "https",
+            "source": "architecture",
+            "note": "Федеративный каталог, обложки и потоки /api/federation/v1."
+        },
+        {
+            "from": "api",
+            "to": "oidc",
+            "kind": "https",
+            "source": "architecture",
+            "note": "Discovery, token exchange и JWKS."
+        },
+        {
+            "from": "api",
+            "to": "media-metadata-contract",
+            "kind": "package",
+            "source": "code",
+            "note": "Общий типизированный контракт метаданных."
+        },
+        {
+            "from": "worker",
+            "to": "postgres",
+            "kind": "database",
+            "source": "architecture",
+            "note": "Состояние фоновых заданий и результаты."
+        },
+        {
+            "from": "worker",
+            "to": "redis",
+            "kind": "queue",
+            "source": "architecture",
+            "note": "Очереди Bull/streams и захват задач."
+        },
+        {
+            "from": "worker",
+            "to": "vibe-provider-dclap",
+            "kind": "http",
+            "source": "architecture",
+            "note": "Аудио-эмбеддинги."
+        },
+        {
+            "from": "ytmusic-streamer",
+            "to": "youtube",
+            "kind": "https",
+            "source": "code",
+            "note": "Метаданные и аудио YouTube Music через yt-dlp."
+        },
+        {
+            "from": "ytmusic-streamer",
+            "to": "services-common",
+            "kind": "package",
+            "source": "code",
+            "note": "Логирование, загрузки и общие помощники Python-сервисов."
+        },
+        {
+            "from": "ytmusic-streamer",
+            "to": "bgutil-pot-provider",
+            "kind": "optional-http",
+            "source": "code",
+            "note": "PO Token fallback только при bot challenge; без провайдера остаётся прежний путь."
+        },
+        {
+            "from": "audio-analyzer",
+            "to": "services-common",
+            "kind": "package",
+            "source": "code",
+            "note": "Логирование и общие помощники Python-сервисов."
+        },
+        {
+            "from": "vibe-provider-dclap",
+            "to": "services-common",
+            "kind": "package",
+            "source": "code",
+            "note": "Окружение и логирование Python-сервисов."
+        },
+        {
+            "from": "audio-analyzer",
+            "to": "postgres",
+            "kind": "database",
+            "source": "architecture",
+            "note": "Записывает результаты анализа."
+        },
+        {
+            "from": "audio-analyzer",
+            "to": "redis",
+            "kind": "queue",
+            "source": "architecture",
+            "note": "Читает очередь задач анализа."
+        },
+        {
+            "from": "censor-detector",
+            "to": "api",
+            "kind": "optional-http",
+            "source": "code",
+            "note": "Административная загрузка JSON-результатов без аудио."
+        },
+        {
+            "from": "api",
+            "to": "censorship-analyzer",
+            "kind": "optional-http",
+            "source": "code",
+            "note": "Постановка и чтение диагностических клипов с проверкой ревизий; внутренний секрет."
+        },
+        {
+            "from": "worker",
+            "to": "censorship-analyzer",
+            "kind": "optional-http",
+            "source": "code",
+            "note": "Вычисление признаков для проверенных локальных файлов; задания и результаты принадлежат backend."
+        },
+        {
+            "from": "censorship-analyzer",
+            "to": "services-common",
+            "kind": "package",
+            "source": "code",
+            "note": "Проверка внутреннего секрета, безопасные ошибки и логирование."
+        },
+        {
+            "from": "web",
+            "to": "media-metadata-contract",
+            "kind": "package",
+            "source": "code",
+            "note": "Сборочная зависимость frontend."
+        }
+    ]
+}
