@@ -12,7 +12,7 @@ import {
     writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import {
     eligiblePlatform,
@@ -75,6 +75,20 @@ test("verified engine and hashes are published in standard cache", async (t) => 
     );
     assert.ok(statSync(f.target).mode & 0o111);
     assert.equal(f.downloads(), 1);
+});
+
+test("preparation stages beside the engine and removes its temporary directory", async (t) => {
+    const f = fixture(t);
+    let temporary;
+    f.options.download = async (path) => {
+        temporary = dirname(path);
+        writeFileSync(path, gzipSync(Buffer.from("synthetic schema engine")));
+    };
+
+    assert.equal(await prepareCache(f.options), "prepared");
+    assert.equal(dirname(temporary), dirname(f.target));
+    assert.match(basename(temporary), /^\.prisma-prep-/);
+    assert.equal(existsSync(temporary), false);
 });
 
 test("bad compressed or raw hash never publishes an engine", async (t) => {
