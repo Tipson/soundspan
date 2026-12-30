@@ -190,6 +190,16 @@ docker buildx bake frontend
 docker buildx bake backend
 ```
 
+The split API and worker share a BuildKit cache for Prisma's schema engine on
+Linux x64 with the supported OpenSSL ABI and backend lockfile. The build reuses
+only an engine that matches the pinned checksums. On a cache miss it downloads
+the pinned archive over HTTPS with bounded retries and verifies both the archive
+and the executable before running the normal npm lifecycle scripts. An
+unsupported platform or a different lockfile keeps the ordinary Prisma install
+path. A fresh builder or a cleared cache still needs network access; CI on the
+source commit does not prove that the images were built. This cache preparation
+does not apply to the AIO image.
+
 Build multiple groups at once:
 
 ```bash

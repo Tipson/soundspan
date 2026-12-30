@@ -44,7 +44,7 @@
         "check:override-staleness:test": "node --test scripts/ci/__tests__/check-override-staleness.test.mjs",
         "check:changelog": "node scripts/ci/check-changelog.mjs",
         "check:changelog:test": "node --test scripts/ci/__tests__/check-changelog.test.mjs",
-        "check:infra-release:test": "node --test scripts/ci/__tests__/compose-split-runtime.test.mjs scripts/ci/__tests__/helm-service-selector-check.test.mjs scripts/ci/__tests__/quality-visibility-python.test.mjs scripts/ci/__tests__/release-version-validator.test.mjs scripts/ci/__tests__/select-image-builds.test.mjs scripts/release/__tests__/generate-notes.test.mjs scripts/release/__tests__/helm-image-sections.test.mjs",
+        "check:infra-release:test": "node --test scripts/ci/__tests__/compose-split-runtime.test.mjs scripts/ci/__tests__/helm-service-selector-check.test.mjs scripts/ci/__tests__/prisma-cache.test.mjs scripts/ci/__tests__/quality-visibility-python.test.mjs scripts/ci/__tests__/release-version-validator.test.mjs scripts/ci/__tests__/select-image-builds.test.mjs scripts/release/__tests__/generate-notes.test.mjs scripts/release/__tests__/helm-image-sections.test.mjs",
         "test:backend": "npm --prefix backend test --",
         "test:frontend": "npm --prefix frontend run test:unit",
         "test:playback-load": "node --test scripts/ci/__tests__/playback-load-harness.test.mjs",

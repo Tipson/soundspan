@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
     chmodSync,
+    lstatSync,
     mkdirSync,
     mkdtempSync,
     readFileSync,
@@ -16,8 +17,19 @@ import { gunzipSync } from "node:zlib";
 
 const version = "e922089b7d7502aff4249d5da3420f6fa55fc6ad";
 const target = "debian-openssl-3.0.x";
+const maxEngineBytes = 150 * 1024 * 1024;
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 
+function verifiedSidecar(path, expected) {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    return (
+        stat?.isFile() &&
+        stat.size === expected.length &&
+        readFileSync(path, "utf8") === expected
+    );
+}
+
+/** Prepare or reuse the verified schema engine for the exact eligible lockfile. */
 export async function prepareCache({
     lockPath,
     lockHash,
@@ -31,6 +43,18 @@ export async function prepareCache({
 }) {
     if (!eligible || sha256(readFileSync(lockPath)) !== lockHash)
         return "skipped";
+    const destination = join(cache, "prisma", "master", version, target);
+    const engine = join(destination, "schema-engine");
+    const stat = lstatSync(engine, { throwIfNoEntry: false });
+    if (
+        stat?.isFile() &&
+        (stat.mode & 0o100) !== 0 &&
+        stat.size <= maxEngineBytes &&
+        verifiedSidecar(`${engine}.sha256`, rawHash) &&
+        verifiedSidecar(`${engine}.gz.sha256`, gzipHash) &&
+        sha256(readFileSync(engine)) === rawHash
+    )
+        return "cached";
     const temporary = mkdtempSync(join(cache, "prisma-prep-"));
     try {
         const compressed = join(temporary, "engine.gz");
@@ -38,14 +62,13 @@ export async function prepareCache({
         const gzip = readFileSync(compressed);
         if (sha256(gzip) !== gzipHash)
             throw new Error("gzip checksum mismatch");
-        const raw = gunzipSync(gzip, { maxOutputLength: 150 * 1024 * 1024 });
+        const raw = gunzipSync(gzip, { maxOutputLength: maxEngineBytes });
         if (sha256(raw) !== rawHash)
             throw new Error("engine checksum mismatch");
-        const destination = join(cache, "prisma", "master", version, target);
         mkdirSync(destination, { recursive: true, mode: 0o700 });
-        const engine = join(temporary, "schema-engine");
-        writeFileSync(engine, raw, { mode: 0o700 });
-        chmodSync(engine, 0o700);
+        const stagedEngine = join(temporary, "schema-engine");
+        writeFileSync(stagedEngine, raw, { mode: 0o700 });
+        chmodSync(stagedEngine, 0o700);
         writeFileSync(join(temporary, "schema-engine.sha256"), rawHash, {
             mode: 0o600,
         });
@@ -65,6 +88,7 @@ export async function prepareCache({
     }
 }
 
+/** Gate the pinned Linux x64 engine on the distribution, ABI and overrides. */
 export function eligiblePlatform({
     platform,
     arch,
@@ -112,7 +136,9 @@ async function main() {
     const cache = process.env.XDG_CACHE_HOME;
     if (!cache) throw new Error("missing private cache");
     const result = await prepareCache({
-        lockPath: "backend/package-lock.json",
+        lockPath: fileURLToPath(
+            new URL("../package-lock.json", import.meta.url),
+        ),
         lockHash:
             "c91c8946cd787af456c0436ac3851a14ca9bd13387b2a6454c6546e60fb4519e",
         cache,
@@ -140,6 +166,7 @@ async function main() {
                     "180",
                     "--retry",
                     "2",
+                    "--retry-all-errors",
                     "--retry-delay",
                     "2",
                     "--retry-max-time",
