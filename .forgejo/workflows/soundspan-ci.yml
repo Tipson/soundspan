@@ -243,7 +243,7 @@ jobs:
           "${fetch_budget[@]}" node scripts/ci/contract-native.mjs packages/media-metadata-contract || fail_phase contract-native "$?"
           run_contract_build "$npm_stderr" npm --prefix packages/media-metadata-contract run build
           prisma_cache_home=$(umask 077; mktemp -d /tmp/soundspan-prisma.XXXXXXXX) || fail_phase prisma-cache "$?"
-          XDG_CACHE_HOME="$prisma_cache_home" node scripts/ci/prisma-cache.mjs || fail_phase prisma-cache "$?"
+          XDG_CACHE_HOME="$prisma_cache_home" node backend/scripts/prisma-cache.mjs || fail_phase prisma-cache "$?"
           XDG_CACHE_HOME="$prisma_cache_home" run_phase backend-ci "$npm_stderr" "${fetch_budget[@]}" npm --prefix backend ci --prefer-offline
           # Match frontend/Dockerfile's peer resolution for the existing lockfile.
           run_phase frontend-ci "$npm_stderr" "${fetch_budget[@]}" npm --prefix frontend ci --prefer-offline --legacy-peer-deps

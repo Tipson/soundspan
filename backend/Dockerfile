@@ -27,7 +27,7 @@ ENV NODE_OPTIONS=--dns-result-order=ipv4first \
 # engine and later attempts a network download when the Debian 12 runtime
 # starts. Install OpenSSL before npm ci so the image contains the Bookworm
 # (debian-openssl-3.0.x) schema engine and migrations remain fully offline.
-RUN apt-get update && apt-get install -y --no-install-recommends openssl && \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl openssl && \
     rm -rf /var/lib/apt/lists/*
 
 # Inject monorepo contract package into /packages so file:../packages/* links resolve.
@@ -39,10 +39,13 @@ COPY prisma ./prisma/
 # Prisma 7 CLI reads schema/migrations/datasource config from prisma.config.ts
 COPY prisma.config.ts ./
 COPY databaseUrl.js ./
+COPY scripts/prisma-cache.mjs ./scripts/prisma-cache.mjs
 
-# Install all deps (includes dev deps needed for tsx/prisma CLI). The cache is
-# not copied into any runtime stage.
+# Prepare the lockfile-pinned migration engine before Prisma postinstall. The
+# cache and its helper stay in build stages; normal npm lifecycle scripts run.
 RUN --mount=type=cache,id=soundspan-npm-backend,target=/root/.npm,sharing=locked \
+    --mount=type=cache,id=soundspan-prisma,target=/root/.cache/prisma,sharing=locked \
+    XDG_CACHE_HOME=/root/.cache node scripts/prisma-cache.mjs && \
     npm ci --prefer-offline
 
 # Build local contract package expected by backend imports.
@@ -50,6 +53,7 @@ RUN npx tsc -p /packages/media-metadata-contract/tsconfig.json
 
 # Generate Prisma client once against repo schema
 RUN --mount=type=cache,id=soundspan-prisma,target=/root/.cache/prisma,sharing=locked \
+    XDG_CACHE_HOME=/root/.cache node scripts/prisma-cache.mjs && \
     npx prisma generate
 
 # Stage 2: Build TypeScript output for runtime stages
@@ -64,7 +68,9 @@ RUN npm run build && \
 
 # Stage 3: Prune to production dependencies for slim worker image
 FROM build AS worker-deps
-RUN npm prune --omit=dev && npm cache clean --force
+RUN --mount=type=cache,id=soundspan-prisma,target=/root/.cache/prisma,sharing=locked \
+    XDG_CACHE_HOME=/root/.cache node scripts/prisma-cache.mjs && \
+    npm prune --omit=dev && npm cache clean --force
 
 # Stage 4: Slim worker runtime (compiled JS + prod deps)
 FROM node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS worker-runtime
@@ -106,6 +112,8 @@ CMD ["node", "dist/worker.js"]
 # CLI is reinstalled locally after prune (a global CLI cannot satisfy it).
 FROM build AS api-deps
 RUN --mount=type=cache,id=soundspan-npm-backend,target=/root/.npm,sharing=locked \
+    --mount=type=cache,id=soundspan-prisma,target=/root/.cache/prisma,sharing=locked \
+    XDG_CACHE_HOME=/root/.cache node scripts/prisma-cache.mjs && \
     PRISMA_VERSION=$(node -p "require('./node_modules/prisma/package.json').version") && \
     npm prune --omit=dev && \
     npm install --no-save --prefer-offline prisma@"$PRISMA_VERSION"
