@@ -12,6 +12,10 @@
 - Preserve the applied migration names for audio review and keep existing playback reports and import-refresh state when upgrading to the detector schema.
 - Keep the general playback report queue and admin moderation distinct from audio-edition reviews, including reports submitted by existing clients.
 
+## Split image builds
+
+- Verify and reuse the pinned Prisma schema engine before installing dependencies for the split API and worker images, without skipping npm lifecycle scripts or weakening TLS verification.
+
 ## External-service recovery and proxy trust
 
 - Pin the patched proxy-addr dependency and require an explicit trusted proxy depth for forwarded client identity. Missing or invalid configuration trusts only the socket, preserving rate-limit identity against forged forwarded headers.

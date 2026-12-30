@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
+    chmodSync,
     existsSync,
     mkdirSync,
     mkdtempSync,
@@ -13,7 +14,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { eligiblePlatform, prepareCache } from "../prisma-cache.mjs";
+import {
+    eligiblePlatform,
+    prepareCache,
+} from "../../../backend/scripts/prisma-cache.mjs";
 
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
@@ -30,6 +34,9 @@ function fixture(t) {
         cache,
         "prisma/master/fixture-version/fixture-target/schema-engine",
     );
+    mkdirSync(join(cache, "prisma/master/fixture-version/fixture-target"), {
+        recursive: true,
+    });
     let downloads = 0;
     const options = {
         lockPath,
@@ -46,6 +53,15 @@ function fixture(t) {
         },
     };
     return { options, target, downloads: () => downloads };
+}
+
+function seedCachedArtifacts(f, { raw, gzip, executable = true } = {}) {
+    const rawBytes = raw ?? Buffer.from("synthetic schema engine");
+    const gzipBytes = gzip ?? gzipSync(rawBytes);
+    writeFileSync(f.target, rawBytes, { mode: executable ? 0o700 : 0o600 });
+    writeFileSync(`${f.target}.sha256`, digest(rawBytes));
+    writeFileSync(`${f.target}.gz.sha256`, digest(gzipBytes));
+    return { rawBytes, gzipBytes };
 }
 
 test("verified engine and hashes are published in standard cache", async (t) => {
@@ -67,6 +83,49 @@ test("bad compressed or raw hash never publishes an engine", async (t) => {
         f.options[field] = "0".repeat(64);
         await assert.rejects(prepareCache(f.options));
         assert.equal(existsSync(f.target), false);
+    }
+});
+
+test("verified cached engine and sidecars skip download", async (t) => {
+    const f = fixture(t);
+    seedCachedArtifacts(f);
+
+    assert.equal(await prepareCache(f.options), "cached");
+    assert.equal(f.downloads(), 0);
+});
+
+test("corrupt cache artifacts resume preparation and publish verified files", async (t) => {
+    for (const corruption of [
+        "binary",
+        "missing-raw-checksum",
+        "noncanonical-raw-checksum",
+        "bad-gzip-checksum",
+        "not-executable",
+    ]) {
+        const f = fixture(t);
+        const { rawBytes, gzipBytes } = seedCachedArtifacts(f);
+        if (corruption === "binary") writeFileSync(f.target, "corrupt engine");
+        if (corruption === "missing-raw-checksum") rmSync(`${f.target}.sha256`);
+        if (corruption === "noncanonical-raw-checksum")
+            writeFileSync(`${f.target}.sha256`, `${f.options.rawHash}\n`);
+        if (corruption === "bad-gzip-checksum")
+            writeFileSync(`${f.target}.gz.sha256`, "0".repeat(64));
+        if (corruption === "not-executable") chmodSync(f.target, 0o600);
+
+        assert.equal(await prepareCache(f.options), "prepared", corruption);
+        assert.equal(f.downloads(), 1, corruption);
+        assert.deepEqual(readFileSync(f.target), rawBytes, corruption);
+        assert.equal(
+            readFileSync(`${f.target}.sha256`, "utf8"),
+            digest(rawBytes),
+            corruption,
+        );
+        assert.equal(
+            readFileSync(`${f.target}.gz.sha256`, "utf8"),
+            digest(gzipBytes),
+            corruption,
+        );
+        assert.ok(statSync(f.target).mode & 0o111, corruption);
     }
 });
 
