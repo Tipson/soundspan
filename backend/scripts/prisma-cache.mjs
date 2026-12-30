@@ -55,7 +55,8 @@ export async function prepareCache({
         sha256(readFileSync(engine)) === rawHash
     )
         return "cached";
-    const temporary = mkdtempSync(join(cache, "prisma-prep-"));
+    mkdirSync(destination, { recursive: true, mode: 0o700 });
+    const temporary = mkdtempSync(join(destination, ".prisma-prep-"));
     try {
         const compressed = join(temporary, "engine.gz");
         await download(compressed);
@@ -65,7 +66,6 @@ export async function prepareCache({
         const raw = gunzipSync(gzip, { maxOutputLength: maxEngineBytes });
         if (sha256(raw) !== rawHash)
             throw new Error("engine checksum mismatch");
-        mkdirSync(destination, { recursive: true, mode: 0o700 });
         const stagedEngine = join(temporary, "schema-engine");
         writeFileSync(stagedEngine, raw, { mode: 0o700 });
         chmodSync(stagedEngine, 0o700);
