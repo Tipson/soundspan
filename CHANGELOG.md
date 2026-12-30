@@ -15,6 +15,7 @@
 ## Split image builds
 
 - Verify and reuse the pinned Prisma schema engine before installing dependencies for the split API and worker images, without skipping npm lifecycle scripts or weakening TLS verification.
+- Stage verified Prisma artifacts on the BuildKit cache mount so atomic renames work when the cache is on a separate filesystem.
 
 ## External-service recovery and proxy trust
 
