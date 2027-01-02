@@ -80,6 +80,9 @@ RUN useradd --create-home --uid 1000 dclap && chown -R dclap:dclap /app
 
 USER dclap
 
+# Exercise only offline startup dependencies; no model weights are loaded.
+RUN python -c "import http_server; from transformers import AutoTokenizer; assert AutoTokenizer.from_pretrained('/app/tokenizer', local_files_only=True, use_fast=True)('Tokenizer smoke test')['input_ids']"
+
 EXPOSE 8092
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \

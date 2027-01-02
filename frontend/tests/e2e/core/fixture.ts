@@ -151,6 +151,7 @@ export const test = base.extend<{ app: CoreApp }>({
                             body: JSON.stringify({ error: "Unauthorized" }),
                         });
                     }
+                    if (status === 204) return route.fulfill({ status });
                     return route.fulfill({
                         status,
                         contentType: "application/json",
@@ -316,6 +317,16 @@ export const test = base.extend<{ app: CoreApp }>({
                 if (method === "GET" && TRACK_AUDIO_LOOKUP_PATH.test(path))
                     return json({ publishedId: null });
                 if (
+                    method === "POST" &&
+                    path.endsWith("/listen") &&
+                    TRACK_AUDIO_LOOKUP_PATH.test(path.slice(0, -"/listen".length))
+                ) {
+                    const input = request.postDataJSON();
+                    if (input.playId !== "core-play" || input.publishedId !== null)
+                        throw new Error("Unexpected track audio listen attribution");
+                    return json(null, 204);
+                }
+                if (
                     method === "GET" &&
                     path.endsWith("/candidates/sefon") &&
                     TRACK_AUDIO_LOOKUP_PATH.test(
@@ -324,6 +335,15 @@ export const test = base.extend<{ app: CoreApp }>({
                 )
                     return json({ candidates: [] });
                 if (key === "GET /api/playback-state") return json(null);
+                if (key === "GET /api/downloads") return json([]);
+                if (key === "GET /api/downloads/availability")
+                    return json({
+                        enabled: false,
+                        lidarr: false,
+                        soulseek: false,
+                        tidal: false,
+                        youtube: false,
+                    });
                 if (key === "GET /api/ytmusic/status")
                     return json({
                         enabled: false,

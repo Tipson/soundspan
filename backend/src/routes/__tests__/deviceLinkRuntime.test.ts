@@ -162,6 +162,7 @@ describe("deviceLink routes runtime", () => {
     const deleteDevice = getHandler("/devices/:id", "delete");
 
     beforeEach(() => {
+        jest.useFakeTimers({ now: new Date("2026-02-17T12:00:00.000Z") });
         jest.clearAllMocks();
 
         mockDeviceCodeDeleteMany.mockResolvedValue({ count: 0 });
@@ -189,6 +190,10 @@ describe("deviceLink routes runtime", () => {
         ]);
         mockApiKeyFindFirst.mockResolvedValue({ id: "api-key-1" });
         mockApiKeyDelete.mockResolvedValue({ id: "api-key-1" });
+    });
+
+    afterEach(() => {
+        jest.useRealTimers();
     });
 
     it("rejects API-key callers before minting a code or API key", async () => {

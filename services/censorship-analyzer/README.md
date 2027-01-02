@@ -36,6 +36,13 @@ For tests, install `requirements-test.txt` in the venv and run
 root. `CENSORSHIP_TEST_FFMPEG` can point at the FFmpeg binary used by the real
 media tests. Fixtures are deterministic synthetic signals and text, not songs.
 
+Typecheck the runtime with `python -m mypy --config-file
+services/censorship-analyzer/mypy.ini services/censorship-analyzer` after installing
+`services/requirements-quality.txt` in that environment. Keep this pass separate
+from the other standalone sidecars: their top-level module names overlap and
+the analyzer uses its own NumPy type definitions. The configuration retains
+strict checks and targets the Linux Python runtime.
+
 ## Optional offline ASR
 
 Build with `--build-arg CENSORSHIP_INSTALL_ASR=1` (or install

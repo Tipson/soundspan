@@ -14,6 +14,12 @@ useDefault = true
 [allowlist]
 description = "Confirmed false positives / synthetic test fixtures, triaged 2026-07-10 (cycle 2 / packet E) from a full-history scan of the main checkout."
 regexes = [
+  # Synthetic UUID Idempotency-Key fixtures, not authentication material:
+  # censorshipRuns/scans, adminCensorship routes and censorshipApi tests.
+  # Match only each entire captured value; other UUIDs remain scanned.
+  '''^9bfc2699-c610-473a-8ab6-dcb6f4a9eaed$''',
+  '''^45bfb27d-99d7-471c-8eec-a1122e2f4d0d$''',
+  '''^4161b0ea-f3c0-40e9-a89a-ecce77e154cd$''',
   # backend/src/middleware/__tests__/subsonicAuth.test.ts -- synthetic
   # ssap_ app-password fixtures for the OpenSubsonic auth tests: a literal
   # alphabet run and two self-describing phrases. The ssap_ prefix marks

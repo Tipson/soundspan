@@ -299,7 +299,24 @@ jobs:
           --exclude 'services/(?:[^/]+)/(?:tests|tests-scale)(?:/|$)'
           --exclude 'services/ytmusic-streamer/app\.py$'
           --exclude 'services/audio-analyzer/music_path\.py$'
+          --exclude 'services/censorship-analyzer/'
           services
+
+  censorship-analyzer-quality:
+    name: Censorship Analyzer Quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Setup Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: "3.12"
+      - name: Install analyzer quality dependencies
+        run: pip install -r services/requirements-quality.txt -r services/censorship-analyzer/requirements-test.txt
+      - name: Typecheck isolated analyzer modules
+        run: python -m mypy --config-file services/censorship-analyzer/mypy.ini services/censorship-analyzer
 
   enforcement-gates:
     name: Enforcement Gates

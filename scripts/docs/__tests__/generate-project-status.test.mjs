@@ -102,6 +102,16 @@ function cleanup(root) {
     fs.rmSync(root, { recursive: true, force: true });
 }
 
+test("Python bytecode caches are not repository components", () => {
+    const { root, projectMap } = createFixture();
+    try {
+        fs.mkdirSync(path.join(root, "services/__pycache__"));
+        assert.deepEqual(validateProjectMap(root, projectMap), []);
+    } finally {
+        cleanup(root);
+    }
+});
+
 test("renders the generated status from the project registry", () => {
     const { root } = createFixture();
     try {

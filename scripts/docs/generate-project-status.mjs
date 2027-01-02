@@ -93,7 +93,11 @@ export function requiredComponentPaths(repoRoot) {
         for (const entry of fs.readdirSync(directory, {
             withFileTypes: true,
         })) {
-            if (entry.isDirectory() && !entry.name.startsWith(".")) {
+            if (
+                entry.isDirectory() &&
+                !entry.name.startsWith(".") &&
+                entry.name !== "__pycache__"
+            ) {
                 required.push(`${group}/${entry.name}`);
             }
         }

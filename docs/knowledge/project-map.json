@@ -233,7 +233,7 @@
             "to": "services-common",
             "kind": "package",
             "source": "code",
-            "note": "Окружение и логирование Python-сервисов."
+            "note": "Окружение, логирование и HTTP-помощники Python-сервисов. HTTPX объявляется прямой runtime-зависимостью DCLAP независимо от клиента Hugging Face Hub."
         },
         {
             "from": "audio-analyzer",

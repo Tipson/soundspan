@@ -1,5 +1,11 @@
 # Changelog
 
+## Verification and dependency safety
+
+- Use the patched Transformers runtime with an explicit HTTPX dependency for shared sidecar helpers; keep the vendored tokenizer snapshot unchanged and verify offline startup during the DCLAP image build.
+- Keep device-link tests independent of the calendar and model track-audio listen attribution in strict browser fixtures.
+- Typecheck the standalone censorship analyzer in its own Python/NumPy environment without weakening the other sidecar checks. Allow only the three confirmed synthetic idempotency UUIDs in secret scanning.
+
 ## Audio review
 
 - Report censored or shortened web streams from the track menu. Administrators review versions, see confirmed play counts and open the Sefon/manual upload editor without automatic publication.
