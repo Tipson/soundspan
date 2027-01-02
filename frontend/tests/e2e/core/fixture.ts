@@ -319,11 +319,18 @@ export const test = base.extend<{ app: CoreApp }>({
                 if (
                     method === "POST" &&
                     path.endsWith("/listen") &&
-                    TRACK_AUDIO_LOOKUP_PATH.test(path.slice(0, -"/listen".length))
+                    TRACK_AUDIO_LOOKUP_PATH.test(
+                        path.slice(0, -"/listen".length),
+                    )
                 ) {
                     const input = request.postDataJSON();
-                    if (input.playId !== "core-play" || input.publishedId !== null)
-                        throw new Error("Unexpected track audio listen attribution");
+                    if (
+                        input.playId !== "core-play" ||
+                        input.publishedId !== null
+                    )
+                        throw new Error(
+                            "Unexpected track audio listen attribution",
+                        );
                     return json(null, 204);
                 }
                 if (
